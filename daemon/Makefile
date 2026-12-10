@@ -25,6 +25,6 @@ test: prismd
 	./prismd --self-test
 
 clean:
-	rm -f prismd
+	rm -f prismd prismd.exe
 
 .PHONY: all test clean

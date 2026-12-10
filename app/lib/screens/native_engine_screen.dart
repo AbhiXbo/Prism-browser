@@ -428,6 +428,7 @@ class _NativeEngineScreenState extends State<NativeEngineScreen> {
                 final bool wide = constraints.maxWidth >= 720;
                 final Widget engineDropdown = DropdownButtonFormField<String>(
                   value: _selectedEngine,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Engine Flavor',
                     border: OutlineInputBorder(),

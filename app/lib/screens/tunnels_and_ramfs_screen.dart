@@ -529,6 +529,7 @@ class _TunnelsAndRamfsScreenState extends State<TunnelsAndRamfsScreen> {
                 Expanded(
                   child: DropdownButtonFormField<String>(
                     value: _upstreamScheme,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Upstream Scheme',
                       border: OutlineInputBorder(),

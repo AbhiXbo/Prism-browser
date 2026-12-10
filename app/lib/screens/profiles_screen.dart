@@ -1291,15 +1291,16 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                       ),
                     ],
                   ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
                       FilterChip(
                         label: const Text('RAMFS Only'),
                         selected: _ramfsOnly,
                         onSelected: (bool v) => setState(() => _ramfsOnly = v),
                       ),
-                      const SizedBox(width: 8),
                       FilledButton.icon(
                         onPressed: _showCreateProfileDialog,
                         icon: const Icon(Icons.add),

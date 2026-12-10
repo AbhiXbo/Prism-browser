@@ -57,6 +57,24 @@ To run the local Control Plane daemon manually:
 ./daemon/prismd --host 127.0.0.1 --port 17777 --data-dir ~/.prism-browser
 ```
 
+### Windows (x64) quick start
+
+Prerequisites: [MSYS2](https://www.msys2.org/) with the UCRT64 toolchain (`gcc`, `make`, `openssl`) and Flutter 3.24+.
+
+```powershell
+# One-shot build: prism_engine.dll + prismd.exe + self-test + Flutter Windows app
+.\tools\windows\build_all.ps1
+
+# Native binaries only
+.\tools\windows\build_all.ps1 -NativeOnly
+
+# Build and launch the Studio app
+.\tools\windows\build_all.ps1 -Run
+```
+
+Artifacts: `engine/ffi/prism_engine.dll`, `daemon/prismd.exe`, and `app\build\windows\x64\runner\Release\prism_studio.exe`.
+Both native binaries statically link the GCC/OpenSSL runtime, so they run without extra DLLs on `PATH`.
+
 Cross-platform CMake builds for Windows, Linux, and macOS are documented in [`docs/CROSS_PLATFORM_BUILD.md`](./docs/CROSS_PLATFORM_BUILD.md).
 
 ## Repository Layout

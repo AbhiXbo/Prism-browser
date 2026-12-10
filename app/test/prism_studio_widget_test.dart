@@ -94,7 +94,7 @@ void main() {
         expect(initialRail.selectedIndex, equals(0));
 
         final IndexedStack initialStack = tester.widget<IndexedStack>(
-          find.byType(IndexedStack),
+          find.byKey(const ValueKey<String>('studio_tab_stack')),
         );
         expect(initialStack.index, equals(0));
         expect(initialStack.children.length, equals(5));
@@ -128,7 +128,7 @@ void main() {
             find.byType(NavigationRail),
           );
           final IndexedStack stack = tester.widget<IndexedStack>(
-            find.byType(IndexedStack),
+            find.byKey(const ValueKey<String>('studio_tab_stack')),
           );
           expect(rail.selectedIndex, equals(i));
           expect(stack.index, equals(i));
@@ -147,7 +147,7 @@ void main() {
           equals(0),
         );
         expect(
-          tester.widget<IndexedStack>(find.byType(IndexedStack)).index,
+          tester.widget<IndexedStack>(find.byKey(const ValueKey<String>('studio_tab_stack'))).index,
           equals(0),
         );
       },
@@ -201,7 +201,7 @@ void main() {
             find.byType(NavigationBar),
           );
           final IndexedStack stack = tester.widget<IndexedStack>(
-            find.byType(IndexedStack),
+            find.byKey(const ValueKey<String>('studio_tab_stack')),
           );
           expect(bar.selectedIndex, equals(i));
           expect(stack.index, equals(i));
@@ -242,7 +242,7 @@ void main() {
             find.byType(NavigationRail),
           );
           final IndexedStack stack = tester.widget<IndexedStack>(
-            find.byType(IndexedStack),
+            find.byKey(const ValueKey<String>('studio_tab_stack')),
           );
           expect(rail.selectedIndex, equals(expectedIndex));
           expect(stack.index, equals(expectedIndex));
@@ -397,7 +397,7 @@ void main() {
           equals(3),
         );
         expect(
-          tester.widget<IndexedStack>(find.byType(IndexedStack)).index,
+          tester.widget<IndexedStack>(find.byKey(const ValueKey<String>('studio_tab_stack'))).index,
           equals(3),
         );
 

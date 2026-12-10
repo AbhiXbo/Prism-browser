@@ -5,7 +5,6 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io' show File, HttpClient, HttpClientRequest, HttpClientResponse, Platform;
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6069,12 +6068,14 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Text(
-                      'Live System Diagnostics',
-                      style: Theme.of(context)
-                          .textTheme
-                          .headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
+                    Flexible(
+                      child: Text(
+                        'Live System Diagnostics',
+                        style: Theme.of(context)
+                            .textTheme
+                            .headlineSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
                     ),
                     const SizedBox(width: 10),
                     _buildStatusPill(_overallStatus),

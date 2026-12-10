@@ -275,6 +275,7 @@ class _StudioNavigationHubState extends State<StudioNavigationHub> {
                       ],
                       Expanded(
                         child: IndexedStack(
+                          key: const ValueKey<String>('studio_tab_stack'),
                           index: _selectedIndex,
                           children: _screens,
                         ),
