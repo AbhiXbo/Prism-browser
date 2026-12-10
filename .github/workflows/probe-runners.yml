@@ -1,0 +1,66 @@
+# Copyright (c) 2026 Prism Browser Contributors.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Temporary diagnostic workflow: verifies which hosted-runner labels are
+# actually provisionable for this repository and whether the archive tools that
+# third-party setup actions require (unzip/tar) are present on each image.
+# Delete this file once the runner matrix in the real workflows is settled.
+
+name: Probe Runner Images
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-2022
+          - windows-latest
+          - macos-latest
+    steps:
+      - name: Report image and archive tooling
+        shell: bash
+        run: |
+          echo "IMAGE_PROBE_OS=${{ matrix.os }}"
+          uname -a || true
+          echo "--- unzip ---"
+          if command -v unzip; then unzip -v | head -n 2; else echo "UNZIP_MISSING"; fi
+          echo "--- tar ---"
+          if command -v tar; then tar --version | head -n 1; else echo "TAR_MISSING"; fi
+          echo "--- curl ---"
+          if command -v curl; then curl --version | head -n 1; else echo "CURL_MISSING"; fi
+          echo "--- git-bash usr/bin unzip ---"
+          ls -l "/usr/bin/unzip.exe" 2>/dev/null || echo "NO_USR_BIN_UNZIP"
+          ls -l "/usr/bin/unzip" 2>/dev/null || echo "NO_USR_BIN_UNZIP_NOEXT"
+
+  flutter-action-smoke:
+    name: flutter-action smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-2022
+          - windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.0'
+          channel: 'stable'
+          cache: false
+
+      - name: Flutter version
+        run: flutter --version

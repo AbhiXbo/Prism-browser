@@ -66,7 +66,7 @@ jobs:
             cmd: flutter build windows --release
             artifact_path: app/build/windows/x64/runner/Release
           - platform: macos
-            runner: macos-14
+            runner: macos-latest
             cmd: flutter build macos --release
             artifact_path: app/build/macos/Build/Products/Release
           - platform: android
@@ -74,7 +74,7 @@ jobs:
             cmd: flutter build apk --release
             artifact_path: app/build/app/outputs/flutter-apk/app-release.apk
           - platform: ios
-            runner: macos-14
+            runner: macos-latest
             cmd: flutter build ios --release --no-codesign
             artifact_path: app/build/ios/iphoneos
     steps:

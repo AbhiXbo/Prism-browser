@@ -215,7 +215,7 @@ jobs:
             binary_name: chrome.exe
             archive_ext: zip
           - target: macos-arm64
-            runner: macos-14
+            runner: macos-latest
             binary_name: chrome
             archive_ext: tar.xz
     steps:
@@ -401,7 +401,7 @@ jobs:
             binary_name: firefox.exe
             archive_ext: zip
           - target: macos-arm64
-            runner: macos-14
+            runner: macos-latest
             binary_name: firefox
             archive_ext: tar.xz
     steps:
