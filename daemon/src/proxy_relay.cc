@@ -1067,7 +1067,12 @@ int ProxyRelayManager::ConnectTcp(const std::string& host, uint16_t port) {
         if (prc == 0 || (pfd.revents & POLLNVAL) != 0) break;
         int so_err = 0;
         socklen_t slen = sizeof(so_err);
-        if (::getsockopt(candidate.get(), SOL_SOCKET, SO_ERROR, &so_err,
+#if defined(_WIN32)
+        char* optval = reinterpret_cast<char*>(&so_err);
+#else
+        int* optval = &so_err;
+#endif
+        if (::getsockopt(candidate.get(), SOL_SOCKET, SO_ERROR, optval,
                          &slen) == 0 &&
             so_err == 0) {
           ok = true;

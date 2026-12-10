@@ -1,5 +1,5 @@
 name: prism_studio
-description: Prism Browser v0.1.0 — Flutter Profile Manager for native C++20 prismd (Desktop: Windows/Linux/macOS; Mobile: Android native + iOS Profile/Vault Companion)
+description: "Prism Browser v0.1.0-alpha.88 - Flutter Profile Manager for native C++20 prismd (Desktop: Windows/Linux/macOS; Mobile: Android native + iOS Profile/Vault Companion)"
 publish_to: 'none'
 version: 0.1.0-alpha.88
 repository: https://github.com/riseofjambudvipa/Prism-browser

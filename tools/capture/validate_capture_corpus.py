@@ -25,7 +25,12 @@ CAPTURE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = CAPTURE_DIR.parent.parent
 SCHEMA_PATH = CAPTURE_DIR / "prism_capture_schema.json"
 SAMPLES_DIR = CAPTURE_DIR / "samples"
-LIB_PATH = REPO_ROOT / "engine" / "ffi" / "libprism_engine.so"
+if sys.platform == "win32":
+    LIB_PATH = REPO_ROOT / "engine" / "ffi" / "prism_engine.dll"
+elif sys.platform == "darwin":
+    LIB_PATH = REPO_ROOT / "engine" / "ffi" / "libprism_engine.dylib"
+else:
+    LIB_PATH = REPO_ROOT / "engine" / "ffi" / "libprism_engine.so"
 
 OS_REQUIRED_FONTS: dict[str, set[str]] = {
     "windows": {"Segoe UI", "Consolas", "Calibri"},

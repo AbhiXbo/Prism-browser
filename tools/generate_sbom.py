@@ -40,10 +40,21 @@ SCANNED_SUBSYSTEMS: tuple[tuple[str, str, str], ...] = (
     ("docs", "data", "Architecture, build, security, QA, and release engineering documentation"),
 )
 
-KEY_BINARIES: tuple[tuple[str, str], ...] = (
-    ("daemon/prismd", "Native C++20 Control Plane Daemon executable"),
-    ("engine/ffi/libprism_engine.so", "Native C-ABI shared library exporting 18 Prism Engine symbols"),
-)
+if os.name == "nt":
+    KEY_BINARIES = (
+        ("daemon/prismd.exe", "Native C++20 Control Plane Daemon executable"),
+        ("engine/ffi/prism_engine.dll", "Native C-ABI shared library exporting 64 Prism Engine symbols"),
+    )
+elif sys.platform == "darwin":
+    KEY_BINARIES = (
+        ("daemon/prismd", "Native C++20 Control Plane Daemon executable"),
+        ("engine/ffi/libprism_engine.dylib", "Native C-ABI shared library exporting 64 Prism Engine symbols"),
+    )
+else:
+    KEY_BINARIES = (
+        ("daemon/prismd", "Native C++20 Control Plane Daemon executable"),
+        ("engine/ffi/libprism_engine.so", "Native C-ABI shared library exporting 64 Prism Engine symbols"),
+    )
 
 IGNORED_DIR_NAMES: frozenset[str] = frozenset(
     {
@@ -364,14 +375,14 @@ def generate_cyclonedx_sbom(
         {
             "ref": "subsystem:daemon",
             "dependsOn": [
-                "binary:daemon/prismd",
+                f"binary:{KEY_BINARIES[0][0]}",
                 "subsystem:engine",
             ],
         },
         {
             "ref": "subsystem:engine",
             "dependsOn": [
-                "binary:engine/ffi/libprism_engine.so",
+                f"binary:{KEY_BINARIES[1][0]}",
             ],
         },
     ]

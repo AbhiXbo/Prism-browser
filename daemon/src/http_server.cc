@@ -821,7 +821,7 @@ void HttpServer::HandleClient(int fd) {
         store_, snapshots_, relays_, LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", FleetHealthSummaryToJson(hs));
   } else if (method == "GET" && path == "/api/v1/vault/key-status") {
-    auto vk = BuildVaultKeyStatus(store_, snapshots_, store_.data_dir());
+    auto vk = BuildVaultKeyStatus(store_, snapshots_, store_.data_dir().string());
     SendHttpJson(fd, 200, "OK", VaultKeyStatusToJson(vk));
   } else if (method == "GET" && path == "/api/v1/fleet/os-distribution") {
     auto osd = BuildFleetOsDistribution(

@@ -78,7 +78,8 @@ int RunSelfTest() {
   std::filesystem::remove_all(td);
   std::cout << "{\"daemon\":\"prismd-cpp20\",\"version\":\"0.1.0-alpha.88\",\"self_test\":\"PASS\","
             << "\"cpp20_modules\":35,\"crypto\":\"AES-256-GCM\","
-            << "\"proxy_relay\":\"HTTP+SOCKS5\",\"process_launcher\":\"POSIX\"}"
+            << "\"proxy_relay\":\"HTTP+SOCKS5\",\"process_launcher\":\""
+            << prismd::platform::PlatformName() << "\"}"
             << std::endl;
   return 0;
 }

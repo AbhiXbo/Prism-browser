@@ -88,6 +88,22 @@ Outputs are produced at `build/prismd` and `build/libprism_engine.dylib`. `prism
 
 ## 3. Windows (x64 — MSVC or MinGW)
 
+### Fast path: one-shot PowerShell helper
+
+```powershell
+# Requires MSYS2 UCRT64 toolchain (gcc, make, openssl, cmake, ninja)
+winget install MSYS2.MSYS2
+
+# From the repository root:
+.\tools\windows\build_all.ps1            # engine + prismd + self-test + Flutter Windows app
+.\tools\windows\build_all.ps1 -NativeOnly
+.\tools\windows\build_all.ps1 -Run       # build then launch prism_studio.exe
+```
+
+The helper locates MSYS2 (or uses `MSYS2_ROOT`), builds `engine/ffi/prism_engine.dll`
+and `daemon/prismd.exe`, runs `prismd --self-test`, then runs `flutter build windows --release`.
+The Flutter runner automatically bundles `engine/ffi/prism_engine.dll` next to `prism_studio.exe`.
+
 ### Prerequisites (MSVC + vcpkg)
 
 1. Install Visual Studio 2022 with the **Desktop development with C++** workload (includes MSVC and CMake 3.20+).

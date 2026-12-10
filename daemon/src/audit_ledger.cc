@@ -45,6 +45,31 @@ constexpr int kMaxTempFileAttempts = 16;
 
 std::atomic<uint64_t> g_temp_file_seq{0};
 
+bool HasEmbeddedNul(const std::filesystem::path& path) noexcept {
+  return path.native().find('\0') != std::filesystem::path::string_type::npos;
+}
+
+class ScopedEntryRollback {
+ public:
+  explicit ScopedEntryRollback(std::vector<AuditEntry>& entries) noexcept
+      : entries_(entries) {}
+
+  ~ScopedEntryRollback() {
+    if (armed_ && !entries_.empty()) {
+      entries_.pop_back();
+    }
+  }
+
+  ScopedEntryRollback(const ScopedEntryRollback&) = delete;
+  ScopedEntryRollback& operator=(const ScopedEntryRollback&) = delete;
+
+  void Commit() noexcept { armed_ = false; }
+
+ private:
+  std::vector<AuditEntry>& entries_;
+  bool armed_ = true;
+};
+
 #if !defined(_WIN32)
 class ScopedFd {
  public:
@@ -102,31 +127,6 @@ class ScopedTempFile {
   ScopedFd& fd_;
   bool armed_ = true;
 };
-
-class ScopedEntryRollback {
- public:
-  explicit ScopedEntryRollback(std::vector<AuditEntry>& entries) noexcept
-      : entries_(entries) {}
-
-  ~ScopedEntryRollback() {
-    if (armed_ && !entries_.empty()) {
-      entries_.pop_back();
-    }
-  }
-
-  ScopedEntryRollback(const ScopedEntryRollback&) = delete;
-  ScopedEntryRollback& operator=(const ScopedEntryRollback&) = delete;
-
-  void Commit() noexcept { armed_ = false; }
-
- private:
-  std::vector<AuditEntry>& entries_;
-  bool armed_ = true;
-};
-
-bool HasEmbeddedNul(const std::filesystem::path& path) noexcept {
-  return path.native().find('\0') != std::filesystem::path::string_type::npos;
-}
 
 bool IsSafeSingleFilename(std::string_view name) noexcept {
   if (name.empty() || name == "." || name == "..") {
@@ -470,7 +470,7 @@ std::string NowIsoUtc() {
   const auto now = std::chrono::system_clock::now();
   const std::time_t tt = std::chrono::system_clock::to_time_t(now);
   std::tm gmt{};
-  if (gmtime_r(&tt, &gmt) == nullptr) {
+  if (!prismd::platform::GmTimeUtc(tt, &gmt)) {
     return "1970-01-01T00:00:00Z";
   }
   char buf[80];
@@ -1122,7 +1122,11 @@ bool AuditLedger::PersistLocked() const {
     serialized.append(entry.hash);
     serialized.push_back('\n');
   }
+#if defined(_WIN32)
+  return AtomicWriteFile(log_file_, serialized);
+#else
   return AtomicWriteFile(log_file_, data_dir_, serialized);
+#endif
 }
 
 AuditEntry AuditLedger::Append(const std::string& event,
@@ -1167,6 +1171,16 @@ bool AuditLedger::VerifyChain() const {
     return false;
   }
 
+#if defined(_WIN32)
+  std::vector<AuditEntry> disk_entries;
+  bool exists = false;
+  if (!LoadLedgerFileWin32(log_file_, disk_entries, exists)) {
+    return false;
+  }
+  if (!exists) {
+    return entries_.empty();
+  }
+#else
   ScopedFd dir_fd;
   if (!OpenPinnedDirectory(data_dir_, dir_fd)) {
     return false;
@@ -1186,6 +1200,7 @@ bool AuditLedger::VerifyChain() const {
   if (!ParseLogFileFromFd(file_fd.get(), disk_entries)) {
     return false;
   }
+#endif
   if (disk_entries.size() != entries_.size()) {
     return false;
   }

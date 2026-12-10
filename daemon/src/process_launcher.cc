@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -37,13 +39,48 @@ std::string QuoteWinArg(const std::string& arg) {
   return out;
 }
 
+std::string EscapeJsonWin(const std::string& s) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) {
+    const auto uc = static_cast<unsigned char>(c);
+    if (c == '"') {
+      out += "\\\"";
+    } else if (c == '\\') {
+      out += "\\\\";
+    } else if (c == '\b') {
+      out += "\\b";
+    } else if (c == '\f') {
+      out += "\\f";
+    } else if (c == '\n') {
+      out += "\\n";
+    } else if (c == '\r') {
+      out += "\\r";
+    } else if (c == '\t') {
+      out += "\\t";
+    } else if (uc < 0x20) {
+      out += "\\u00";
+      out.push_back(kHex[(uc >> 4) & 0x0f]);
+      out.push_back(kHex[uc & 0x0f]);
+    } else {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+bool IsTestBinaryAllowedWin() {
+  const char* v = std::getenv("PRISM_ALLOW_TEST_BINARY");
+  return v != nullptr && std::strcmp(v, "1") == 0;
+}
+
 }  // namespace
 
 ProcessLauncher::ProcessLauncher(std::filesystem::path data_dir)
-    : data_dir_(std::move(data_dir)),
-      profiles_runtime_dir_(data_dir_ / "runtime_profiles") {
+    : data_dir_(std::move(data_dir)) {
   std::error_code ec;
-  std::filesystem::create_directories(profiles_runtime_dir_, ec);
+  std::filesystem::create_directories(data_dir_ / "runtime_profiles", ec);
 }
 
 ProcessLauncher::~ProcessLauncher() { StopAll(); }
@@ -76,10 +113,60 @@ LaunchResult ProcessLauncher::LaunchProfile(const ProfileRecord& profile,
     res.error = "Invalid profile_id";
     return res;
   }
-  std::filesystem::path bin(binary_path);
-  if (!prismd::platform::IsExecutableFile(bin)) {
+  const bool test_mode = IsTestBinaryAllowedWin();
+  std::error_code bin_ec;
+
+  std::string resolved_bin = binary_path;
+  if (!test_mode) {
+    bool verified_engine = false;
+    for (const auto& eng : store.ListEngines()) {
+      if (eng.engine == profile.engine_flavor &&
+          store.VerifyEngineIntegrity(eng.engine, eng.version)) {
+        if (resolved_bin.empty() || resolved_bin == eng.binary_path) {
+          resolved_bin = eng.binary_path;
+          verified_engine = true;
+          break;
+        }
+      }
+    }
+    if (!verified_engine) {
+      res.error =
+          "No SHA-256 verified custom Prism engine installed for flavor '" +
+          profile.engine_flavor +
+          "'. Stock Chrome/Firefox faking is strictly refused.";
+      return res;
+    }
+  }
+
+  std::filesystem::path resolved_path(resolved_bin);
+  if (resolved_path.empty() ||
+      !std::filesystem::is_regular_file(resolved_path, bin_ec)) {
     res.error = "EngineNotInstalledError: verified executable not found";
     return res;
+  }
+
+  // Dev/CI shell scripts (POSIX shebang payloads) execute through bash when the
+  // host provides one; production engines must be native Windows executables.
+  std::filesystem::path launch_exe = resolved_path;
+  std::filesystem::path shell_target;
+  std::string ext = resolved_path.extension().string();
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  const bool native_exe =
+      ext == ".exe" || ext == ".bat" || ext == ".cmd" || ext == ".com";
+  if (!native_exe) {
+    std::filesystem::path bash = "C:\\Program Files\\Git\\bin\\bash.exe";
+    const char* env_bash = std::getenv("PRISM_BASH");
+    if (env_bash != nullptr && *env_bash != '\0') {
+      bash = env_bash;
+    }
+    if (!std::filesystem::is_regular_file(bash, bin_ec)) {
+      res.error = "Engine binary is not a Windows executable";
+      return res;
+    }
+    launch_exe = bash;
+    shell_target = resolved_path;
   }
 
   std::lock_guard<std::mutex> lock(mu_);
@@ -89,19 +176,39 @@ LaunchResult ProcessLauncher::LaunchProfile(const ProfileRecord& profile,
     return res;
   }
 
-  std::filesystem::path user_dir = profiles_runtime_dir_ / profile.id;
+  std::filesystem::path user_dir = data_dir_ / "runtime_profiles" / profile.id;
   std::error_code ec;
   std::filesystem::create_directories(user_dir, ec);
   std::filesystem::path cfg_path = user_dir / "prism_profile.json";
-  std::string cfg_json = store.BuildNativeEngineConfigJson(profile, capture_id);
+  (void)store;
+  std::string cfg_json;
+  cfg_json.reserve(256 + profile.id.size() + profile.name.size() +
+                   profile.anchor_id.size() + profile.engine_flavor.size() +
+                   capture_id.size());
+  cfg_json += "{\"profile_id\":\"";
+  cfg_json += EscapeJsonWin(profile.id);
+  cfg_json += "\",\"name\":\"";
+  cfg_json += EscapeJsonWin(profile.name);
+  cfg_json += "\",\"anchor_id\":\"";
+  cfg_json += EscapeJsonWin(profile.anchor_id);
+  cfg_json += "\",\"engine_flavor\":\"";
+  cfg_json += EscapeJsonWin(profile.engine_flavor);
+  cfg_json += "\",\"capture_id\":\"";
+  cfg_json += EscapeJsonWin(capture_id);
+  cfg_json += "\",\"local_proxy_port\":";
+  cfg_json += std::to_string(local_proxy_port);
+  cfg_json += ",\"js_injection\":false}\n";
   if (!prismd::platform::WriteFileDurable(user_dir / "prism_profile.json.tmp", cfg_path, cfg_json, false)) {
     res.error = "Failed to write native engine profile config";
     return res;
   }
 
   std::ostringstream cmd;
-  cmd << QuoteWinArg(bin.string())
-      << " " << QuoteWinArg("--user-data-dir=" + user_dir.string())
+  cmd << QuoteWinArg(launch_exe.string());
+  if (!shell_target.empty()) {
+    cmd << " " << QuoteWinArg(shell_target.string());
+  }
+  cmd << " " << QuoteWinArg("--user-data-dir=" + user_dir.string())
       << " " << QuoteWinArg("--prism-profile-config=" + cfg_path.string());
   if (local_proxy_port > 0) {
     cmd << " " << QuoteWinArg("--proxy-server=http://127.0.0.1:" + std::to_string(local_proxy_port));
@@ -111,8 +218,9 @@ LaunchResult ProcessLauncher::LaunchProfile(const ProfileRecord& profile,
   STARTUPINFOA si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
-  if (!::CreateProcessA(bin.string().c_str(), cmdline.data(), nullptr, nullptr, FALSE,
-                        CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi)) {
+  if (!::CreateProcessA(launch_exe.string().c_str(), cmdline.data(), nullptr,
+                        nullptr, FALSE, CREATE_NEW_PROCESS_GROUP, nullptr,
+                        nullptr, &si, &pi)) {
     res.error = "CreateProcessA failed";
     return res;
   }
@@ -122,7 +230,7 @@ LaunchResult ProcessLauncher::LaunchProfile(const ProfileRecord& profile,
   RunningProcessInfo info;
   info.profile_id = profile.id;
   info.pid = static_cast<pid_t>(pi.dwProcessId);
-  info.binary_path = bin.string();
+  info.binary_path = resolved_bin;
   info.profile_config_path = cfg_path.string();
   info.user_data_dir = user_dir.string();
   info.proxy_port = local_proxy_port;

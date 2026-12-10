@@ -9,3 +9,15 @@ app/build/
 app/.flutter-plugins*
 .DS_Store
 Thumbs.db
+
+# Native build outputs (rebuild with tools/windows/build_all.ps1 or make)
+engine/ffi/libprism_engine.so
+engine/ffi/libprism_engine.dylib
+engine/ffi/prism_engine.dll
+engine/ffi/prism_engine.lib
+daemon/prismd
+daemon/prismd.exe
+daemon/prism_engine.dll
+build/
+dist/
+

@@ -36,7 +36,7 @@ std::string NowIsoUtc() {
   auto now = std::chrono::system_clock::now();
   std::time_t tt = std::chrono::system_clock::to_time_t(now);
   std::tm gmt{};
-  gmtime_r(&tt, &gmt);
+  (void)prismd::platform::GmTimeUtc(tt, &gmt);
   char buf[80];
   std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
                 gmt.tm_year + 1900, gmt.tm_mon + 1, gmt.tm_mday,

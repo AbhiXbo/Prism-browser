@@ -6,6 +6,7 @@ import ctypes
 import http.client
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -198,9 +199,37 @@ class TestPrismNativeCpp20E2E(unittest.TestCase):
         self.assertEqual(pat["summary"]["total_invalid_patches"], 0)
         self.assertEqual(pat["summary"]["total_orphan_patches"], 0)
 
+        # Scan hand-written source only: skip generated build artifacts and
+        # binary payloads that legitimately embed arbitrary byte sequences
+        # (e.g. Flutter SDK ships flutter_windows.dll / .dill / .pdb under
+        # app/build/, app/.dart_tool/, and app/windows/flutter/ephemeral/).
+        artifact_dirs = {"__pycache__", ".git"}
+        artifact_prefixes = (
+            "app/build",
+            "app/.dart_tool",
+            "app/windows/flutter/ephemeral",
+            "app/linux/flutter/ephemeral",
+            "app/macos/Flutter/ephemeral",
+            "app/ios/Flutter/ephemeral",
+        )
+        binary_suffixes = {
+            ".so", ".pyc", ".png", ".ico", ".gz", ".dll", ".pdb", ".dill",
+            ".exe", ".dylib", ".lib", ".o", ".a", ".zip", ".jar", ".woff",
+            ".woff2", ".ttf", ".otf", ".jpg", ".jpeg", ".gif", ".webp",
+            ".mp4", ".pdf", ".snapshot",
+        }
         bad = []
         for p in ROOT.rglob("*"):
-            if not p.is_file() or p.suffix in (".so", ".pyc", ".png", ".ico", ".gz") or p.name in ("prismd", "test_prismd_native_cpp20_e2e.py") or "__pycache__" in p.parts:
+            if not p.is_file():
+                continue
+            if artifact_dirs.intersection(p.parts):
+                continue
+            rel = p.relative_to(ROOT).as_posix()
+            if any(rel == pre or rel.startswith(pre + "/") for pre in artifact_prefixes):
+                continue
+            if p.suffix.lower() in binary_suffixes:
+                continue
+            if p.name in ("prismd", "prismd.exe", "test_prismd_native_cpp20_e2e.py"):
                 continue
             txt = p.read_text(encoding="utf-8", errors="ignore").lower()
             for term in ("widevine", "agpl", "addscripttoevaluateonnewdocument", "stealth_extension.py"):
