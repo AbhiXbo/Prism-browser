@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 47/50] toolkit/components/telemetry + crashreporter + glean: hard-disable telemetry, FOG pings, and crash reporting under Prism profiles
+License: MIT OR Apache-2.0
+
+diff --git a/toolkit/components/telemetry/core/Telemetry.cpp b/toolkit/components/telemetry/core/Telemetry.cpp
+index 3000047..4000047 100644
+--- a/toolkit/components/telemetry/core/Telemetry.cpp
++++ b/toolkit/components/telemetry/core/Telemetry.cpp
+@@ -38,6 +38,7 @@
+ #include "Telemetry.h"
+ #include "TelemetryCommon.h"
+ #include "mozilla/Preferences.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::Telemetry {
+ 
+@@ -512,3 +513,8 @@ NS_IMETHODIMP TelemetryImpl::SetCanRecordBase(bool aCanRecord) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    mCanRecordBase = false;
++    mCanRecordExtended = false;
++    return NS_OK;
++  }
+   mCanRecordBase = aCanRecord;
+   return NS_OK;
+ }
+@@ -526,3 +532,7 @@ NS_IMETHODIMP TelemetryImpl::SetCanRecordExtended(bool aCanRecord) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    mCanRecordExtended = false;
++    return NS_OK;
++  }
+   mCanRecordExtended = aCanRecord;
+   return NS_OK;
+ }
+@@ -944,5 +954,9 @@ NS_IMETHODIMP TelemetryImpl::SubmitExternalPing(
+     const nsACString& aType, JS::Handle<JS::Value> aPayload,
+     JS::Handle<JS::Value> aOptions, JSContext* aCx,
+     mozilla::dom::Promise** aResult) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    // Hard-disable outbound telemetry ping submission under Prism isolation.
++    return NS_ERROR_NOT_AVAILABLE;
++  }
+   return SubmitExternalPingInternal(aType, aPayload, aOptions, aCx, aResult);
+ }
+diff --git a/toolkit/crashreporter/nsExceptionHandler.cpp b/toolkit/crashreporter/nsExceptionHandler.cpp
+index 3000147..4000147 100644
+--- a/toolkit/crashreporter/nsExceptionHandler.cpp
++++ b/toolkit/crashreporter/nsExceptionHandler.cpp
+@@ -46,6 +46,7 @@
+ #include "nsExceptionHandler.h"
+ #include "nsXULAppAPI.h"
+ #include "mozilla/StaticPrefs_browser.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace CrashReporter {
+ 
+@@ -1622,3 +1623,8 @@ nsresult SetExceptionHandler(nsIFile* aXREDirectory, bool aForce) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    // Never install out-of-process crash reporter or upload host minidumps.
++    gEnabled = false;
++    return NS_OK;
++  }
+   return SetExceptionHandlerInternal(aXREDirectory, aForce);
+ }
+ 
+@@ -2418,3 +2424,6 @@ nsresult SubmitCrashReport(const nsAString& aCrashID,
+                            const nsACString& aUrl) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    return NS_ERROR_ABORT;
++  }
+   return SubmitCrashReportInternal(aCrashID, aUrl);
+ }
+diff --git a/toolkit/components/glean/xpcom/FOG.cpp b/toolkit/components/glean/xpcom/FOG.cpp
+index 3000247..4000247 100644
+--- a/toolkit/components/glean/xpcom/FOG.cpp
++++ b/toolkit/components/glean/xpcom/FOG.cpp
+@@ -18,6 +18,7 @@
+ #include "mozilla/glean/FOG.h"
+ #include "mozilla/Preferences.h"
+ #include "nsXULAppAPI.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+ 
+@@ -114,5 +115,10 @@ NS_IMETHODIMP FOG::InitializeFOG(const nsACString& aDataPathOverride,
+                                  const nsACString& aAppIdOverride,
+                                  bool aDisableInternalPings) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    // Force upload disabled and skip Glean background ping scheduler.
++    SetUploadEnabled(false);
++    return NS_OK;
++  }
+   return InitializeFOGInternal(aDataPathOverride, aAppIdOverride,
+                                aDisableInternalPings);
+ }

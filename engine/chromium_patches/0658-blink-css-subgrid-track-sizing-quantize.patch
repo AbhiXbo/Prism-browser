@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 658/660] blink/css: quantize CSS Grid Level 2 subgrid track sizing subpixel deltas under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.cc b/third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.cc
+index a00065f..b00065f
+--- a/third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.cc
+@@ -20,4 +20,7 @@
+ #include "third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.h"
+ #include "third_party/blink/renderer/core/layout/grid/grid_track_collection.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -1842,7 +1845,32 @@ void GridLayoutAlgorithm::ComputeUsedTrackSizes(
+     GridSizingTrackCollection* track_collection) const {
+   DCHECK(track_collection);
+   if (track_collection->IsForSubgrid()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Quantize inherited CSS Grid Level 2 subgrid track base sizes and
++        // growth limits onto a deterministic 1/16-px LayoutUnit lattice so
++        // nested subgrid geometry does not leak host DPR or font rounding.
++        constexpr float kSubgridQuantumPx = 16.0f;
++        auto snap_lu = [](LayoutUnit v) -> LayoutUnit {
++          const float px = v.ToFloat();
++          if (!std::isfinite(px)) {
++            return LayoutUnit();
++          }
++          const float snapped =
++              std::floor(px * kSubgridQuantumPx + 0.5f) / kSubgridQuantumPx;
++          return LayoutUnit::FromFloatRound(snapped);
++        };
++        for (auto set_it = track_collection->GetSetIterator(); !set_it.IsAtEnd();
++             set_it.MoveToNextSet()) {
++          GridSet& set = set_it.CurrentSet();
++          set.InitBaseSize(snap_lu(set.BaseSize()));
++          if (set.GrowthLimit() != kIndefiniteSize) {
++            set.SetGrowthLimit(snap_lu(set.GrowthLimit()));
++          }
++        }
++      }
++    }
+     return;
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/layout/grid/grid_track_collection.cc b/third_party/blink/renderer/core/layout/grid/grid_track_collection.cc
+index a000660..b000660
+--- a/third_party/blink/renderer/core/layout/grid/grid_track_collection.cc
++++ b/third_party/blink/renderer/core/layout/grid/grid_track_collection.cc
+@@ -14,4 +14,7 @@
+ #include "third_party/blink/renderer/core/layout/grid/grid_track_collection.h"
+ #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -884,6 +887,24 @@ GridLayoutTrackCollection GridLayoutTrackCollection::CreateSubgridTrackCollection(
+     LayoutUnit gutter_size,
+     const BoxStrut& subgrid_margins) const {
+   LayoutUnit effective_gutter = gutter_size;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Snap inherited subgrid gutter and accumulated track offsets to the
++      // canonical 1/16-px LayoutUnit step so subgrid line positions remain
++      // coherent across OS font metrics and fractional scaling factors.
++      constexpr float kSubgridQuantumPx = 16.0f;
++      auto snap_lu = [](LayoutUnit v) -> LayoutUnit {
++        const float px = v.ToFloat();
++        if (!std::isfinite(px)) {
++          return LayoutUnit();
++        }
++        const float snapped =
++            std::floor(px * kSubgridQuantumPx + 0.5f) / kSubgridQuantumPx;
++        return LayoutUnit::FromFloatRound(snapped);
++      };
++      effective_gutter = snap_lu(effective_gutter);
++    }
++  }
+   return BuildSubgridCollection(begin_range_index, end_range_index,
+                                 effective_gutter, subgrid_margins);
+ }

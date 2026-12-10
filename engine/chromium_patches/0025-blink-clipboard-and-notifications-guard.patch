@@ -1,0 +1,190 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 25/28] blink/clipboard+notifications: enforce per-origin virtual clipboard isolation and OS-coherent Notification gating
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc b/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc
+index 1000038..2000038 100644
+--- a/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc
++++ b/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc
+@@ -26,8 +26,67 @@
+ #include "third_party/blink/renderer/modules/clipboard/clipboard_promise.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/clipboard/prism_clipboard_notifications.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++prism::clipboard::PlatformClass MapPrismOsToClipboardPlatform(
++    prism::OsFamily family) noexcept {
++  switch (family) {
++    case prism::OsFamily::kWindows:
++      return prism::clipboard::PlatformClass::kWindowsDesktop;
++    case prism::OsFamily::kMacOS:
++      return prism::clipboard::PlatformClass::kMacOSDesktop;
++    case prism::OsFamily::kAndroid:
++      return prism::clipboard::PlatformClass::kAndroidMobile;
++    case prism::OsFamily::kIOS:
++      return prism::clipboard::PlatformClass::kIOSMobile;
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kUnknown:
++    default:
++      return prism::clipboard::PlatformClass::kLinuxDesktop;
++  }
++}
++
++prism::clipboard::PrismClipboardNotificationsController&
++GetClipboardController(const prism::PrismRuntimeProfile& profile) {
++  static prism::clipboard::PrismClipboardNotificationsController controller(
++      [&profile]() {
++        prism::clipboard::ModuleConfig cfg;
++        cfg.platform = MapPrismOsToClipboardPlatform(profile.os_family_enum);
++        cfg.clipboard_policy.isolation_scope =
++            prism::clipboard::ClipboardIsolationScope::kPerOrigin;
++        cfg.clipboard_policy.require_transient_activation_for_read = true;
++        cfg.clipboard_policy.require_transient_activation_for_write = true;
++        cfg.clipboard_policy.require_explicit_read_permission = true;
++        return cfg;
++      }());
++  return controller;
++}
++
++prism::clipboard::ExecutionContext BuildClipboardExecContext(
++    ExecutionContext* context) {
++  prism::clipboard::ExecutionContext ctx;
++  if (context && context->GetSecurityOrigin()) {
++    ctx.origin = context->GetSecurityOrigin()->ToString().Utf8();
++    ctx.is_secure_context = context->IsSecureContext();
++  }
++  if (auto* window = DynamicTo<LocalDOMWindow>(context)) {
++    if (auto* doc = window->document()) {
++      ctx.document_focused = doc->hasFocus();
++      ctx.document_visible = !doc->hidden();
++    }
++    if (auto* frame = window->GetFrame()) {
++      ctx.is_cross_origin_subframe = frame->IsCrossOriginToOutermostMainFrame();
++    }
++  }
++  return ctx;
++}
++
++}  // namespace
++
+ ScriptPromise<IDLString> ClipboardPromise::CreateForReadText(
+     ExecutionContext* context,
+     ScriptState* script_state,
+@@ -88,6 +147,27 @@ ScriptPromise<IDLString> ClipboardPromise::CreateForReadText(
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLString>>(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    auto& controller = GetClipboardController(*profile);
++    const auto ctx = BuildClipboardExecContext(context);
++    prism::clipboard::UserActivationState activation;
++    const std::uint64_t now_ms = static_cast<std::uint64_t>(
++        base::TimeTicks::Now().since_origin().InMilliseconds());
++    if (auto* window = DynamicTo<LocalDOMWindow>(context);
++        window && window->GetFrame() &&
++        LocalFrame::HasTransientUserActivation(window->GetFrame())) {
++      activation.NotifyUserGesture(now_ms);
++    }
++    const auto res = controller.ReadText(ctx, activation, now_ms);
++    if (!res.ok) {
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          String::FromUTF8(res.message)));
++      return resolver->Promise();
++    }
++    resolver->Resolve(String::FromUTF8(res.text));
++    return resolver->Promise();
++  }
+   ClipboardPromise* clipboard_promise = MakeGarbageCollected<ClipboardPromise>(
+       context, resolver, exception_state);
+   return resolver->Promise();
+ }
+@@ -132,6 +212,27 @@ ScriptPromise<IDLUndefined> ClipboardPromise::CreateForWriteText(
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    auto& controller = GetClipboardController(*profile);
++    const auto ctx = BuildClipboardExecContext(context);
++    prism::clipboard::UserActivationState activation;
++    const std::uint64_t now_ms = static_cast<std::uint64_t>(
++        base::TimeTicks::Now().since_origin().InMilliseconds());
++    if (auto* window = DynamicTo<LocalDOMWindow>(context);
++        window && window->GetFrame() &&
++        LocalFrame::HasTransientUserActivation(window->GetFrame())) {
++      activation.NotifyUserGesture(now_ms);
++    }
++    const auto res = controller.WriteText(ctx, activation, data.Utf8(), now_ms);
++    if (!res.ok) {
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          String::FromUTF8(res.message)));
++      return resolver->Promise();
++    }
++    resolver->Resolve();
++    return resolver->Promise();
++  }
+   ClipboardPromise* clipboard_promise = MakeGarbageCollected<ClipboardPromise>(
+       context, resolver, exception_state);
+   return resolver->Promise();
+ }
+diff --git a/third_party/blink/renderer/modules/notifications/notification.cc b/third_party/blink/renderer/modules/notifications/notification.cc
+index 1000039..2000039 100644
+--- a/third_party/blink/renderer/modules/notifications/notification.cc
++++ b/third_party/blink/renderer/modules/notifications/notification.cc
+@@ -34,5 +34,7 @@
+ #include "third_party/blink/renderer/modules/notifications/notification.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/clipboard/prism_clipboard_notifications.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -264,5 +266,26 @@ V8NotificationPermission Notification::permission(ExecutionContext* context) {
+   if (!context) {
+     return V8NotificationPermission(V8NotificationPermission::Enum::kDefault);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::clipboard::ModuleConfig cfg;
++    cfg.platform = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                       ? prism::clipboard::PlatformClass::kMacOSDesktop
++                       : (profile->os_family_enum == prism::OsFamily::kWindows
++                              ? prism::clipboard::PlatformClass::kWindowsDesktop
++                              : prism::clipboard::PlatformClass::kLinuxDesktop);
++    cfg.notification_policy.prompt_policy =
++        prism::clipboard::NotificationPromptPolicy::kSilentDefault;
++    prism::clipboard::PrismClipboardNotificationsController controller(cfg);
++    prism::clipboard::ExecutionContext ctx;
++    if (context->GetSecurityOrigin()) {
++      ctx.origin = context->GetSecurityOrigin()->ToString().Utf8();
++      ctx.is_secure_context = context->IsSecureContext();
++    }
++    const auto result = controller.GetNotificationPermission(ctx);
++    return V8NotificationPermission::Create(
++               String::FromUTF8(result.permission_string))
++        .value_or(V8NotificationPermission(
++            V8NotificationPermission::Enum::kDefault));
++  }
+   return PermissionString(GetPermissionStatus(context));
+ }
+@@ -286,3 +309,18 @@ uint32_t Notification::maxActions() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto platform =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::clipboard::PlatformClass::kMacOSDesktop
++            : (profile->os_family_enum == prism::OsFamily::kWindows
++                   ? prism::clipboard::PlatformClass::kWindowsDesktop
++                   : (profile->os_family_enum == prism::OsFamily::kAndroid
++                          ? prism::clipboard::PlatformClass::kAndroidMobile
++                          : (profile->os_family_enum == prism::OsFamily::kIOS
++                                 ? prism::clipboard::PlatformClass::kIOSMobile
++                                 : prism::clipboard::PlatformClass::
++                                       kLinuxDesktop)));
++    return prism::clipboard::GetPlatformNotificationCapabilities(platform)
++        .max_actions;
++  }
+   return kNotificationMaxActions;
+ }
+ 

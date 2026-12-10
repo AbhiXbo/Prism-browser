@@ -1,0 +1,122 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 522/525] security/manager/ssl: enforce strict FPI partitioning for NSS TLS 1.3 session resumption tickets and PSK cache
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/manager/ssl/NSSSocketControl.cpp b/security/manager/ssl/NSSSocketControl.cpp
+index 3000522..4000522
+--- a/security/manager/ssl/NSSSocketControl.cpp
++++ b/security/manager/ssl/NSSSocketControl.cpp
+@@ -32,4 +32,43 @@
+ #include "NSSSocketControl.h"
+ #include "ssl.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++namespace {
++
++constexpr std::uint64_t kPrismTls13PskDomainSalt = 0x544C53313350534BULL;
++
++[[nodiscard]] bool IsTls13FpiPartitionMissing(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++         aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++nsAutoCString BuildPrismTls13PskPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  const std::uint64_t epochTag = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed ^ aProfile.rects_seed, kPrismTls13PskDomainSalt, 0);
++  nsAutoCString key;
++  key.AssignLiteral("prism_tls13_psk:");
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.AppendInt(static_cast<int64_t>(epochTag));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -418,4 +457,22 @@ nsresult NSSSocketControl::ConfigureTLS13Resumption(
+     PRFileDesc* aFd, const OriginAttributes& aOriginAttributes) {
+   NS_ENSURE_ARG_POINTER(aFd);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (IsTls13FpiPartitionMissing(aOriginAttributes)) {
++        (void)SSL_OptionSet(aFd, SSL_NO_CACHE, PR_TRUE);
++        (void)SSL_OptionSet(aFd, SSL_ENABLE_0RTT_DATA, PR_FALSE);
++        return NS_OK;
++      }
++      const nsAutoCString pskPartitionKey =
++          BuildPrismTls13PskPartitionKey(*profile, aOriginAttributes);
++      if (!mActivePskPartitionKey.IsEmpty() &&
++          mActivePskPartitionKey != pskPartitionKey) {
++        (void)SSL_OptionSet(aFd, SSL_NO_CACHE, PR_TRUE);
++        (void)SSL_OptionSet(aFd, SSL_ENABLE_0RTT_DATA, PR_FALSE);
++      }
++      mActivePskPartitionKey.Assign(pskPartitionKey);
++      (void)SSL_SetSockPeerID(aFd, pskPartitionKey.get());
++    }
++  }
+   return ApplyDefaultTLS13ResumptionPolicy(aFd, aOriginAttributes);
+ }
+diff --git a/security/manager/ssl/SharedSSLState.cpp b/security/manager/ssl/SharedSSLState.cpp
+index 3000622..4000622
+--- a/security/manager/ssl/SharedSSLState.cpp
++++ b/security/manager/ssl/SharedSSLState.cpp
+@@ -26,4 +26,27 @@
+ #include "SharedSSLState.h"
+ #include "ssl.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoCString BuildSharedPskCacheScope(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString scope;
++  scope.AssignLiteral("prism_nss_psk_cache:");
++  scope.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  scope.Append('|');
++  scope.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  scope.Append('|');
++  scope.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return scope;
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -196,3 +219,13 @@ void SharedSSLState::NoteSocketCreated(
+     const OriginAttributes& aOriginAttributes) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const nsAutoCString nextScope =
++          BuildSharedPskCacheScope(*profile, aOriginAttributes);
++      if (!mLastPskCacheScope.IsEmpty() && mLastPskCacheScope != nextScope) {
++        SSL_ClearSessionCache();
++      }
++      mLastPskCacheScope.Assign(nextScope);
++    }
++  }
+   mSocketCreated = true;
+ }

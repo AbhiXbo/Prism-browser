@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 433/435] blink/privacy_sandbox: suppress Topics API document.browsingTopics and Protected Audience FLEDGE interest group auctions under active Prism profiles
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.cc b/third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.cc
+index a000435..b000435
+--- a/third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.cc
++++ b/third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -112,5 +114,21 @@ ScriptPromise<IDLSequence<BrowsingTopic>>
+ BrowsingTopicsDocumentSupplement::browsingTopics(
+     ScriptState* script_state,
+     const BrowsingTopicsOptions* options,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string topics_scope =
++          "prism_topics_api_suppress:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)topics_scope;
++      // Return an empty Topics sequence without recording a topic observation
++      // under active Prism profiles to prevent cross-site interest profiling.
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<BrowsingTopic>>>(
++              script_state);
++      auto promise = resolver->Promise();
++      resolver->Resolve(HeapVector<Member<BrowsingTopic>>());
++      return promise;
++    }
++  }
+   if (!GetSupplementable()->GetFrame()) {
+diff --git a/third_party/blink/renderer/modules/ad_auction/navigator_auction.cc b/third_party/blink/renderer/modules/ad_auction/navigator_auction.cc
+index a000436..b000436
+--- a/third_party/blink/renderer/modules/ad_auction/navigator_auction.cc
++++ b/third_party/blink/renderer/modules/ad_auction/navigator_auction.cc
+@@ -36,4 +36,6 @@
+ #include "third_party/blink/renderer/modules/ad_auction/navigator_auction.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -2418,3 +2420,17 @@ ScriptPromise<IDLUndefined> NavigatorAuction::joinAdInterestGroup(
+     const AuctionAdInterestGroup* group,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fledge_join_scope =
++          "prism_fledge_join_suppress:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fledge_join_scope;
++      // Suppress Protected Audience / FLEDGE interest group joins under
++      // active Prism profiles so no persistent auction cohort is stored.
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kNotAllowedError,
++          "Protected Audience interest groups are disabled for this profile.");
++      return EmptyPromise();
++    }
++  }
+   ExecutionContext* context = ExecutionContext::From(script_state);
+@@ -2612,4 +2628,20 @@ ScriptPromise<IDLNullable<V8UnionFencedFrameConfigOrUSVString>>
+ NavigatorAuction::runAdAuction(ScriptState* script_state,
+                                const AuctionAdConfig* config,
+                                ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fledge_auction_scope =
++          "prism_fledge_auction_suppress:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fledge_auction_scope;
++      // Short-circuit FLEDGE on-device auctions to a null winning bid result
++      // under active Prism profiles.
++      auto* resolver = MakeGarbageCollected<
++          ScriptPromiseResolver<IDLNullable<V8UnionFencedFrameConfigOrUSVString>>>(
++          script_state);
++      auto promise = resolver->Promise();
++      resolver->Resolve(nullptr);
++      return promise;
++    }
++  }
+   ExecutionContext* context = ExecutionContext::From(script_state);

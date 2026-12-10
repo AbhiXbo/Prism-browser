@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 699/700] blink+v8/intl: anchor Intl.DurationFormat ICU unit formatting and numberingSystem resolution to Prism locale
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-duration-format.cc b/v8/src/objects/js-duration-format.cc
+index a00069c..b00069c
+--- a/v8/src/objects/js-duration-format.cc
++++ b/v8/src/objects/js-duration-format.cc
+@@ -20,4 +20,7 @@
+ #include "src/objects/js-duration-format.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <memory>
++#include <string>
+ 
+ namespace v8 {
+@@ -842,5 +845,30 @@ MaybeDirectHandle<T> FormatCommon(Isolate* isolate,
+   icu::Locale icu_locale = *(df->icu_locale()->raw());
+   icu::number::LocalizedNumberFormatter nf =
+       *(df->icu_number_formatter()->raw());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor ICU unit-formatting locale and LocalizedNumberFormatter
++      // numberingSystem during format()/formatToParts() so host OS regional
++      // ICU data cannot leak through localized duration unit labels or digits.
++      char explicit_nu[ULOC_KEYWORD_AND_VALUES_CAPACITY] = {};
++      UErrorCode kw_status = U_ZERO_ERROR;
++      const int32_t kw_len = icu_locale.getKeywordValue(
++          "numbers", explicit_nu, sizeof(explicit_nu), kw_status);
++      if (U_FAILURE(kw_status) || kw_len <= 0) {
++        UErrorCode anchor_status = U_ZERO_ERROR;
++        icu::Locale anchored = icu::Locale::forLanguageTag(
++            profile->locale.c_str(), anchor_status);
++        if (U_SUCCESS(anchor_status) && !anchored.isBogus()) {
++          std::unique_ptr<icu::NumberingSystem> ns(
++              icu::NumberingSystem::createInstance(anchored, anchor_status));
++          if (U_SUCCESS(anchor_status) && ns && ns->getName()) {
++            anchored.setUnicodeKeywordValue("nu", ns->getName(), anchor_status);
++            icu_locale = anchored;
++            nf = icu::number::NumberFormatter::withLocale(icu_locale);
++          }
++        }
++      }
++    }
++  }
+   std::vector<icu::UnicodeString> list;
+   std::vector<std::vector<Part>> parts;
+
+diff --git a/v8/src/builtins/builtins-intl.cc b/v8/src/builtins/builtins-intl.cc
+index a00069d..b00069d
+--- a/v8/src/builtins/builtins-intl.cc
++++ b/v8/src/builtins/builtins-intl.cc
+@@ -26,4 +26,7 @@
+ #include "src/builtins/builtins-utils-inl.h"
+ #include "src/objects/js-duration-format.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <vector>
+ 
+ namespace v8 {
+@@ -1218,5 +1221,19 @@ BUILTIN(DurationFormatSupportedLocalesOf) {
+   Handle<Object> locales = args.atOrUndefined(isolate, 1);
+   Handle<Object> options = args.atOrUndefined(isolate, 2);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Ensure Intl.DurationFormat.supportedLocalesOf() resolves empty or
++      // default locale probes coherently against the active Prism locale anchor.
++      if (IsUndefined(*locales, isolate)) {
++        std::vector<std::string> anchored_locales = {profile->locale};
++        RETURN_RESULT_OR_FAILURE(
++            isolate,
++            Intl::SupportedLocales(
++                isolate, JSDurationFormat::GetAvailableLocales(),
++                anchored_locales, options));
++      }
++    }
++  }
+   RETURN_RESULT_OR_FAILURE(
+       isolate, Intl::SupportedLocalesOf(
+                    isolate, "Intl.DurationFormat.supportedLocalesOf",

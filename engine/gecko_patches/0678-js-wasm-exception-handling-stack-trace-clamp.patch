@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 678/680] js/src/wasm + js/src/vm: clamp WebAssembly Exception Handling stack trace capture and frame depth under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/wasm/WasmException.cpp b/js/src/wasm/WasmException.cpp
+index 3000678..4000678
+--- a/js/src/wasm/WasmException.cpp
++++ b/js/src/wasm/WasmException.cpp
+@@ -20,4 +20,31 @@
+ #include "wasm/WasmException.h"
+ #include "wasm/WasmJS.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismWasmEhStackDepthDefaultMax = 64u;
++constexpr uint32_t kPrismWasmEhStackDepthRfpMax = 32u;
++
++[[nodiscard]] bool IsPrismWasmEhStackClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ResolvePrismWasmEhMaxStackFrames(
++    uint32_t aRequestedMax, bool aRfpEnabled) noexcept {
++  const uint32_t ceiling = aRfpEnabled ? kPrismWasmEhStackDepthRfpMax
++                                       : kPrismWasmEhStackDepthDefaultMax;
++  if (aRequestedMax == 0u) {
++    return ceiling;
++  }
++  return std::min(aRequestedMax, ceiling);
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -218,7 +245,12 @@ bool WasmExceptionObject::captureStack(JSContext* cx,
+                                        Handle<WasmExceptionObject*> exn,
+                                        uint32_t maxFrames) {
++  uint32_t effectiveMaxFrames = maxFrames;
++  if (cx->shouldResistFingerprinting() || IsPrismWasmEhStackClampActive()) {
++    effectiveMaxFrames = ResolvePrismWasmEhMaxStackFrames(
++        maxFrames, cx->shouldResistFingerprinting());
++  }
+   RootedObject stack(cx);
+-  if (!CaptureCurrentStack(cx, &stack, JS::MaxFrames(maxFrames))) {
++  if (!CaptureCurrentStack(cx, &stack, JS::MaxFrames(effectiveMaxFrames))) {
+     return false;
+   }
+   exn->setStack(stack);
+diff --git a/js/src/vm/SavedStacks.cpp b/js/src/vm/SavedStacks.cpp
+index 3000778..4000778
+--- a/js/src/vm/SavedStacks.cpp
++++ b/js/src/vm/SavedStacks.cpp
+@@ -34,4 +34,26 @@
+ #include "vm/SavedStacks.h"
+ #include "vm/FrameIter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismSavedStackWasmDefaultLimit = 64u;
++constexpr uint32_t kPrismSavedStackWasmRfpLimit = 32u;
++
++[[nodiscard]] bool IsPrismSavedStackWasmClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ComputePrismWasmFrameCap(bool aRfpEnabled) noexcept {
++  return aRfpEnabled ? kPrismSavedStackWasmRfpLimit
++                     : kPrismSavedStackWasmDefaultLimit;
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -1360,7 +1382,14 @@ bool SavedStacks::insertFrames(JSContext* cx, FrameIter& iter,
+   uint32_t capturedWasmFrames = 0;
++  const bool clampWasmDepth =
++      cx->shouldResistFingerprinting() || IsPrismSavedStackWasmClampActive();
++  const uint32_t wasmFrameCap =
++      ComputePrismWasmFrameCap(cx->shouldResistFingerprinting());
+   while (!iter.done()) {
+     if (iter.isWasm()) {
+       ++capturedWasmFrames;
++      if (clampWasmDepth && capturedWasmFrames > wasmFrameCap) {
++        break;
++      }
+     }
+     ++iter;
+   }

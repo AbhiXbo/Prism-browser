@@ -1,0 +1,120 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 458/460] security/manager/ssl + netwerk/protocol/http: enforce TLS ALPS negotiation coherence and profile isolation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/manager/ssl/nsNSSIOLayer.cpp b/security/manager/ssl/nsNSSIOLayer.cpp
+index 3000458..4000458
+--- a/security/manager/ssl/nsNSSIOLayer.cpp
++++ b/security/manager/ssl/nsNSSIOLayer.cpp
+@@ -34,4 +34,42 @@
+ #include "nsNSSIOLayer.h"
+ #include "ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool ShouldEnableTlsAlpsForProfile(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return false;
++  }
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++      return !aProfile.anchor_id.empty() || !aProfile.profile_id.empty();
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kUnknown:
++    default:
++      return false;
++  }
++}
++
++nsAutoCString BuildTlsAlpsProfileScope(
++    const prism::PrismRuntimeProfile& aProfile) {
++  nsAutoCString scope;
++  scope.AssignLiteral("prism_alps:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  scope.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  scope.Append('|');
++  scope.Append(aProfile.os_family.data(),
++               static_cast<uint32_t>(aProfile.os_family.size()));
++  return scope;
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -1620,6 +1658,19 @@ nsresult nsSSLIOLayerSetOptions(PRFileDesc* fd,
+                                 const nsNSSSocketInfo* infoObject) {
+   if (!fd || !infoObject) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PRBool enableAlps =
++        ShouldEnableTlsAlpsForProfile(*profile) ? PR_TRUE : PR_FALSE;
++#ifdef SSL_ENABLE_ALPS
++    if (SSL_OptionSet(fd, SSL_ENABLE_ALPS, enableAlps) != SECSuccess) {
++      return NS_ERROR_FAILURE;
++    }
++#endif
++    const nsAutoCString alpsScope = BuildTlsAlpsProfileScope(*profile);
++    if (enableAlps == PR_FALSE || alpsScope.IsEmpty()) {
++      (void)SSL_ClearSessionCache();
++    }
++  }
+   return NS_OK;
+ }
+diff --git a/netwerk/protocol/http/Http2Session.cpp b/netwerk/protocol/http/Http2Session.cpp
+index 3000558..4000558
+--- a/netwerk/protocol/http/Http2Session.cpp
++++ b/netwerk/protocol/http/Http2Session.cpp
+@@ -26,4 +26,26 @@
+ #include "Http2Session.h"
+ #include "nsISSLSocketControl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoCString BuildHttp2AlpsPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_h2_alps:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1845,5 +1867,16 @@ nsresult Http2Session::ApplyAlpsSettings(
+     const nsACString& aSettingsPayload,
+     const OriginAttributes& aOriginAttributes) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const nsAutoCString alpsKey =
++          BuildHttp2AlpsPartitionKey(*profile, aOriginAttributes);
++      if (!mAlpsPartitionKey.IsEmpty() && mAlpsPartitionKey != alpsKey) {
++        mAlpsSettingsApplied = false;
++        return NS_OK;
++      }
++      mAlpsPartitionKey.Assign(alpsKey);
++    }
++  }
+   if (aSettingsPayload.IsEmpty()) {
+     return NS_OK;
+   }

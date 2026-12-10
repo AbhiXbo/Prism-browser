@@ -1,0 +1,77 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 169/170] blink/webaudio: align AudioWorklet sampleRate and baseLatency with active hardware profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_worklet_global_scope.cc b/third_party/blink/renderer/modules/webaudio/audio_worklet_global_scope.cc
+index a000146..b000146 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_worklet_global_scope.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_worklet_global_scope.cc
+@@ -22,5 +22,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/audio_worklet_global_scope.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_worklet_processor.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -178,3 +180,21 @@ float AudioWorkletGlobalScope::sampleRate() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Align AudioWorkletGlobalScope.sampleRate with the OS hardware profile
++    // rate (48000 Hz standard across Windows/macOS/Linux/Android) so host DAC
++    // rates (e.g., 44100/96000/192000 Hz) never leak across worklet realms.
++    return (profile->os_family_enum == prism::OsFamily::kIOS) ? 44100.0f
++                                                              : 48000.0f;
++  }
+   return sample_rate_;
+ }
+ 
++void AudioWorkletGlobalScope::SetSampleRate(float sample_rate) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    sample_rate_ =
++        (profile->os_family_enum == prism::OsFamily::kIOS) ? 44100.0f
++                                                           : 48000.0f;
++    return;
++  }
++  sample_rate_ = sample_rate;
++}
++
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_worklet_messaging_proxy.cc b/third_party/blink/renderer/modules/webaudio/audio_worklet_messaging_proxy.cc
+index a000147..b000147 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_worklet_messaging_proxy.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_worklet_messaging_proxy.cc
+@@ -16,5 +16,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/audio_worklet_messaging_proxy.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_worklet_global_scope.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -112,11 +114,26 @@ void AudioWorkletMessagingProxy::CreateProcessor(
+     AudioWorkletHandler* handler,
+     MessagePortChannel message_port_channel,
+     scoped_refptr<SerializedScriptValue> node_options) {
+   DCHECK(IsMainThread());
++  float effective_sample_rate = handler->Context()->sampleRate();
++  double effective_base_latency = 0.0;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    effective_sample_rate =
++        (profile->os_family_enum == prism::OsFamily::kIOS) ? 44100.0f
++                                                           : 48000.0f;
++    const double buffer_frames =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)   ? 256.0
++        : (profile->os_family_enum == prism::OsFamily::kAndroid) ? 192.0
++        : (profile->os_family_enum == prism::OsFamily::kLinux)   ? 512.0
++                                                                 : 480.0;
++    effective_base_latency =
++        buffer_frames / static_cast<double>(effective_sample_rate);
++  }
+   PostCrossThreadTask(
+       *GetWorkerThread()->GetTaskRunner(TaskType::kInternalMedia), FROM_HERE,
+       CrossThreadBindOnce(
+           &AudioWorkletMessagingProxy::CreateProcessorOnRenderingThread,
+-          WrapCrossThreadPersistent(this), WrapCrossThreadPersistent(handler),
++          WrapCrossThreadPersistent(this), WrapCrossThreadPersistent(handler),
++          effective_sample_rate, effective_base_latency,
+           std::move(message_port_channel), std::move(node_options)));
+ }

@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 718/720] blink/animation: quantize CSS Scroll-Driven Animations ScrollTimeline::currentTime across Blink and cc
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/animation/animation_timeline.cc b/third_party/blink/renderer/core/animation/animation_timeline.cc
+index a00071f..b00071f
+--- a/third_party/blink/renderer/core/animation/animation_timeline.cc
++++ b/third_party/blink/renderer/core/animation/animation_timeline.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/core/animation/animation_timeline.h"
+ #include "third_party/blink/renderer/core/css/cssom/css_unit_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -82,10 +85,25 @@ V8CSSNumberish* AnimationTimeline::currentTime() {
+   if (IsProgressBased()) {
+     std::optional<double> progress = CurrentPhaseAndTime().time
+         ? std::optional<double>(CurrentPhaseAndTime().time->InMillisecondsF())
+         : std::nullopt;
+     if (!progress.has_value()) {
+       return nullptr;
+     }
++    double exposed_percent = *progress;
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Quantize ScrollTimeline::currentTime percentage readbacks onto a
++        // 0.5% (1/200) RFP grid so subpixel scroll offsets and high-DPI
++        // wheel/trackpad increments cannot be fingerprinted via WebIDL.
++        constexpr double kScrollCurrentTimeQuantumPct = 0.5;
++        exposed_percent = std::isfinite(exposed_percent)
++                              ? std::clamp(exposed_percent, 0.0, 100.0)
++                              : 0.0;
++        exposed_percent =
++            std::floor(exposed_percent / kScrollCurrentTimeQuantumPct) *
++            kScrollCurrentTimeQuantumPct;
++      }
++    }
+-    return MakeGarbageCollected<V8CSSNumberish>(
+-        CSSUnitValues::percent(*progress));
++    return MakeGarbageCollected<V8CSSNumberish>(
++        CSSUnitValues::percent(exposed_percent));
+   }
+
+diff --git a/cc/animation/scroll_timeline.cc b/cc/animation/scroll_timeline.cc
+index a000720..b000720
+--- a/cc/animation/scroll_timeline.cc
++++ b/cc/animation/scroll_timeline.cc
+@@ -18,4 +18,7 @@
+ #include "cc/animation/scroll_timeline.h"
+ #include "cc/trees/scroll_node.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace cc {
+@@ -146,5 +149,20 @@ std::optional<base::TimeTicks> ScrollTimeline::CurrentTime(
+   double progress =
+       (current_physical_offset - start_offset) / (end_offset - start_offset);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Match compositor-thread ScrollTimeline::CurrentTime to the same 0.5%
++      // RFP progress quantum enforced by Blink so compositor-driven scroll
++      // animations cannot expose fractional scroll deltas or host DPI.
++      constexpr double kCompositorScrollQuantum = 0.005;
++      if (!std::isfinite(progress)) {
++        progress = 0.0;
++      } else {
++        const double clamped = std::clamp(progress, 0.0, 1.0);
++        progress = std::floor(clamped / kCompositorScrollQuantum) *
++                   kCompositorScrollQuantum;
++      }
++    }
++  }
+   return base::TimeTicks() +
+          base::Milliseconds(progress * kScrollTimelineDurationMs);
+ }

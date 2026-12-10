@@ -1,0 +1,48 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 825/825] blink/webgl2: clamp GL_MAX_UNIFORM_BLOCK_SIZE and anchor GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT in WebGL2RenderingContextBase
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000829..b000829
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -36,4 +36,6 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -512,5 +514,29 @@ ScriptValue WebGL2RenderingContextBase::getParameter(ScriptState* script_state,
+     case GL_MAX_UNIFORM_BLOCK_SIZE:
+-      return GetInt64Parameter(script_state, pname);
++      {
++        GLint64 value = 0;
++        ContextGL()->GetInteger64v(pname, &value);
++        if (auto profile = prism::PrismProfileLoader::GetActive()) {
++          if (!profile->profile_id.empty()) {
++            // Clamp GL_MAX_UNIFORM_BLOCK_SIZE to the portable WebGL2 64 KiB
++            // tier so GPU-specific 256 KiB / 2 MiB driver limits do not
++            // distinguish host adapters.
++            constexpr GLint64 kBaselineMaxUniformBlockSize = 65536;
++            value = std::min(value, kBaselineMaxUniformBlockSize);
++          }
++        }
++        return WebGLAny(script_state, value);
++      }
+     case GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT:
+-      return GetIntParameter(script_state, pname);
++      {
++        GLint value = 0;
++        ContextGL()->GetIntegerv(pname, &value);
++        if (auto profile = prism::PrismProfileLoader::GetActive()) {
++          if (!profile->profile_id.empty()) {
++            // Anchor UBO offset alignment to 256 bytes across desktop GPU tiers.
++            constexpr GLint kBaselineUboOffsetAlignment = 256;
++            value = std::max(value, kBaselineUboOffsetAlignment);
++          }
++        }
++        return WebGLAny(script_state, value);
++      }
+     case GL_MAX_VERTEX_UNIFORM_BLOCKS:

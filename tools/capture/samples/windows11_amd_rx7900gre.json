@@ -1,0 +1,231 @@
+{
+  "schema_version": "1.0.0",
+  "capture_id": "real-windows11-amd-rx7900gre-au",
+  "os_family": "windows",
+  "os_release": "10.0.26100",
+  "platform": "Win32",
+  "architecture": "x86_64",
+  "hardware_concurrency": 16,
+  "gpu_renderer": "ANGLE (AMD, AMD Radeon RX 7900 GRE (0x0000744C) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+  "timezone": "Australia/Sydney",
+  "locale": "en-AU",
+  "system_fonts": [
+    "Arial",
+    "Bahnschrift",
+    "Calibri",
+    "Cambria",
+    "Candara",
+    "Consolas",
+    "Constantia",
+    "Corbel",
+    "Courier New",
+    "Georgia",
+    "Impact",
+    "Lucida Console",
+    "Microsoft Sans Serif",
+    "Segoe Print",
+    "Segoe Script",
+    "Segoe UI",
+    "Segoe UI Emoji",
+    "Segoe UI Historic",
+    "Segoe UI Symbol",
+    "Segoe UI Variable",
+    "Sitka Text",
+    "Tahoma",
+    "Times New Roman",
+    "Trebuchet MS",
+    "Verdana"
+  ],
+  "captured_at_utc": "2026-12-07T00:46:19Z",
+  "client_hints": {
+    "brands": [
+      { "brand": "Chromium", "version": "136" },
+      { "brand": "Google Chrome", "version": "136" },
+      { "brand": "Not.A/Brand", "version": "99" }
+    ],
+    "fullVersionList": [
+      { "brand": "Chromium", "version": "136.0.7103.93" },
+      { "brand": "Google Chrome", "version": "136.0.7103.93" },
+      { "brand": "Not.A/Brand", "version": "99.0.0.0" }
+    ],
+    "platform": "Windows",
+    "platformVersion": "19.0.0",
+    "architecture": "x86",
+    "bitness": "64",
+    "mobile": false,
+    "model": ""
+  },
+  "screen_and_chrome": {
+    "width": 3440,
+    "height": 1440,
+    "availWidth": 3440,
+    "availHeight": 1392,
+    "outerWidth": 3440,
+    "outerHeight": 1392,
+    "innerWidth": 3440,
+    "innerHeight": 1305,
+    "dpr": 1.0,
+    "scrollbarWidth": 17,
+    "colorDepth": 24,
+    "maxTouchPoints": 0
+  },
+  "webgl_parameters": {
+    "unmaskedVendor": "Google Inc. (AMD)",
+    "unmaskedRenderer": "ANGLE (AMD, AMD Radeon RX 7900 GRE (0x0000744C) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "maxTextureSize": 16384,
+    "maxCubeMapTextureSize": 16384,
+    "maxVertexAttribs": 16,
+    "maxVaryingVectors": 30,
+    "maxCombinedTextureImageUnits": 32,
+    "extensions": [
+      "ANGLE_instanced_arrays",
+      "EXT_blend_minmax",
+      "EXT_clip_control",
+      "EXT_color_buffer_float",
+      "EXT_color_buffer_half_float",
+      "EXT_depth_clamp",
+      "EXT_disjoint_timer_query_webgl2",
+      "EXT_float_blend",
+      "EXT_polygon_offset_clamp",
+      "EXT_sRGB",
+      "EXT_texture_compression_bptc",
+      "EXT_texture_compression_rgtc",
+      "EXT_texture_filter_anisotropic",
+      "EXT_texture_norm16",
+      "KHR_parallel_shader_compile",
+      "OES_draw_buffers_indexed",
+      "OES_texture_float_linear",
+      "OVR_multiview2",
+      "WEBGL_clip_cull_distance",
+      "WEBGL_compressed_texture_s3tc",
+      "WEBGL_compressed_texture_s3tc_srgb",
+      "WEBGL_debug_renderer_info",
+      "WEBGL_debug_shaders",
+      "WEBGL_lose_context",
+      "WEBGL_multi_draw",
+      "WEBGL_provoking_vertex"
+    ],
+    "shaderPrecisionFormats": {
+      "vertex": {
+        "LOW_FLOAT": { "rangeMin": 127, "rangeMax": 127, "precision": 23 },
+        "MEDIUM_FLOAT": { "rangeMin": 127, "rangeMax": 127, "precision": 23 },
+        "HIGH_FLOAT": { "rangeMin": 127, "rangeMax": 127, "precision": 23 },
+        "LOW_INT": { "rangeMin": 31, "rangeMax": 30, "precision": 0 },
+        "MEDIUM_INT": { "rangeMin": 31, "rangeMax": 30, "precision": 0 },
+        "HIGH_INT": { "rangeMin": 31, "rangeMax": 30, "precision": 0 }
+      },
+      "fragment": {
+        "LOW_FLOAT": { "rangeMin": 127, "rangeMax": 127, "precision": 23 },
+        "MEDIUM_FLOAT": { "rangeMin": 127, "rangeMax": 127, "precision": 23 },
+        "HIGH_FLOAT": { "rangeMin": 127, "rangeMax": 127, "precision": 23 },
+        "LOW_INT": { "rangeMin": 31, "rangeMax": 30, "precision": 0 },
+        "MEDIUM_INT": { "rangeMin": 31, "rangeMax": 30, "precision": 0 },
+        "HIGH_INT": { "rangeMin": 31, "rangeMax": 30, "precision": 0 }
+      }
+    }
+  },
+  "webgpu_adapter": {
+    "backend": "d3d12",
+    "vendor": "amd",
+    "architecture": "rdna-3",
+    "limits": {
+      "maxTextureDimension2D": 16384,
+      "maxBindGroups": 4,
+      "maxStorageBufferBindingSize": 134217728,
+      "maxComputeWorkgroupSizeX": 1024
+    },
+    "features": [
+      "depth-clip-control",
+      "depth32float-stencil8",
+      "texture-compression-bc",
+      "timestamp-query",
+      "indirect-first-instance",
+      "shader-f16",
+      "rg11b10ufloat-renderable",
+      "bgra8unorm-storage"
+    ]
+  },
+  "audio_stack": {
+    "sampleRate": 48000,
+    "maxChannelCount": 2,
+    "baseLatency": 0.01,
+    "outputLatency": 0.021333333333333333
+  },
+  "fonts_inventory": {
+    "installedFonts": [
+      "Arial",
+      "Bahnschrift",
+      "Calibri",
+      "Cambria",
+      "Candara",
+      "Consolas",
+      "Constantia",
+      "Corbel",
+      "Courier New",
+      "Georgia",
+      "Impact",
+      "Lucida Console",
+      "Microsoft Sans Serif",
+      "Segoe Print",
+      "Segoe Script",
+      "Segoe UI",
+      "Segoe UI Emoji",
+      "Segoe UI Historic",
+      "Segoe UI Symbol",
+      "Segoe UI Variable",
+      "Sitka Text",
+      "Tahoma",
+      "Times New Roman",
+      "Trebuchet MS",
+      "Verdana"
+    ],
+    "systemUiFont": "Segoe UI",
+    "textMetricsBaseline": {
+      "sampleText": "mmmmmmmmmmlli",
+      "fontPx": 72,
+      "sansWidth": 635.25,
+      "serifWidth": 656.0,
+      "monoWidth": 514.6875
+    }
+  },
+  "media_and_codecs": {
+    "mediaDevices": [
+      { "kind": "audioinput", "label": "", "groupId": "default-win-audio-in" },
+      { "kind": "audiooutput", "label": "", "groupId": "default-win-audio-out" },
+      { "kind": "videoinput", "label": "", "groupId": "default-win-video-in" }
+    ],
+    "speechVoices": [
+      "Microsoft Catherine - English (Australia)",
+      "Microsoft James - English (Australia)"
+    ],
+    "videoCodecs": ["av01.0.08M.08", "vp09.00.10.08", "avc1.640028", "hvc1.1.6.L120.90"],
+    "audioCodecs": ["opus", "mp4a.40.2", "flac", "vorbis"]
+  },
+  "tls_and_http2": {
+    "ja4Profile": "t13d1516h2_8daaf6152771_02713d6af862",
+    "alpn": ["h2", "http/1.1"],
+    "http2Settings": {
+      "HEADER_TABLE_SIZE": 65536,
+      "ENABLE_PUSH": 0,
+      "INITIAL_WINDOW_SIZE": 6291456,
+      "MAX_HEADER_LIST_SIZE": 262144
+    },
+    "quicVersion": "h3-29/RFC9000"
+  },
+  "intl_and_timezone": {
+    "timezone": "Australia/Sydney",
+    "locale": "en-AU",
+    "languages": ["en-AU", "en-GB", "en"],
+    "numberFormat": {
+      "decimal": ".",
+      "group": ",",
+      "numberingSystem": "latn"
+    },
+    "collator": {
+      "locale": "en-AU",
+      "usage": "sort",
+      "sensitivity": "variant"
+    }
+  }
+}

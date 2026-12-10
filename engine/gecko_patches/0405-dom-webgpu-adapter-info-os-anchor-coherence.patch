@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 405/405] dom/webgpu: enforce GPUAdapterInfo getter and fallback-adapter coherence with active Prism OS anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/AdapterInfo.cpp b/dom/webgpu/AdapterInfo.cpp
+index 3000405..4000405
+--- a/dom/webgpu/AdapterInfo.cpp
++++ b/dom/webgpu/AdapterInfo.cpp
+@@ -18,4 +18,39 @@
+ #include "AdapterInfo.h"
+ #include "mozilla/dom/WebGPUBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++struct PrismWebGpuOsAnchor {
++  std::string_view vendor;
++  std::string_view architecture;
++  std::string_view device;
++  std::string_view description;
++};
++
++PrismWebGpuOsAnchor ResolvePrismWebGpuOsAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      return {"apple", "metal-3", "apple-m2", "Apple M2"};
++    case prism::OsFamily::kIOS:
++      return {"apple", "metal-3", "apple-a16", "Apple A16 GPU"};
++    case prism::OsFamily::kLinux:
++      return {"amd", "gcn-5", "radv", "AMD Radeon Graphics (RADV)"};
++    case prism::OsFamily::kAndroid:
++      return {"qualcomm", "adreno-7xx", "adreno", "Qualcomm Adreno (TM) 740"};
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {"nvidia", "ampere", "d3d12", "NVIDIA GeForce RTX 3060"};
++  }
++}
++
++void AssignUtf8ToDomString(std::string_view aValue, nsAString& aOut) {
++  CopyUTF8toUTF16(nsDependentCString(aValue.data(), aValue.size()), aOut);
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -34,14 +69,37 @@ void AdapterInfo::GetVendor(nsAString& aValue) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const auto anchor = ResolvePrismWebGpuOsAnchor(*profile);
++    AssignUtf8ToDomString(anchor.vendor, aValue);
++    return;
++  }
+   aValue = mVendor;
+ }
+ 
+ void AdapterInfo::GetArchitecture(nsAString& aValue) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const auto anchor = ResolvePrismWebGpuOsAnchor(*profile);
++    AssignUtf8ToDomString(anchor.architecture, aValue);
++    return;
++  }
+   aValue = mArchitecture;
+ }
+ 
+ void AdapterInfo::GetDevice(nsAString& aValue) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const auto anchor = ResolvePrismWebGpuOsAnchor(*profile);
++    AssignUtf8ToDomString(anchor.device, aValue);
++    return;
++  }
+   aValue = mDevice;
+ }
+ 
+ void AdapterInfo::GetDescription(nsAString& aValue) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const auto anchor = ResolvePrismWebGpuOsAnchor(*profile);
++    const std::string_view desc = !profile->webgl_renderer.empty()
++                                      ? std::string_view(profile->webgl_renderer)
++                                      : anchor.description;
++    AssignUtf8ToDomString(desc, aValue);
++    return;
++  }
+   aValue = mDescription;
+ }
+diff --git a/dom/webgpu/Adapter.cpp b/dom/webgpu/Adapter.cpp
+index 3000505..4000505
+--- a/dom/webgpu/Adapter.cpp
++++ b/dom/webgpu/Adapter.cpp
+@@ -24,4 +24,6 @@
+ #include "Adapter.h"
+ #include "AdapterInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::webgpu {
+@@ -94,2 +96,7 @@ bool Adapter::IsFallbackAdapter() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (profile->os_family_enum != prism::OsFamily::kUnknown) {
++      return false;
++    }
++  }
+   return mIsFallbackAdapter;
+ }

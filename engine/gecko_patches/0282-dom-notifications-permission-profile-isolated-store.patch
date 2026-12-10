@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 282/285] dom/notification: isolate notification permission store per runtime profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/notification/Notification.cpp b/dom/notification/Notification.cpp
+index 3000282..4000282
+--- a/dom/notification/Notification.cpp
++++ b/dom/notification/Notification.cpp
+@@ -26,4 +26,22 @@
+ #include "Notification.h"
+ #include "NotificationStorage.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedNotificationStoreKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aOriginKey) {
++  nsCString scoped;
++  scoped.AssignLiteral("prism_notif:");
++  scoped.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aOriginKey.IsEmpty()) {
++    scoped.Append('|');
++    scoped.Append(aOriginKey);
++  }
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::notification {
+@@ -312,5 +330,10 @@ NotificationPermission Notification::GetPermissionInternal(
+   nsAutoCString originKey(aOrigin);
+   MOZ_ASSERT(!originKey.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      originKey = BuildProfileIsolatedNotificationStoreKey(*profile, originKey);
++    }
++  }
+   return LookupNotificationPermissionState(originKey, aPrincipal);
+ }
+@@ -428,5 +451,10 @@ nsresult Notification::RequestPermissionInternal(
+   nsAutoCString originKey(aOrigin);
+   MOZ_ASSERT(!originKey.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      originKey = BuildProfileIsolatedNotificationStoreKey(*profile, originKey);
++    }
++  }
+   return DispatchNotificationPermissionRequest(originKey, aCallback);
+ }
+diff --git a/dom/notification/NotificationStorage.cpp b/dom/notification/NotificationStorage.cpp
+index 3000382..4000382
+--- a/dom/notification/NotificationStorage.cpp
++++ b/dom/notification/NotificationStorage.cpp
+@@ -20,4 +20,5 @@
+ #include "NotificationStorage.h"
+ #include "nsIPrincipal.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom::notification {
+@@ -164,6 +165,11 @@ nsresult NotificationStorage::Put(
+   nsAutoCString storeScope;
+   storeScope.Assign(aOrigin);
+   storeScope.Append(aNotificationId);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return PutProfileIsolatedNotification(profile->profile_id, storeScope, aEntry);
++    }
++  }
+   return PersistNotificationEntry(storeScope, aEntry);
+ }

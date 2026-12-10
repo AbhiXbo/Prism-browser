@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 511/515] content/client_hints: enforce FPI NetworkIsolationKey and active Prism profile guard on Critical-CH restart loops
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/client_hints/critical_client_hints_throttle.cc b/content/browser/client_hints/critical_client_hints_throttle.cc
+index a000511..b000511
+--- a/content/browser/client_hints/critical_client_hints_throttle.cc
++++ b/content/browser/client_hints/critical_client_hints_throttle.cc
+@@ -24,4 +24,7 @@
+ #include "content/browser/client_hints/critical_client_hints_throttle.h"
+ #include "content/browser/client_hints/client_hints.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace content {
+@@ -112,6 +115,39 @@ void CriticalClientHintsThrottle::WillProcessResponse(
+   if (!response_head || !response_head->parsed_headers) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_critical_ch_mu;
++      static std::string g_last_critical_ch_scope;
++      static std::string g_last_restarted_origin;
++      static int g_restart_count_for_origin = 0;
++      const std::string current_scope =
++          "prism_critical_ch:" + profile->profile_id + "|" + profile->anchor_id;
++      const std::string origin_key =
++          url::Origin::Create(response_url).Serialize();
++      bool block_restart = false;
++      {
++        std::lock_guard<std::mutex> lock(g_critical_ch_mu);
++        if (g_last_critical_ch_scope != current_scope) {
++          g_last_critical_ch_scope = current_scope;
++          g_last_restarted_origin.clear();
++          g_restart_count_for_origin = 0;
++        }
++        if (g_last_restarted_origin == origin_key &&
++            g_restart_count_for_origin >= 1) {
++          block_restart = true;
++        } else {
++          g_last_restarted_origin = origin_key;
++          g_restart_count_for_origin = 1;
++        }
++      }
++      // Prevent repeated Critical-CH restart loops or cross-profile restart
++      // oracle probes within the same FPI navigation scope.
++      if (block_restart || url::Origin::Create(response_url).opaque()) {
++        return;
++      }
++    }
++  }
+   if (response_head->parsed_headers->accept_ch.has_value()) {
+     MaybeRestartWithHints(response_url, *response_head);
+   }
+
+diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
+index a000512..b000512
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -34,4 +34,6 @@
+ #include "content/browser/client_hints/client_hints.h"
+ #include "services/network/public/cpp/client_hints.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "net/base/schemeful_site.h"
+ 
+ namespace content {
+@@ -642,6 +644,24 @@ bool AreCriticalHintsMissing(
+   if (critical_hints.empty()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce strict First-Party Isolation on Critical-CH restarts: refuse
++      // to trigger a restart when the target origin is opaque or cross-site
++      // relative to the top-level document origin.
++      const url::Origin target_origin = url::Origin::Create(origin.GetURL());
++      if (target_origin.opaque()) {
++        return false;
++      }
++      if (frame_tree_node && frame_tree_node->IsOutermostMainFrame() == false) {
++        const url::Origin top_origin =
++            frame_tree_node->frame_tree().root()->current_origin();
++        if (net::SchemefulSite(top_origin) != net::SchemefulSite(target_origin)) {
++          return false;
++        }
++      }
++    }
++  }
+   for (const auto& hint : critical_hints) {
+     if (!base::Contains(hints, hint)) {
+       return true;

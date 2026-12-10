@@ -1,0 +1,117 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 713/715] layout/css + dom/animation: quantize CSS Scroll-Driven Animations ScrollTimeline::CurrentTime progress under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/animation/ScrollTimeline.cpp b/dom/animation/ScrollTimeline.cpp
+index 3000713..4000713
+--- a/dom/animation/ScrollTimeline.cpp
++++ b/dom/animation/ScrollTimeline.cpp
+@@ -24,4 +24,40 @@
+ #include "mozilla/dom/ScrollTimeline.h"
+ #include "mozilla/dom/Document.h"
++#include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismScrollTimelineRfpStepRatio = 0.005;
++constexpr double kPrismScrollTimelineDefaultStepRatio = 0.0025;
++
++[[nodiscard]] bool IsPrismScrollTimelineQuantizeActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePrismScrollProgressRatio(
++    double aRawRatio, bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawRatio)) {
++    return 0.0;
++  }
++  const double clamped = std::clamp(aRawRatio, 0.0, 1.0);
++  const double step = aRfpEnabled ? kPrismScrollTimelineRfpStepRatio
++                                  : kPrismScrollTimelineDefaultStepRatio;
++  const double quantized = std::floor((clamped / step) + 0.5) * step;
++  return std::clamp(quantized, 0.0, 1.0);
++}
++
++[[nodiscard]] StickyTimeDuration ScalePrismTimelineDuration(
++    double aRatio, const StickyTimeDuration& aTotalDuration) noexcept {
++  return StickyTimeDuration::FromMilliseconds(
++      aTotalDuration.ToMilliseconds() * aRatio);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -312,6 +348,20 @@ Nullable<TimeDuration> ScrollTimeline::CurrentTime() const {
+   const Nullable<TimeDuration> rawTime = ComputeUnquantizedCurrentTime();
+   if (rawTime.IsNull()) {
+     return rawTime;
+   }
++  const bool rfpEnabled =
++      mDocument && mDocument->ShouldResistFingerprinting(RFPTarget::CSSScrollTimeline);
++  if (rfpEnabled || IsPrismScrollTimelineQuantizeActive()) {
++    const StickyTimeDuration total = GetTimelineDuration();
++    const double totalMs = total.ToMilliseconds();
++    if (totalMs <= 0.0) {
++      return Nullable<TimeDuration>(TimeDuration::FromMilliseconds(0.0));
++    }
++    const double rawRatio = rawTime.Value().ToMilliseconds() / totalMs;
++    const double quantizedRatio =
++        QuantizePrismScrollProgressRatio(rawRatio, rfpEnabled);
++    return Nullable<TimeDuration>(
++        ScalePrismTimelineDuration(quantizedRatio, total));
++  }
+   return rawTime;
+ }
+diff --git a/layout/style/nsAnimationManager.cpp b/layout/style/nsAnimationManager.cpp
+index 3000813..4000813
+--- a/layout/style/nsAnimationManager.cpp
++++ b/layout/style/nsAnimationManager.cpp
+@@ -28,4 +28,31 @@
+ #include "nsAnimationManager.h"
+ #include "mozilla/dom/ScrollTimeline.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismCssScrollProgressStep = 0.005;
++
++[[nodiscard]] bool ShouldQuantizePrismCssScrollProgress() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double SnapPrismCssScrollProgress(double aProgress) noexcept {
++  if (!std::isfinite(aProgress)) {
++    return 0.0;
++  }
++  const double clamped = std::clamp(aProgress, 0.0, 1.0);
++  const double snapped =
++      std::floor((clamped / kPrismCssScrollProgressStep) + 0.5) *
++      kPrismCssScrollProgressStep;
++  return std::clamp(snapped, 0.0, 1.0);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -446,4 +473,9 @@ void nsAnimationManager::SampleScrollTimelineProgress(
+     dom::ScrollTimeline* aTimeline, double aRawProgress) {
+   MOZ_ASSERT(aTimeline);
++  if (ShouldQuantizePrismCssScrollProgress()) {
++    const double quantized = SnapPrismCssScrollProgress(aRawProgress);
++    ApplySampledScrollTimelineProgress(aTimeline, quantized);
++    return;
++  }
+   ApplySampledScrollTimelineProgress(aTimeline, aRawProgress);
+ }

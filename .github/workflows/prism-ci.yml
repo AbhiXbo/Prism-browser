@@ -1,0 +1,55 @@
+# Copyright (c) 2026 Prism Browser Contributors.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: Prism Browser CI — Native C++20 Build & Verification
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v0.*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prism-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-cpp20-native:
+    name: Linux C++20 Native Build & Test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Linux C++20 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libssl-dev
+
+      - name: Build native C-ABI engine library
+        run: make engine
+
+      - name: Build and self-test native C++20 daemon
+        run: make test-daemon
+
+      - name: Run C++20 daemon unit test suites
+        run: make test-cpp
+
+      - name: Run C++20 engine overlay, stress, and latency suites
+        run: make -C engine/tests test
+
+      - name: Run unified repository verification gates
+        run: make check

@@ -1,0 +1,113 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 45/50] netwerk/protocol/websocket: enforce canonical WebSocket RFC 6455 handshake header ordering and profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/websocket/WebSocketChannel.h b/netwerk/protocol/websocket/WebSocketChannel.h
+index 3000045..4000045 100644
+--- a/netwerk/protocol/websocket/WebSocketChannel.h
++++ b/netwerk/protocol/websocket/WebSocketChannel.h
+@@ -218,6 +218,9 @@ class WebSocketChannel final : public BaseWebSocketChannel,
+   void DoStopSession(nsresult reason);
+   void AbortSession(nsresult reason);
+ 
++  void ApplyPrismHandshakeHeaderOrder(nsCString& aHandshakeBuffer,
++                                      const nsACString& aAcceptLanguage);
++
+   nsCOMPtr<nsIHttpChannelInternal> mChannel;
+   nsCOMPtr<nsIHttpUpgradeListener> mUpgradeListener;
+   nsCString mHashedSecret;
+diff --git a/netwerk/protocol/websocket/WebSocketChannel.cpp b/netwerk/protocol/websocket/WebSocketChannel.cpp
+index 3000145..4000145 100644
+--- a/netwerk/protocol/websocket/WebSocketChannel.cpp
++++ b/netwerk/protocol/websocket/WebSocketChannel.cpp
+@@ -42,6 +42,10 @@
+ #include "WebSocketChannel.h"
+ #include "nsHttpHandler.h"
+ #include "nsIHttpChannel.h"
++#include "prism/intl/prism_intl_collator_locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
++#include <array>
+ 
+ namespace mozilla::net {
+ 
+@@ -1840,11 +1844,79 @@ nsresult WebSocketChannel::BeginOpenInternal() {
+   if (NS_FAILED(rv)) {
+     return rv;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->user_agent.empty()) {
++      (void)httpChannel->SetRequestHeader(
++          "User-Agent"_ns,
++          nsDependentCSubstring(profile->user_agent.data(),
++                                profile->user_agent.size()),
++          false);
++    }
++    if (!profile->locale.empty()) {
++      if (auto synth = prism::intl::SynthesizeLocaleProfile(profile->locale)) {
++        const std::string acceptLang =
++            prism::intl::FormatChromiumAcceptLanguage(
++                synth->navigator_languages);
++        if (prism::intl::VerifyLocaleHeaderParity(*synth, acceptLang).ok() &&
++            !acceptLang.empty()) {
++          (void)httpChannel->SetRequestHeader(
++              "Accept-Language"_ns,
++              nsDependentCSubstring(acceptLang.data(), acceptLang.size()),
++              false);
++        }
++      }
++    }
++  }
+   return AsyncOpenInternal();
+ }
+ 
++void WebSocketChannel::ApplyPrismHandshakeHeaderOrder(
++    nsCString& aHandshakeBuffer, const nsACString& aAcceptLanguage) {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile) {
++    return;
++  }
++  prism::tls::ProfileSynthesisOptions opts;
++  opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++  opts.seed =
++      profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534d343500ULL;
++  const auto synthesized = prism::tls::SynthesizeChromiumProfile(opts);
++  if (!prism::tls::VerifyTlsHttp2Parity(synthesized).ok) {
++    return;
++  }
++  // Canonical RFC 6455 browser upgrade header order.
++  static constexpr std::array<const char*, 12> kCanonicalWsHeaderOrder = {
++      "Host",
++      "Connection",
++      "Pragma",
++      "Cache-Control",
++      "User-Agent",
++      "Upgrade",
++      "Origin",
++      "Sec-WebSocket-Version",
++      "Accept-Encoding",
++      "Accept-Language",
++      "Sec-WebSocket-Key",
++      "Sec-WebSocket-Extensions",
++  };
++  ReorderHandshakeHeaders(aHandshakeBuffer, kCanonicalWsHeaderOrder.data(),
++                          kCanonicalWsHeaderOrder.size(), aAcceptLanguage);
++}
++
+ nsresult WebSocketChannel::SendUpgradeRequest() {
+   nsAutoCString handshakeBuf;
+   BuildUpgradeRequestBuffer(handshakeBuf);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString acceptLang;
++    if (!profile->locale.empty()) {
++      if (auto synth = prism::intl::SynthesizeLocaleProfile(profile->locale)) {
++        const std::string formatted =
++            prism::intl::FormatChromiumAcceptLanguage(
++                synth->navigator_languages);
++        acceptLang.Assign(formatted.data(), formatted.size());
++      }
++    }
++    ApplyPrismHandshakeHeaderOrder(handshakeBuf, acceptLang);
++  }
+   return WriteHandshakeBuffer(handshakeBuf);
+ }

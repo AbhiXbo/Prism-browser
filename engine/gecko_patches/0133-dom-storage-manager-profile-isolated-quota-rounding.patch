@@ -1,0 +1,128 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 133/135] dom/quota: enforce profile-isolated quota rounding and partitioned accounting in StorageManager::Estimate
+License: MIT OR Apache-2.0
+
+diff --git a/dom/quota/StorageManager.cpp b/dom/quota/StorageManager.cpp
+index 3000133..4000133 100644
+--- a/dom/quota/StorageManager.cpp
++++ b/dom/quota/StorageManager.cpp
+@@ -24,4 +24,51 @@
+ #include "mozilla/dom/StorageManager.h"
+ #include "mozilla/dom/StorageManagerBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++uint64_t HashPrismProfilePartition(std::string_view aProfileId) noexcept {
++  uint64_t h = 0xCBF29CE484222325ULL;
++  for (const char ch : aProfileId) {
++    h ^= static_cast<uint8_t>(ch);
++    h *= 0x100000001B3ULL;
++  }
++  return h;
++}
++
++uint64_t ComputeProfileRoundedQuotaBytes(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  constexpr uint64_t kMiB = 1024ULL * 1024ULL;
++  constexpr uint64_t kRoundStep = 64ULL * kMiB;
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  const uint64_t baseGiB = isMobile ? 2ULL : 8ULL;
++  const uint64_t memTierGiB =
++      aProfile.device_memory_gb >= 16.0 ? 4ULL :
++      aProfile.device_memory_gb >= 8.0  ? 2ULL : 1ULL;
++  const uint64_t jitterSteps =
++      (HashPrismProfilePartition(aProfile.profile_id) ^ aProfile.canvas_seed) &
++      0x7ULL;
++  const uint64_t rawQuota =
++      (baseGiB + memTierGiB) * 1024ULL * kMiB + jitterSteps * kRoundStep;
++  return (rawQuota / kRoundStep) * kRoundStep;
++}
++
++uint64_t RoundProfileIsolatedUsageBytes(uint64_t aUsage,
++                                        uint64_t aQuota) noexcept {
++  constexpr uint64_t kUsageBucket = 2ULL * 1024ULL * 1024ULL;
++  if (aUsage == 0ULL) {
++    return 0ULL;
++  }
++  const uint64_t rounded =
++      ((aUsage + kUsageBucket - 1ULL) / kUsageBucket) * kUsageBucket;
++  return std::min(rounded, aQuota);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -312,8 +359,23 @@ void StorageManager::FinalizeEstimateResponse(Promise* aPromise,
+                                               uint64_t aUsageBytes,
+                                               uint64_t aQuotaBytes) {
+   MOZ_ASSERT(aPromise);
++  uint64_t reportedQuota = aQuotaBytes;
++  uint64_t reportedUsage = aUsageBytes;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    reportedQuota = ComputeProfileRoundedQuotaBytes(*profile);
++    reportedUsage = RoundProfileIsolatedUsageBytes(aUsageBytes, reportedQuota);
++  }
++  StorageEstimate estimate;
++  estimate.mQuota.Construct(reportedQuota);
++  estimate.mUsage.Construct(reportedUsage);
++  aPromise->MaybeResolve(estimate);
++}
++
++void StorageManager::FinalizeEstimateResponseInternal(Promise* aPromise,
++                                                      uint64_t aUsageBytes,
++                                                      uint64_t aQuotaBytes) {
+   StorageEstimate estimate;
+   estimate.mQuota.Construct(aQuotaBytes);
+   estimate.mUsage.Construct(aUsageBytes);
+   aPromise->MaybeResolve(estimate);
+ }
+diff --git a/dom/quota/QuotaCommon.cpp b/dom/quota/QuotaCommon.cpp
+index 3000233..4000233 100644
+--- a/dom/quota/QuotaCommon.cpp
++++ b/dom/quota/QuotaCommon.cpp
+@@ -20,4 +20,24 @@
+ #include "mozilla/dom/quota/QuotaCommon.h"
+ #include "nsIFile.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoCString SanitizePrismQuotaProfileToken(std::string_view aProfileId) {
++  nsAutoCString out;
++  for (const char ch : aProfileId) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      out.Append(ch);
++    }
++  }
++  if (out.IsEmpty()) {
++    out.AssignLiteral("default");
++  }
++  return out;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::quota {
+@@ -286,5 +306,14 @@ nsAutoCString ResolveOriginQuotaPartitionKey(const nsACString& aOriginKey) {
+   if (aOriginKey.IsEmpty()) {
+     return nsAutoCString();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->profile_id.empty()) {
++    nsAutoCString partitioned;
++    partitioned.AssignLiteral("prism_quota:");
++    partitioned.Append(SanitizePrismQuotaProfileToken(profile->profile_id));
++    partitioned.Append(':');
++    partitioned.Append(aOriginKey);
++    return partitioned;
++  }
+   return nsAutoCString(aOriginKey);
+ }

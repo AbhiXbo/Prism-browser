@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Prism Browser Real-Device Physical Capture Schema (v0.1.0)",
+  "description": "Clean-room MIT/Apache-2.0 schema for capturing complete real physical machines (Windows, macOS, Linux, Android) to eliminate synthetic fake-device artifacts.",
+  "type": "object",
+  "required": [
+    "capture_id",
+    "os_family",
+    "platform",
+    "user_agent",
+    "client_hints",
+    "screen_and_chrome",
+    "webgl_parameters",
+    "webgpu_adapter",
+    "audio_stack",
+    "fonts_inventory",
+    "media_and_codecs",
+    "tls_and_http2",
+    "intl_and_timezone"
+  ],
+  "properties": {
+    "capture_id": { "type": "string" },
+    "os_family": { "type": "string", "enum": ["windows", "macos", "linux", "android"] },
+    "platform": { "type": "string" },
+    "user_agent": { "type": "string" },
+    "client_hints": {
+      "type": "object",
+      "required": ["brands", "fullVersionList", "platform", "platformVersion", "architecture", "bitness", "mobile"]
+    },
+    "screen_and_chrome": {
+      "type": "object",
+      "required": ["width", "height", "availWidth", "availHeight", "outerWidth", "outerHeight", "dpr", "scrollbarWidth", "colorDepth", "maxTouchPoints"]
+    },
+    "webgl_parameters": {
+      "type": "object",
+      "required": ["unmaskedVendor", "unmaskedRenderer", "maxTextureSize", "maxVertexAttribs", "extensions", "shaderPrecisionFormats"]
+    },
+    "webgpu_adapter": {
+      "type": "object",
+      "required": ["backend", "vendor", "architecture", "limits", "features"]
+    },
+    "audio_stack": {
+      "type": "object",
+      "required": ["sampleRate", "maxChannelCount", "baseLatency", "outputLatency"]
+    },
+    "fonts_inventory": {
+      "type": "object",
+      "required": ["installedFonts", "systemUiFont", "textMetricsBaseline"]
+    },
+    "media_and_codecs": {
+      "type": "object",
+      "required": ["mediaDevices", "speechVoices", "videoCodecs", "audioCodecs"]
+    },
+    "tls_and_http2": {
+      "type": "object",
+      "required": ["ja4Profile", "alpn", "http2Settings", "quicVersion"]
+    },
+    "intl_and_timezone": {
+      "type": "object",
+      "required": ["timezone", "locale", "languages", "numberFormat", "collator"]
+    }
+  }
+}

@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 337/340] netwerk/cache2: enforce double-key first-party isolation on HTTP cache per profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/cache2/CacheStorageService.cpp b/netwerk/cache2/CacheStorageService.cpp
+index 3000337..4000337
+--- a/netwerk/cache2/CacheStorageService.cpp
++++ b/netwerk/cache2/CacheStorageService.cpp
+@@ -34,4 +34,34 @@
+ #include "CacheStorageService.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsCString BuildPrismDoubleKeyCacheContext(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aBaseContextKey) {
++  nsCString key;
++  key.AssignLiteral("prism_http_fpi:");
++  key.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.Append(aBaseContextKey);
++  return key;
++}
++
++bool HasUnpartitionedThirdPartyContext(
++    const mozilla::OriginAttributes& aOriginAttributes,
++    bool aIsThirdPartySubresource) noexcept {
++  return aIsThirdPartySubresource &&
++         aOriginAttributes.mPartitionKey.IsEmpty() &&
++         aOriginAttributes.mFirstPartyDomain.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1104,6 +1134,17 @@ nsresult CacheStorageService::AddStorageEntry(
+     const nsACString& aContextKey, const nsACString& aURI,
+     const nsACString& aIdExtension, bool aReplace,
+     const OriginAttributes& aOriginAttributes, CacheEntry** aResult) {
+   MOZ_ASSERT(aResult);
++  nsCString effectiveContextKey(aContextKey);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (HasUnpartitionedThirdPartyContext(aOriginAttributes,
++                                            IsThirdPartySubresourceContext(aContextKey))) {
++        return NS_ERROR_CACHE_KEY_NOT_FOUND;
++      }
++      effectiveContextKey =
++          BuildPrismDoubleKeyCacheContext(*profile, aOriginAttributes, aContextKey);
++    }
++  }
+-  return AddStorageEntryInternal(aContextKey, aURI, aIdExtension, aReplace, aResult);
++  return AddStorageEntryInternal(effectiveContextKey, aURI, aIdExtension, aReplace, aResult);
+ }
+diff --git a/netwerk/cache2/CacheEntry.cpp b/netwerk/cache2/CacheEntry.cpp
+index 3000437..4000437
+--- a/netwerk/cache2/CacheEntry.cpp
++++ b/netwerk/cache2/CacheEntry.cpp
+@@ -28,4 +28,6 @@
+ #include "CacheEntry.h"
+ #include "CacheStorageService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace mozilla::net {
+@@ -392,6 +394,18 @@ bool CacheEntry::CanReuseForContext(
+     const nsACString& aRequestContextKey) const {
+   if (mIsDoomed) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      nsCString requiredPrefix;
++      requiredPrefix.AssignLiteral("prism_http_fpi:");
++      requiredPrefix.Append(profile->profile_id.data(), profile->profile_id.size());
++      requiredPrefix.Append('|');
++      if (!StringBeginsWith(mStorageID, requiredPrefix) ||
++          !mStorageID.Equals(aRequestContextKey)) {
++        return false;
++      }
++    }
++  }
+   return mStorageID.Equals(aRequestContextKey);
+ }

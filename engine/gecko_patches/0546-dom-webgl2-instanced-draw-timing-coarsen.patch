@@ -1,0 +1,138 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 546/550] dom/canvas: coarsen WebGL2 drawArraysInstanced and drawElementsInstanced GPU sync timing in Gecko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLContextDraw.cpp b/dom/canvas/WebGLContextDraw.cpp
+index 3000546..4000546
+--- a/dom/canvas/WebGLContextDraw.cpp
++++ b/dom/canvas/WebGLContextDraw.cpp
+@@ -22,4 +22,49 @@
+ #include "WebGLContext.h"
+ #include "GLContext.h"
++#include "mozilla/TimeStamp.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++struct PrismInstancedDrawTimingPolicy {
++  double quantum_ms;
++  double base_floor_ms;
++  double per_10k_instances_ms;
++  double max_floor_ms;
++};
++
++[[nodiscard]] PrismInstancedDrawTimingPolicy
++ResolveInstancedDrawTimingPolicy(prism::OsFamily aOsFamily) noexcept {
++  switch (aOsFamily) {
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kAndroid:
++      return {1.0, 2.0, 0.5, 8.0};
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {0.5, 1.0, 0.25, 4.0};
++  }
++}
++
++[[nodiscard]] double ComputeCoarsenedInstancedDrawFloorMs(
++    uint32_t aInstanceCount, uint32_t aVertexOrIndexCount,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const auto policy = ResolveInstancedDrawTimingPolicy(aProfile.os_family_enum);
++  const uint64_t totalWork =
++      static_cast<uint64_t>(aInstanceCount) *
++      static_cast<uint64_t>(std::max<uint32_t>(1u, aVertexOrIndexCount));
++  const double workStepMs =
++      static_cast<double>(totalWork / 10000ULL) * policy.per_10k_instances_ms;
++  const double floorMs =
++      std::min(policy.base_floor_ms + workStepMs, policy.max_floor_ms);
++  return std::ceil(floorMs / policy.quantum_ms) * policy.quantum_ms;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -412,5 +457,14 @@ void WebGLContext::DrawArraysInstanced(GLenum aMode, GLint aFirst,
+   if (!ValidateDrawArraysInstanced(aMode, aFirst, aCount, aInstanceCount)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const double floorMs = ComputeCoarsenedInstancedDrawFloorMs(
++          static_cast<uint32_t>(std::max<GLsizei>(0, aInstanceCount)),
++          static_cast<uint32_t>(std::max<GLsizei>(0, aCount)), *profile);
++      mLastInstancedDrawReadyTimestamp =
++          TimeStamp::Now() + TimeDuration::FromMilliseconds(floorMs);
++    }
++  }
+   gl->fDrawArraysInstanced(aMode, aFirst, aCount, aInstanceCount);
+ }
+@@ -496,6 +550,15 @@ void WebGLContext::DrawElementsInstanced(GLenum aMode, GLsizei aCount,
+   if (!ValidateDrawElementsInstanced(aMode, aCount, aType, aOffset,
+                                      aInstanceCount)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const double floorMs = ComputeCoarsenedInstancedDrawFloorMs(
++          static_cast<uint32_t>(std::max<GLsizei>(0, aInstanceCount)),
++          static_cast<uint32_t>(std::max<GLsizei>(0, aCount)), *profile);
++      mLastInstancedDrawReadyTimestamp =
++          TimeStamp::Now() + TimeDuration::FromMilliseconds(floorMs);
++    }
++  }
+   gl->fDrawElementsInstanced(aMode, aCount, aType, aOffset, aInstanceCount);
+ }
+diff --git a/dom/canvas/WebGLSync.cpp b/dom/canvas/WebGLSync.cpp
+index 3000646..4000646
+--- a/dom/canvas/WebGLSync.cpp
++++ b/dom/canvas/WebGLSync.cpp
+@@ -18,4 +18,23 @@
+ #include "WebGLSync.h"
+ #include "WebGLContext.h"
++#include "mozilla/TimeStamp.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldDeferInstancedSyncSignal(
++    const mozilla::TimeStamp& aReadyTimestamp) noexcept {
++  if (aReadyTimestamp.IsNull()) {
++    return false;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return mozilla::TimeStamp::Now() < aReadyTimestamp;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -112,5 +131,9 @@ GLenum WebGLSync::ClientWaitSync(GLbitfield aFlags, GLuint64 aTimeout) {
+   if (!mContext || mContext->IsContextLost()) {
+     return LOCAL_GL_WAIT_FAILED;
+   }
++  if (ShouldDeferInstancedSyncSignal(
++          mContext->GetLastInstancedDrawReadyTimestamp())) {
++    return LOCAL_GL_TIMEOUT_EXPIRED;
++  }
+   return ClientWaitSyncInternal(aFlags, aTimeout);
+ }
+@@ -148,5 +171,9 @@ GLint WebGLSync::GetSyncParameter(GLenum aPname) const {
+   if (aPname == LOCAL_GL_SYNC_STATUS) {
++    if (mContext && ShouldDeferInstancedSyncSignal(
++                        mContext->GetLastInstancedDrawReadyTimestamp())) {
++      return LOCAL_GL_UNSIGNALED;
++    }
+     return mCanBeAvailable ? LOCAL_GL_SIGNALED : LOCAL_GL_UNSIGNALED;
+   }
+   return GetSyncParameterInternal(aPname);
+ }

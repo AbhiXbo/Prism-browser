@@ -1,0 +1,78 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 67/68] blink/intersection_observer: clamp IntersectionObserverEntry timestamps with monotonic Prism timing guard
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc
+index a000075..b000075 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc
+@@ -14,6 +14,28 @@
+ #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++prism::timing::MonotonicTimingClamper& GetIntersectionTimingClamper(
++    const prism::PrismRuntimeProfile& profile) noexcept {
++  static prism::timing::MonotonicTimingClamper clamper([&profile]() {
++    prism::timing::TimingConfig cfg;
++    cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile.canvas_seed, 0x494E544552535430ULL);
++    cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile.audio_seed, 0x494E544552535431ULL);
++    cfg.perf_quantum_ms = 0.1;
++    cfg.perf_max_jitter_ms = 0.025;
++    cfg.preserve_zero_origin = true;
++    return cfg;
++  }());
++  return clamper;
++}
++
++}  // namespace
++
+ IntersectionObserverEntry::IntersectionObserverEntry(
+@@ -26,6 +50,9 @@ IntersectionObserverEntry::IntersectionObserverEntry(
+       is_intersecting_(geometry.IsIntersecting()),
+       is_visible_(geometry.IsVisible()) {
+   DCHECK(target);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    time_ = GetIntersectionTimingClamper(*profile).ClampPerformanceNowMs(time_);
++  }
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer.cc
+index a000076..b000076 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer.cc
+@@ -22,5 +22,7 @@
+ #include "third_party/blink/renderer/core/intersection_observer/intersection_observer.h"
+ #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
+ 
+ namespace blink {
+ 
+@@ -442,6 +444,18 @@ bool IntersectionObserver::ComputeIntersections(
+   DOMHighResTimeStamp timestamp =
+       DOMWindowPerformance::performance(*window)->MonotonicTimeToDOMHighResTimeStamp(
+           *monotonic_time);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::timing::TimingConfig cfg;
++    cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x494E544552535430ULL);
++    cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->audio_seed, 0x494E544552535431ULL);
++    cfg.perf_quantum_ms = 0.1;
++    cfg.perf_max_jitter_ms = 0.025;
++    cfg.preserve_zero_origin = true;
++    prism::timing::MonotonicTimingClamper clamper(cfg);
++    timestamp = clamper.EvaluatePerformanceNowMs(timestamp);
++  }
+   for (auto& observation : observations_) {
+     needs_delivery |= observation->ComputeIntersection(flags, timestamp);
+   }

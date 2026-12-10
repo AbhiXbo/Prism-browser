@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 224/225] dom/media/webaudio: enforce AnalyserNode getFloatFrequencyData profile-seeded coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/AnalyserNode.cpp b/dom/media/webaudio/AnalyserNode.cpp
+index 3000224..4000224
+--- a/dom/media/webaudio/AnalyserNode.cpp
++++ b/dom/media/webaudio/AnalyserNode.cpp
+@@ -26,4 +26,38 @@
+ #include "AnalyserNode.h"
+ #include "AudioContext.h"
++#include "nsIPrincipal.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <span>
++#include <string_view>
++
++namespace {
++
++void ApplyPrismFloatFrequencyCoherence(
++    const prism::PrismRuntimeProfile& aProfile, std::string_view aOrigin,
++    double aSampleRate, std::span<float> aBins, float aMinDb,
++    float aMaxDb) noexcept {
++  if (aBins.empty() || aProfile.audio_seed == 0) {
++    return;
++  }
++  const float low = std::isfinite(aMinDb) ? aMinDb : -100.0f;
++  const float high = std::isfinite(aMaxDb) && aMaxDb > low ? aMaxDb : -30.0f;
++  for (float& bin : aBins) {
++    if (!std::isfinite(bin)) {
++      bin = low;
++    } else {
++      bin = std::clamp(bin, low, high);
++    }
++  }
++  prism::audio::FarbleContext ctx;
++  ctx.profile_seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.audio_seed, prism::seed_domain::kWebAudio, 224u);
++  ctx.origin = aOrigin;
++  ctx.sample_rate = aSampleRate > 0.0 ? aSampleRate : 48000.0;
++  ctx.channel_index = 0u;
++  prism::audio::AudioFarbler farbler;
++  farbler.FarbleFloatFrequencyData(aBins, ctx, low, high);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -270,5 +304,22 @@ void AnalyserNode::GetFloatFrequencyData(const Float32Array& aArray) {
+   GetFloatFrequencyDataInternal(aArray);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->audio_seed != 0) {
++    aArray.ProcessFixedData([&](const Span<float>& aData) {
++      if (aData.IsEmpty()) {
++        return;
++      }
++      nsAutoCString originUtf8;
++      if (Context() && Context()->GetPrincipal()) {
++        Context()->GetPrincipal()->GetOrigin(originUtf8);
++      }
++      const std::string_view originView(originUtf8.BeginReading(),
++                                        originUtf8.Length());
++      const double rate = Context() ? Context()->SampleRate() : 48000.0;
++      ApplyPrismFloatFrequencyCoherence(
++          *profile, originView, rate,
++          std::span<float>(aData.Elements(), aData.Length()),
++          static_cast<float>(mMinDecibels), static_cast<float>(mMaxDecibels));
++    });
++  }
+ }
+diff --git a/dom/media/webaudio/AudioContext.cpp b/dom/media/webaudio/AudioContext.cpp
+index 3000324..4000324
+--- a/dom/media/webaudio/AudioContext.cpp
++++ b/dom/media/webaudio/AudioContext.cpp
+@@ -34,4 +34,6 @@
+ #include "AudioContext.h"
+ #include "AnalyserNode.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace mozilla::dom {
+@@ -512,5 +514,13 @@ already_AddRefed<AnalyserNode> AudioContext::CreateAnalyser(
+     ErrorResult& aRv) {
+   RefPtr<AnalyserNode> node = CreateAnalyserInternal(aRv);
++  if (!aRv.Failed() && node && prism::PrismProfileLoader::GetActive()) {
++    // Anchor default FFT smoothing window so analyser bin coherence is stable.
++    const double clampedSmoothing =
++        std::clamp(node->SmoothingTimeConstant(), 0.0, 1.0);
++    node->SetSmoothingTimeConstant(clampedSmoothing, aRv);
++  }
+   return node.forget();
+ }

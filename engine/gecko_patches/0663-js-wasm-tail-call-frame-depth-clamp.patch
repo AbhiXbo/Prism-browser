@@ -1,0 +1,116 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 663/665] js/src/wasm: clamp WebAssembly tail-call return_call frame depth and timing probe surface in SpiderMonkey under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/wasm/WasmIonCompile.cpp b/js/src/wasm/WasmIonCompile.cpp
+index 3000663..4000663
+--- a/js/src/wasm/WasmIonCompile.cpp
++++ b/js/src/wasm/WasmIonCompile.cpp
+@@ -32,4 +32,37 @@
+ #include "wasm/WasmIonCompile.h"
+ #include "wasm/WasmFeatures.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismIonDesktopReturnCallDepthCap = 1024U;
++constexpr uint32_t kPrismIonMobileReturnCallDepthCap = 512U;
++constexpr uint32_t kPrismIonReturnCallBounceQuantum = 64U;
++
++[[nodiscard]] bool ResolvePrismIonReturnCallDepthCap(
++    uint32_t& aOutDepthCap) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      aOutDepthCap = isMobile ? kPrismIonMobileReturnCallDepthCap
++                              : kPrismIonDesktopReturnCallDepthCap;
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t AlignPrismReturnCallDepthBudget(
++    uint32_t aDepthCap) noexcept {
++  return std::max(kPrismIonReturnCallBounceQuantum,
++                  (aDepthCap / kPrismIonReturnCallBounceQuantum) *
++                      kPrismIonReturnCallBounceQuantum);
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -6412,5 +6445,11 @@ bool FunctionCompiler::emitReturnCall(uint32_t aCalleeIndex) {
+   if (inDeadCode()) {
+     return true;
+   }
++  uint32_t maxReturnCallDepth = 0;
++  if (ResolvePrismIonReturnCallDepthCap(maxReturnCallDepth)) {
++    const uint32_t alignedDepthCap =
++        AlignPrismReturnCallDepthBudget(maxReturnCallDepth);
++    emitDeterministicReturnCallDepthCheck(alignedDepthCap);
++  }
+   return emitReturnCallImpl(aCalleeIndex);
+ }
+diff --git a/js/src/wasm/WasmBuiltins.cpp b/js/src/wasm/WasmBuiltins.cpp
+index 3000763..4000763
+--- a/js/src/wasm/WasmBuiltins.cpp
++++ b/js/src/wasm/WasmBuiltins.cpp
+@@ -28,4 +28,38 @@
+ #include "wasm/WasmBuiltins.h"
+ #include "wasm/WasmInstance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismBuiltinDesktopTailCallCap = 1024U;
++constexpr uint32_t kPrismBuiltinMobileTailCallCap = 512U;
++constexpr double kPrismTailCallProbeTimingStepMs = 2.0;
++
++[[nodiscard]] bool ResolvePrismTailCallProbeCap(
++    uint32_t& aOutMaxDepth) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      aOutMaxDepth = isMobile ? kPrismBuiltinMobileTailCallCap
++                              : kPrismBuiltinDesktopTailCallCap;
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismTailCallProbeMs(double aRawMs) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  return std::floor(aRawMs / kPrismTailCallProbeTimingStepMs) *
++         kPrismTailCallProbeTimingStepMs;
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -294,3 +328,13 @@ bool wasm::HandleReturnCallDepthProbe(JSContext* cx, uint32_t aCurrentDepth,
+                                       double aElapsedProbeMs) {
++  uint32_t maxDepth = 0;
++  if (ResolvePrismTailCallProbeCap(maxDepth)) {
++    cx->recordCoarsenedWasmTailCallProbeMs(
++        CoarsenPrismTailCallProbeMs(aElapsedProbeMs));
++    if (aCurrentDepth >= maxDepth) {
++      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
++                                JSMSG_WASM_OUT_OF_STACK);
++      return false;
++    }
++  }
+   return HandleReturnCallDepthProbeImpl(cx, aCurrentDepth, aElapsedProbeMs);
+ }

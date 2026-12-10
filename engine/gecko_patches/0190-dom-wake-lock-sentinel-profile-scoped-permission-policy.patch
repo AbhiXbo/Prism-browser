@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 190/190] dom/wakelock + dom/permissions: enforce WakeLockSentinel profile-scoped permission policy
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/wakelock/WakeLock.cpp b/dom/wakelock/WakeLock.cpp
+index 3000190..4000190
+--- a/dom/wakelock/WakeLock.cpp
++++ b/dom/wakelock/WakeLock.cpp
+@@ -24,4 +24,30 @@
+ #include "mozilla/dom/WakeLock.h"
+ #include "mozilla/dom/WakeLockSentinel.h"
++#include "mozilla/dom/WindowContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool EvaluatePrismWakeLockPermissionPolicy(
++    const prism::PrismRuntimeProfile& aProfile,
++    nsPIDOMWindowInner* aWindow) noexcept {
++  if (!aWindow) {
++    return false;
++  }
++  mozilla::dom::Document* doc = aWindow->GetExtantDoc();
++  if (!doc || !doc->IsSecureContext() || doc->Hidden()) {
++    return false;
++  }
++  mozilla::dom::WindowContext* wc = aWindow->GetWindowContext();
++  if (!wc || !wc->HasValidTransientUserGestureActivation()) {
++    return false;
++  }
++  if (aProfile.profile_id.empty() && aProfile.anchor_id.empty()) {
++    return false;
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -118,7 +144,13 @@ already_AddRefed<Promise> WakeLock::Request(WakeLockType aType,
+                                             ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!EvaluatePrismWakeLockPermissionPolicy(*profile, GetOwnerWindow())) {
++      p->MaybeReject(NS_ERROR_DOM_NOT_ALLOWED_ERR);
++      return p.forget();
++    }
++  }
+   return RequestWakeLockSentinelInternal(aType, p.forget(), aRv);
+ }
+diff --git a/dom/wakelock/WakeLockSentinel.cpp b/dom/wakelock/WakeLockSentinel.cpp
+index 3000290..4000290
+--- a/dom/wakelock/WakeLockSentinel.cpp
++++ b/dom/wakelock/WakeLockSentinel.cpp
+@@ -20,4 +20,29 @@
+ #include "mozilla/dom/WakeLockSentinel.h"
+ #include "mozilla/dom/WakeLock.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismWakeLockScopeToken(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& rawScope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : rawScope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString token("prism_wakelock_");
++  token.Append(sanitized);
++  return token;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -92,6 +117,10 @@ already_AddRefed<Promise> WakeLockSentinel::Release(ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const nsAutoCString scopeToken = BuildPrismWakeLockScopeToken(*profile);
++    return ReleaseProfileScopedSentinelInternal(scopeToken, p.forget(), aRv);
++  }
+   return ReleaseSentinelInternal(p.forget(), aRv);
+ }

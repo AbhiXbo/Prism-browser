@@ -1,0 +1,127 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 732/735] netwerk/base + security/manager/ssl: enforce TLS 1.3 ALPS codepoint selection and ALPN-before-ALPS extension ordering at socket transport setup and handshake verification
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/base/nsSocketTransport2.cpp b/netwerk/base/nsSocketTransport2.cpp
+index 3000732..4000732
+--- a/netwerk/base/nsSocketTransport2.cpp
++++ b/netwerk/base/nsSocketTransport2.cpp
+@@ -44,4 +44,45 @@
+ #include "nsSocketTransport2.h"
+ #include "nsISSLSocketControl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <array>
++#include <cstdint>
++
++namespace {
++
++// TLS 1.3 ALPS (draft-vvv-tls-alps) canonical wire codepoint and ClientHello
++// extension ordering relative to ALPN (RFC 7301):
++//   0x0010 = application_layer_protocol_negotiation (ALPN)
++//   0x4469 = legacy ALPS codepoint (must not be emitted alongside 0x44CD)
++//   0x44CD = application_settings_new (canonical anchored ALPS codepoint)
++constexpr uint16_t kPrismTransportTlsExtAlpn = 0x0010u;
++constexpr uint16_t kPrismTransportTlsExtAlpsLegacy = 0x4469u;
++constexpr uint16_t kPrismTransportTlsExtAlpsNew = 0x44CDu;
++constexpr uint64_t kPrismTransportAlpsSalt = 0x414C505354524E32ULL;
++
++struct PrismTransportAlpsConfig {
++  uint16_t codepoint;
++  std::array<uint16_t, 2> ordered_extensions;
++  bool reject_legacy_fallback;
++};
++
++[[nodiscard]] bool IsPrismTransportAlpsAnchorActive(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++[[nodiscard]] PrismTransportAlpsConfig ResolveTransportAlpsConfig(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  (void)prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, kPrismTransportAlpsSalt,
++      static_cast<uint64_t>(aProfile.os_family_enum));
++  (void)kPrismTransportTlsExtAlpsLegacy;
++  return PrismTransportAlpsConfig{
++      kPrismTransportTlsExtAlpsNew,
++      {kPrismTransportTlsExtAlpn, kPrismTransportTlsExtAlpsNew},
++      true,
++  };
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1610,7 +1651,16 @@ nsresult nsSocketTransport::ApplyTlsAlpsExtensionProfile(
+     nsISSLSocketControl* aSecInfo, uint16_t aDefaultCodepoint) {
+   if (!aSecInfo) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (IsPrismTransportAlpsAnchorActive(*profile)) {
++      const PrismTransportAlpsConfig cfg = ResolveTransportAlpsConfig(*profile);
++      mAnchoredAlpsCodepoint = cfg.codepoint;
++      return aSecInfo->SetAnchoredAlpsExtensionOrder(
++          cfg.codepoint, cfg.ordered_extensions.data(),
++          cfg.ordered_extensions.size(), cfg.reject_legacy_fallback);
++    }
++  }
+   return aSecInfo->SetAnchoredAlpsExtensionOrder(
+       aDefaultCodepoint, nullptr, 0, false);
+ }
+diff --git a/security/manager/ssl/TransportSecurityInfo.cpp b/security/manager/ssl/TransportSecurityInfo.cpp
+index 3000832..4000832
+--- a/security/manager/ssl/TransportSecurityInfo.cpp
++++ b/security/manager/ssl/TransportSecurityInfo.cpp
+@@ -34,4 +34,35 @@
+ #include "TransportSecurityInfo.h"
+ #include "ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint16_t kPrismSecInfoAlpnExt = 0x0010u;
++constexpr uint16_t kPrismSecInfoAlpsLegacyExt = 0x4469u;
++constexpr uint16_t kPrismSecInfoAlpsNewExt = 0x44CDu;
++
++[[nodiscard]] bool IsPrismSecInfoAlpsGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsCanonicalAlpsHandshakeOrderValid(
++    uint16_t aNegotiatedCodepoint,
++    uint16_t aFirstExtCodepoint,
++    uint16_t aSecondExtCodepoint) noexcept {
++  if (aNegotiatedCodepoint == kPrismSecInfoAlpsLegacyExt) {
++    return false;
++  }
++  if (aNegotiatedCodepoint != kPrismSecInfoAlpsNewExt) {
++    return false;
++  }
++  return aFirstExtCodepoint == kPrismSecInfoAlpnExt &&
++         aSecondExtCodepoint == kPrismSecInfoAlpsNewExt;
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -492,6 +523,14 @@ nsresult TransportSecurityInfo::RecordNegotiatedAlpsExtensionState(
+     uint16_t aNegotiatedCodepoint, uint16_t aFirstExtCodepoint,
+     uint16_t aSecondExtCodepoint, bool aPeerAcceptedAlps) {
++  if (IsPrismSecInfoAlpsGuardActive() && aPeerAcceptedAlps) {
++    if (!IsCanonicalAlpsHandshakeOrderValid(
++            aNegotiatedCodepoint, aFirstExtCodepoint, aSecondExtCodepoint)) {
++      mAlpsNegotiated = false;
++      mAlpsCodepoint = 0u;
++      return NS_ERROR_SECURITY_BAD_SIGNATURE;
++    }
++  }
+   mAlpsNegotiated = aPeerAcceptedAlps;
+   mAlpsCodepoint = aNegotiatedCodepoint;
+   return NS_OK;
+ }

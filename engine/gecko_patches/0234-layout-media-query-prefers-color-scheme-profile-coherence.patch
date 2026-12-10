@@ -1,0 +1,54 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 234/235] layout/style + layout/base: enforce CSS prefers-color-scheme media query profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/MediaFeatures.cpp b/layout/style/MediaFeatures.cpp
+index 3000234..4000234
+--- a/layout/style/MediaFeatures.cpp
++++ b/layout/style/MediaFeatures.cpp
+@@ -32,4 +32,17 @@
+ #include "mozilla/MediaFeatures.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++mozilla::StylePrefersColorScheme ResolvePrismPrefersColorScheme(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::uint64_t mix = aProfile.canvas_seed ^ 0x517CC1B727220A95ULL;
++  return (mix & 0x3ULL) == 0x3ULL ? mozilla::StylePrefersColorScheme::Dark
++                                  : mozilla::StylePrefersColorScheme::Light;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -478,4 +491,8 @@ StylePrefersColorScheme Gecko_MediaFeatures_PrefersColorScheme(
+     const Document* aDocument, bool aUseContent) {
+   MOZ_ASSERT(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismPrefersColorScheme(*profile);
++  }
+   return GetPrefersColorSchemeInternal(aDocument, aUseContent);
+ }
+diff --git a/layout/base/nsPresContext.cpp b/layout/base/nsPresContext.cpp
+index 3000334..4000334
+--- a/layout/base/nsPresContext.cpp
++++ b/layout/base/nsPresContext.cpp
+@@ -42,4 +42,6 @@
+ #include "nsPresContext.h"
+ #include "mozilla/PreferenceSheet.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -1624,4 +1626,8 @@ ColorScheme nsPresContext::PreferredColorScheme() const {
+   MOZ_ASSERT(mDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::uint64_t mix = profile->canvas_seed ^ 0x517CC1B727220A95ULL;
++    return (mix & 0x3ULL) == 0x3ULL ? ColorScheme::Dark : ColorScheme::Light;
++  }
+   return PreferredColorSchemeInternal();
+ }

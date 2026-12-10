@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 641/645] gpu/webgpu: anchor subgroupMinSize and subgroupMaxSize limits to active hardware profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+index a000641..b000641
+--- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
++++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+@@ -24,4 +24,7 @@
+ #include "gpu/command_buffer/service/webgpu_decoder_impl.h"
+ #include "gpu/command_buffer/service/dawn_instance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace gpu {
+@@ -1342,6 +1345,25 @@ void WebGPUDecoderImpl::PopulateAdapterInfo(wgpu::Adapter adapter) {
+   WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+   adapter.GetInfo(&info);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor WebGPU subgroupMinSize and subgroupMaxSize to the active
++      // hardware profile tier so desktop and mobile GPU warp/wavefront widths
++      // (e.g., 8-32, 32-32, 32-64) cannot fingerprint host silicon.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::uint32_t anchored_min = is_mobile ? 16u : 32u;
++      const std::uint32_t anchored_max = 32u;
++      if (info.subgroupMinSize > 0u) {
++        info.subgroupMinSize = anchored_min;
++      }
++      if (info.subgroupMaxSize > 0u) {
++        info.subgroupMaxSize =
++            std::max<std::uint32_t>(anchored_min, anchored_max);
++      }
++    }
++  }
+   if (info.subgroupMinSize == 0u || info.subgroupMaxSize == 0u) {
+     return;
+   }
+ }
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc
+index a000642..b000642
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc
+@@ -8,4 +8,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter_info.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -52,8 +55,29 @@ uint32_t GPUAdapterInfo::subgroupMinSize() const {
+   uint32_t min_size = subgroup_min_size_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && min_size > 0u) {
++      // Enforce hardware profile subgroupMinSize anchor at the Blink
++      // GPUAdapterInfo getter to remain coherent with Dawn service limits.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      return is_mobile ? 16u : 32u;
++    }
++  }
+   return min_size;
+ }
+ 
+ uint32_t GPUAdapterInfo::subgroupMaxSize() const {
+   uint32_t max_size = subgroup_max_size_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && max_size > 0u) {
++      // Clamp subgroupMaxSize to the canonical 32-lane hardware anchor so
++      // 64-lane wavefront GPUs cannot be fingerprinted via adapter.info.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint32_t anchored_min = is_mobile ? 16u : 32u;
++      return std::max<uint32_t>(anchored_min, 32u);
++    }
++  }
+   return max_size;
+ }

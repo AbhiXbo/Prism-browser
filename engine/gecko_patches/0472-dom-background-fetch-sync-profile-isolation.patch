@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 472/475] dom/serviceworkers: isolate Background Fetch and Background Sync registrations, storage keys, and scheduler dispatch per active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/serviceworkers/ServiceWorkerRegistration.cpp b/dom/serviceworkers/ServiceWorkerRegistration.cpp
+index 3000472..4000472
+--- a/dom/serviceworkers/ServiceWorkerRegistration.cpp
++++ b/dom/serviceworkers/ServiceWorkerRegistration.cpp
+@@ -24,4 +24,33 @@
+ #include "ServiceWorkerRegistration.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismBackgroundIsolationActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++nsCString BuildPrismBackgroundScopeTag(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString tag;
++  tag.AssignLiteral("prism_bg:");
++  tag.Append(scopeId.data(), scopeId.size());
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return tag;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -218,4 +247,16 @@ already_AddRefed<Promise> ServiceWorkerRegistration::RegisterBackgroundSync(
+     const nsAString& aTag, ErrorResult& aRv) {
+   nsAutoCString scopedTag = NS_ConvertUTF16toUTF8(aTag);
++  if (IsPrismBackgroundIsolationActive()) {
++    if (mOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++        mOriginAttributes.mPartitionKey.IsEmpty()) {
++      aRv.ThrowNotAllowedError(
++          "Background sync requires a partitioned first-party context.");
++      return nullptr;
++    }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      nsCString prefix = BuildPrismBackgroundScopeTag(*profile, mOriginAttributes);
++      scopedTag.Insert(prefix + ":"_ns, 0);
++    }
++  }
+   return DispatchBackgroundSyncRegistration(scopedTag, aRv);
+ }
+diff --git a/dom/workers/remoteworkers/RemoteWorkerController.cpp b/dom/workers/remoteworkers/RemoteWorkerController.cpp
+index 3000572..4000572
+--- a/dom/workers/remoteworkers/RemoteWorkerController.cpp
++++ b/dom/workers/remoteworkers/RemoteWorkerController.cpp
+@@ -22,4 +22,29 @@
+ #include "RemoteWorkerController.h"
+ #include "RemoteWorkerManager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool MatchesActivePrismBackgroundProfile(
++    const nsACString& aTaskScopeTag) noexcept {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile) {
++    return true;
++  }
++  const std::string_view scopeId = !profile->profile_id.empty()
++                                       ? std::string_view(profile->profile_id)
++                                       : std::string_view(profile->anchor_id);
++  if (scopeId.empty()) {
++    return true;
++  }
++  nsAutoCString expectedPrefix;
++  expectedPrefix.AssignLiteral("prism_bg:");
++  expectedPrefix.Append(scopeId.data(), scopeId.size());
++  expectedPrefix.Append('|');
++  return StringBeginsWith(aTaskScopeTag, expectedPrefix);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -140,4 +165,7 @@ nsresult RemoteWorkerController::LaunchBackgroundFetch(
+     const nsACString& aFetchId,
+     const nsACString& aScopeTag) {
++  if (!MatchesActivePrismBackgroundProfile(aScopeTag)) {
++    return NS_ERROR_DOM_SECURITY_ERR;
++  }
+   return StartRemoteBackgroundWorker(aFetchId, aScopeTag);
+ }

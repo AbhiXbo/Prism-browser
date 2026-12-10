@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 465/465] storage/buckets: enforce active Prism profile partition isolation on BucketHost persistence and QuotaDatabase bucket creation
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/buckets/bucket_host.cc b/content/browser/buckets/bucket_host.cc
+index a000469..b000469
+--- a/content/browser/buckets/bucket_host.cc
++++ b/content/browser/buckets/bucket_host.cc
+@@ -16,4 +16,7 @@
+ #include "content/browser/buckets/bucket_host.h"
+ #include "content/browser/buckets/bucket_manager_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace content {
+@@ -104,7 +107,35 @@ void BucketHost::SetExpires(base::Time expires,
+   if (!bucket_manager_host_) {
+     std::move(callback).Run(false);
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_bucket_exp_mu;
++      static std::string g_last_bucket_exp_scope;
++      const std::string bucket_scope =
++          "prism_storage_bucket:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_bucket_exp_mu);
++        if (!g_last_bucket_exp_scope.empty() &&
++            g_last_bucket_exp_scope != bucket_scope) {
++          profile_switched = true;
++        }
++        g_last_bucket_exp_scope = bucket_scope;
++      }
++      // Reject bucket expiration updates across profile switches and clamp
++      // bucket lifetimes to a bounded 7-day profile-isolated ceiling.
++      const base::Time max_allowed = base::Time::Now() + base::Days(7);
++      if (profile_switched) {
++        std::move(callback).Run(false);
++        return;
++      }
++      if (!expires.is_null() && expires > max_allowed) {
++        expires = max_allowed;
++      }
++    }
++  }
+   GetQuotaManagerProxy()->UpdateBucketExpiration(
+       bucket_id_, expires, base::SequencedTaskRunner::GetCurrentDefault(),
+       base::BindOnce(&BucketHost::DidValidateUpdateExpiration,
+diff --git a/storage/browser/quota/quota_database.cc b/storage/browser/quota/quota_database.cc
+index a000470..b000470
+--- a/storage/browser/quota/quota_database.cc
++++ b/storage/browser/quota/quota_database.cc
+@@ -26,4 +26,7 @@
+ #include "storage/browser/quota/quota_database.h"
+ #include "components/services/storage/public/cpp/buckets/bucket_init_params.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace storage {
+@@ -248,7 +251,30 @@ QuotaErrorOr<BucketInfo> QuotaDatabase::UpdateOrCreateBucket(
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   if (EnsureOpened() != QuotaError::kNone) {
+     return base::unexpected(QuotaError::kDatabaseError);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_quota_bucket_mu;
++      static std::string g_last_quota_bucket_scope;
++      const std::string quota_scope =
++          "prism_quota_bucket:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_quota_bucket_mu);
++        if (!g_last_quota_bucket_scope.empty() &&
++            g_last_quota_bucket_scope != quota_scope) {
++          profile_switched = true;
++        }
++        g_last_quota_bucket_scope = quota_scope;
++      }
++      // Prevent cross-profile Storage Bucket reuse and require a non-opaque
++      // partitioned StorageKey when creating or updating named buckets.
++      if (profile_switched || params.storage_key.origin().opaque()) {
++        return base::unexpected(QuotaError::kNotFound);
++      }
++    }
++  }
+   QuotaErrorOr<BucketInfo> bucket_result =
+       GetBucket(params.storage_key, params.name, type);
+   if (bucket_result.has_value()) {

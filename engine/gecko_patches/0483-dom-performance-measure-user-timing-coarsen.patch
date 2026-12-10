@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 483/485] dom/performance: coarsen PerformanceMeasure and PerformanceMark user timing timestamps under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceMeasure.cpp b/dom/performance/PerformanceMeasure.cpp
+index 3000483..4000483
+--- a/dom/performance/PerformanceMeasure.cpp
++++ b/dom/performance/PerformanceMeasure.cpp
+@@ -18,4 +18,31 @@
+ #include "PerformanceMeasure.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismUserTimingRfpQuantumMs = 100.0;
++constexpr double kPrismUserTimingProfileQuantumMs = 1.0;
++
++[[nodiscard]] bool IsPrismUserTimingCoarseningActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] DOMHighResTimeStamp CoarsenPrismUserTimingMs(
++    DOMHighResTimeStamp aRawMs, bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double quantum =
++      aRfpEnabled ? kPrismUserTimingRfpQuantumMs : kPrismUserTimingProfileQuantumMs;
++  const double quantized = std::floor(aRawMs / quantum) * quantum;
++  return quantized < 0.0 ? 0.0 : quantized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -44,6 +71,16 @@ DOMHighResTimeStamp PerformanceMeasure::StartTime() const {
+-  return mStartTime;
++  if (IsPrismUserTimingCoarseningActive()) {
++    const bool rfp =
++        mPerformance && mPerformance->ShouldResistFingerprinting();
++    return CoarsenPrismUserTimingMs(mStartTime, rfp);
++  }
++  return mStartTime;
+ }
+ 
+ DOMHighResTimeStamp PerformanceMeasure::Duration() const {
+-  return mDuration;
++  if (IsPrismUserTimingCoarseningActive()) {
++    const bool rfp =
++        mPerformance && mPerformance->ShouldResistFingerprinting();
++    return CoarsenPrismUserTimingMs(mDuration, rfp);
++  }
++  return mDuration;
+ }
+diff --git a/dom/performance/PerformanceMark.cpp b/dom/performance/PerformanceMark.cpp
+index 3000583..4000583
+--- a/dom/performance/PerformanceMark.cpp
++++ b/dom/performance/PerformanceMark.cpp
+@@ -18,4 +18,11 @@
+ #include "PerformanceMark.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++constexpr double kPrismMarkRfpQuantumMs = 100.0;
++constexpr double kPrismMarkProfileQuantumMs = 1.0;
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -62,2 +69,15 @@ DOMHighResTimeStamp PerformanceMark::StartTime() const {
+-  return mStartTime;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!std::isfinite(mStartTime) || mStartTime <= 0.0) {
++        return 0.0;
++      }
++      const bool rfp =
++          mPerformance && mPerformance->ShouldResistFingerprinting();
++      const double quantum =
++          rfp ? kPrismMarkRfpQuantumMs : kPrismMarkProfileQuantumMs;
++      const double quantized = std::floor(mStartTime / quantum) * quantum;
++      return quantized < 0.0 ? 0.0 : quantized;
++    }
++  }
++  return mStartTime;
+ }

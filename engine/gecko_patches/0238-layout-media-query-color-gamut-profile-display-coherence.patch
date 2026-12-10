@@ -1,0 +1,58 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 238/240] layout/style + layout/base: enforce CSS color-gamut media query profile display coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/MediaFeatures.cpp b/layout/style/MediaFeatures.cpp
+index 3000238..4000238
+--- a/layout/style/MediaFeatures.cpp
++++ b/layout/style/MediaFeatures.cpp
+@@ -32,4 +32,19 @@
+ #include "mozilla/MediaFeatures.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++mozilla::StyleColorGamut ResolvePrismColorGamutMediaQuery(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isWideGamutDisplay =
++      (aProfile.os_family_enum == prism::OsFamily::kMacOS ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS) &&
++      aProfile.dpr >= 2.0;
++  return isWideGamutDisplay ? mozilla::StyleColorGamut::P3
++                            : mozilla::StyleColorGamut::Srgb;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -592,4 +607,7 @@ StyleColorGamut Gecko_MediaFeatures_ColorGamut(
+     const Document* aDocument) {
+   MOZ_ASSERT(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismColorGamutMediaQuery(*profile);
++  }
+   return GetColorGamutMediaInternal(aDocument);
+ }
+diff --git a/layout/base/nsPresContext.cpp b/layout/base/nsPresContext.cpp
+index 3000338..4000338
+--- a/layout/base/nsPresContext.cpp
++++ b/layout/base/nsPresContext.cpp
+@@ -42,4 +42,5 @@
+ #include "nsPresContext.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+@@ -1744,4 +1745,12 @@ StyleColorGamut nsPresContext::ColorGamut() const {
+   MOZ_ASSERT(mDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isWideGamutDisplay =
++        (profile->os_family_enum == prism::OsFamily::kMacOS ||
++         profile->os_family_enum == prism::OsFamily::kIOS) &&
++        profile->dpr >= 2.0;
++    return isWideGamutDisplay ? StyleColorGamut::P3 : StyleColorGamut::Srgb;
++  }
+   return ColorGamutInternal();
+ }

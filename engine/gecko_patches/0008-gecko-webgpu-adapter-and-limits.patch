@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 8/12] dom/webgpu: enforce OS-coherent WebGPU adapter metadata and texture/buffer limits
+License: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/Adapter.cpp b/dom/webgpu/Adapter.cpp
+index 3000008..4000008 100644
+--- a/dom/webgpu/Adapter.cpp
++++ b/dom/webgpu/Adapter.cpp
+@@ -19,8 +19,37 @@
+ #include "mozilla/dom/WebGPUBinding.h"
+ #include "SupportedLimits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgpu/prism_webgpu_adapter.h"
++#include "prism/webgpu_wgsl/prism_webgpu_wgsl_limits.h"
+ 
+ namespace mozilla::webgpu {
+ 
++namespace {
++
++prism::webgpu_wgsl::OsPlatform MapOsPlatform(prism::OsFamily family) noexcept {
++  switch (family) {
++    case prism::OsFamily::kMacOS:
++      return prism::webgpu_wgsl::OsPlatform::kMacOS;
++    case prism::OsFamily::kLinux:
++      return prism::webgpu_wgsl::OsPlatform::kLinux;
++    case prism::OsFamily::kWindows:
++    default:
++      return prism::webgpu_wgsl::OsPlatform::kWindows11;
++  }
++}
++
++prism::webgpu_wgsl::NormalizedWebGpuProfile BuildCoherentProfile(
++    const prism::PrismRuntimeProfile& profile) {
++  prism::webgpu_wgsl::ProfileConfig cfg;
++  cfg.session_seed = profile.canvas_seed;
++  cfg.os = MapOsPlatform(profile.os_family_enum);
++  cfg.tier = prism::webgpu_wgsl::SelectDeterministicTierForOs(cfg.os, cfg.session_seed);
++  cfg.privacy = prism::webgpu_wgsl::PrivacyPolicy::kStrictPrivacy;
++  return prism::webgpu_wgsl::SynthesizeProfile(cfg);
++}
++
++}  // namespace
++
+ Adapter::Adapter(nsIGlobalObject* const aParent,
+                  const std::shared_ptr<AdapterInfo>& aInfo)
+     : mParent(aParent), mInfo(aInfo) {
+@@ -88,6 +117,32 @@ already_AddRefed<AdapterInfo> Adapter::Info() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto normalized = BuildCoherentProfile(*profile);
++    auto info = MakeRefPtr<AdapterInfo>(mParent);
++    info->SetVendor(NS_ConvertUTF8toUTF16(normalized.adapter_info.vendor.c_str()));
++    info->SetArchitecture(
++        NS_ConvertUTF8toUTF16(normalized.adapter_info.architecture.c_str()));
++    info->SetDevice(NS_ConvertUTF8toUTF16(normalized.adapter_info.device.c_str()));
++    info->SetDescription(
++        NS_ConvertUTF8toUTF16(normalized.adapter_info.description.c_str()));
++    info->SetIsFallbackAdapter(normalized.adapter_info.is_fallback_adapter);
++    return info.forget();
++  }
+   return do_AddRef(mInfo);
+ }
+ 
+ already_AddRefed<SupportedLimits> Adapter::Limits() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto normalized = BuildCoherentProfile(*profile);
++    auto limits = MakeRefPtr<SupportedLimits>(mParent);
++    limits->SetMaxTextureDimension1D(normalized.limits.max_texture_dimension_1d);
++    limits->SetMaxTextureDimension2D(normalized.limits.max_texture_dimension_2d);
++    limits->SetMaxTextureDimension3D(normalized.limits.max_texture_dimension_3d);
++    limits->SetMaxTextureArrayLayers(normalized.limits.max_texture_array_layers);
++    limits->SetMaxBufferSize(normalized.limits.max_buffer_size);
++    limits->SetMaxStorageBufferBindingSize(
++        normalized.limits.max_storage_buffer_binding_size);
++    limits->SetMaxUniformBufferBindingSize(
++        normalized.limits.max_uniform_buffer_binding_size);
++    return limits.forget();
++  }
+   return do_AddRef(mLimits);
+ }

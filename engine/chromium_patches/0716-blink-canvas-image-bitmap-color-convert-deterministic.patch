@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 716/720] blink/canvas: enforce deterministic premultiplied-alpha and colorSpaceConversion pixel pipeline in createImageBitmap
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.cc
+index a00071b..b00071b
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.h"
+ #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -142,5 +145,65 @@ scoped_refptr<StaticBitmapImage> StaticBitmapImageTransform::Apply(
+   if (!source) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Force deterministic CPU-side premultiplied-alpha and color-space
++      // conversion in StaticBitmapImageTransform so GPU driver and SIMD
++      // rounding differences in createImageBitmap cannot leak host hardware.
++      const PaintImage paint_image = source->PaintImageForCurrentFrame();
++      sk_sp<SkImage> sk_image = paint_image.GetSwSkImage();
++      SkPixmap src_pixmap;
++      if (sk_image && sk_image->peekPixels(&src_pixmap) &&
++          src_pixmap.colorType() == kRGBA_8888_SkColorType) {
++        const SkAlphaType dst_alpha = params.premultiply_alpha
++                                          ? kPremul_SkAlphaType
++                                          : kUnpremul_SkAlphaType;
++        sk_sp<SkColorSpace> dst_cs = nullptr;
++        if (params.convert_color_space) {
++          dst_cs = (profile->os_family_enum == prism::OsFamily::kMacOS ||
++                    profile->os_family_enum == prism::OsFamily::kIOS)
++                       ? SkColorSpace::MakeRGB(SkNamedTransferFn::kSRGB,
++                                               SkNamedGamut::kDisplayP3)
++                       : SkColorSpace::MakeSRGB();
++        }
++        SkImageInfo dst_info =
++            src_pixmap.info().makeAlphaType(dst_alpha).makeColorSpace(dst_cs);
++        SkBitmap dst_bitmap;
++        if (dst_bitmap.tryAllocPixels(dst_info)) {
++          for (int y = 0; y < src_pixmap.height(); ++y) {
++            const auto* src_row = src_pixmap.addr32(0, y);
++            auto* dst_row = dst_bitmap.getAddr32(0, y);
++            for (int x = 0; x < src_pixmap.width(); ++x) {
++              const std::uint32_t px = src_row[x];
++              const std::uint32_t r = px & 0xFFu;
++              const std::uint32_t g = (px >> 8) & 0xFFu;
++              const std::uint32_t b = (px >> 16) & 0xFFu;
++              const std::uint32_t a = (px >> 24) & 0xFFu;
++              std::uint32_t out_r = r;
++              std::uint32_t out_g = g;
++              std::uint32_t out_b = b;
++              if (src_pixmap.alphaType() != dst_alpha &&
++                  src_pixmap.alphaType() != kOpaque_SkAlphaType) {
++                if (dst_alpha == kPremul_SkAlphaType) {
++                  out_r = (r * a + 127u) / 255u;
++                  out_g = (g * a + 127u) / 255u;
++                  out_b = (b * a + 127u) / 255u;
++                } else if (a == 0u) {
++                  out_r = out_g = out_b = 0u;
++                } else if (a < 255u) {
++                  out_r = std::min(255u, (r * 255u + (a >> 1)) / a);
++                  out_g = std::min(255u, (g * 255u + (a >> 1)) / a);
++                  out_b = std::min(255u, (b * 255u + (a >> 1)) / a);
++                }
++              }
++              dst_row[x] = out_r | (out_g << 8) | (out_b << 16) | (a << 24);
++            }
++          }
++          dst_bitmap.setImmutable();
++          return UnacceleratedStaticBitmapImage::Create(dst_bitmap.asImage());
++        }
++      }
++    }
++  }
+   return ApplyWithSkia(flush_reason, source, params);
+ }
+
+diff --git a/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc b/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
+index a00071c..b00071c
+--- a/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
++++ b/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -118,6 +120,19 @@ ImageBitmap::ParsedOptions ImageBitmap::ParseOptions(
+   parsed_options.premultiply_alpha =
+       options->premultiplyAlpha() != "none";
+   parsed_options.has_color_space_conversion =
+       options->colorSpaceConversion() != "none";
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Canonicalize default ImageBitmapOptions flags before invoking
++      // StaticBitmapImageTransform so platform decoders cannot diverge on
++      // premultiplyAlpha="default" or colorSpaceConversion="default".
++      if (options->premultiplyAlpha() == "default") {
++        parsed_options.premultiply_alpha = true;
++      }
++      if (options->colorSpaceConversion() == "default") {
++        parsed_options.has_color_space_conversion = true;
++      }
++    }
++  }
+   return parsed_options;
+ }

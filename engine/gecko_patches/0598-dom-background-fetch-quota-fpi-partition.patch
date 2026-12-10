@@ -1,0 +1,133 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 598/600] dom/quota: enforce strict FPI partitioning on Background Fetch registrations and storage quota accounting
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/serviceworkers/BackgroundFetchManager.cpp b/dom/serviceworkers/BackgroundFetchManager.cpp
+index 3000598..4000598
+--- a/dom/serviceworkers/BackgroundFetchManager.cpp
++++ b/dom/serviceworkers/BackgroundFetchManager.cpp
+@@ -22,4 +22,54 @@
+ #include "BackgroundFetchManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismBgFetchDesktopQuotaCapBytes = 128ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismBgFetchMobileQuotaCapBytes = 64ULL * 1024ULL * 1024ULL;
++
++[[nodiscard]] bool IsPrismBgFetchFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool HasStrictBgFetchFpiTuple(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++[[nodiscard]] uint64_t ResolveBgFetchQuotaCapBytes(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  return isMobile ? kPrismBgFetchMobileQuotaCapBytes
++                  : kPrismBgFetchDesktopQuotaCapBytes;
++}
++
++nsAutoString BuildPartitionedBgFetchId(
++    const nsAString& aRawId, const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString prefix;
++  prefix.AssignLiteral("prism_bgf:");
++  prefix.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  prefix.Append('|');
++  prefix.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  prefix.Append('|');
++  prefix.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  prefix.Append('|');
++  prefix.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  prefix.Append(':');
++  return NS_ConvertUTF8toUTF16(prefix) + aRawId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -118,5 +168,21 @@ already_AddRefed<Promise> BackgroundFetchManager::Fetch(
+     const nsAString& aId, const Sequence<OwningRequestOrUTF8String>& aRequests,
+     const BackgroundFetchOptions& aOptions, ErrorResult& aRv) {
+   nsAutoString scopedId(aId);
++  if (IsPrismBgFetchFpiActive()) {
++    auto profile = prism::PrismProfileLoader::GetActive();
++    const OriginAttributes oa = GetOriginAttributes();
++    if (!profile || !HasStrictBgFetchFpiTuple(oa)) {
++      aRv.ThrowSecurityError(
++          "Background Fetch requires a strict First-Party Isolation partition.");
++      return nullptr;
++    }
++    const uint64_t quotaCapBytes = ResolveBgFetchQuotaCapBytes(*profile);
++    if (aOptions.mDownloadTotal > quotaCapBytes) {
++      aRv.ThrowQuotaExceededError(
++          "Background Fetch downloadTotal exceeds FPI partition quota cap.");
++      return nullptr;
++    }
++    scopedId = BuildPartitionedBgFetchId(aId, *profile, oa);
++  }
+   return DispatchBackgroundFetch(scopedId, aRequests, aOptions, aRv);
+ }
+diff --git a/dom/quota/QuotaManager.cpp b/dom/quota/QuotaManager.cpp
+index 3000698..4000698
+--- a/dom/quota/QuotaManager.cpp
++++ b/dom/quota/QuotaManager.cpp
+@@ -58,4 +58,30 @@
+ #include "QuotaManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismQuotaBgFetchDesktopCap = 128ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismQuotaBgFetchMobileCap = 64ULL * 1024ULL * 1024ULL;
++
++[[nodiscard]] bool HasBgFetchQuotaPartitionTuple(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++[[nodiscard]] uint64_t ComputeAnchoredBgFetchQuotaLimit(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint64_t aDefaultLimitBytes) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t cap =
++      isMobile ? kPrismQuotaBgFetchMobileCap : kPrismQuotaBgFetchDesktopCap;
++  return std::min(aDefaultLimitBytes, cap);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::quota {
+@@ -2410,3 +2436,11 @@ uint64_t QuotaManager::GetBackgroundFetchPartitionLimit(
+     const OriginAttributes& aOriginAttrs, uint64_t aDefaultLimitBytes) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasBgFetchQuotaPartitionTuple(aOriginAttrs)) {
++        return 0ULL;
++      }
++      return ComputeAnchoredBgFetchQuotaLimit(*profile, aDefaultLimitBytes);
++    }
++  }
+   return aDefaultLimitBytes;
+ }

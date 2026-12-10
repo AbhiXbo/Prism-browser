@@ -1,0 +1,133 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 693/695] js/src/vm + js/src/wasm: coarsen WebAssembly Memory::grow allocation latency and OOM probe timing in SpiderMonkey under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/vm/ArrayBufferObject.cpp b/js/src/vm/ArrayBufferObject.cpp
+index 3000693..4000693
+--- a/js/src/vm/ArrayBufferObject.cpp
++++ b/js/src/vm/ArrayBufferObject.cpp
+@@ -42,4 +42,47 @@
+ #include "vm/ArrayBufferObject.h"
+ #include "wasm/WasmMemory.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <chrono>
++#include <cstddef>
++#include <cstdint>
++#include <thread>
++
++namespace {
++
++constexpr int64_t kPrismWasmGrowQuantumUs = 500;
++constexpr int64_t kPrismWasmOomProbeFloorUs = 1000;
++constexpr size_t kPrismWasmPacedDeltaBytes = 1048576u;
++
++[[nodiscard]] bool IsPrismWasmGrowTimingCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void CoarsenPrismWasmRawGrowLatency(
++    std::chrono::steady_clock::time_point aStart,
++    size_t aDeltaBytes,
++    bool aFailedOom) noexcept {
++  if (!aFailedOom && aDeltaBytes < kPrismWasmPacedDeltaBytes) {
++    return;
++  }
++  const int64_t elapsedUs =
++      std::chrono::duration_cast<std::chrono::microseconds>(
++          std::chrono::steady_clock::now() - aStart)
++          .count();
++  const int64_t floorUs =
++      aFailedOom ? kPrismWasmOomProbeFloorUs : kPrismWasmGrowQuantumUs;
++  const int64_t quantizedTargetUs =
++      std::max(floorUs, ((elapsedUs / kPrismWasmGrowQuantumUs) + 1) *
++                            kPrismWasmGrowQuantumUs);
++  if (elapsedUs < quantizedTargetUs) {
++    std::this_thread::sleep_for(
++        std::chrono::microseconds(quantizedTargetUs - elapsedUs));
++  }
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -918,6 +961,16 @@ bool WasmArrayRawBuffer::growToSizeInPlace(size_t oldSize, size_t newSize) {
+   MOZ_ASSERT(newSize >= oldSize);
++  const bool coarsen = IsPrismWasmGrowTimingCoarsenActive();
++  const auto startTime = std::chrono::steady_clock::now();
++  const size_t deltaBytes = newSize - oldSize;
+   if (newSize > maxSize()) {
++    if (coarsen) {
++      CoarsenPrismWasmRawGrowLatency(startTime, deltaBytes, true);
++    }
+     return false;
+   }
+-  return CommitWasmMemoryRange(oldSize, newSize);
++  const bool committed = CommitWasmMemoryRange(oldSize, newSize);
++  if (coarsen) {
++    CoarsenPrismWasmRawGrowLatency(startTime, deltaBytes, !committed);
++  }
++  return committed;
+ }
+diff --git a/js/src/wasm/WasmInstance.cpp b/js/src/wasm/WasmInstance.cpp
+index 3000793..4000793
+--- a/js/src/wasm/WasmInstance.cpp
++++ b/js/src/wasm/WasmInstance.cpp
+@@ -34,4 +34,42 @@
+ #include "wasm/WasmInstance.h"
+ #include "wasm/WasmMemory.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <chrono>
++#include <cstdint>
++#include <thread>
++
++namespace {
++
++constexpr int64_t kPrismInstanceGrowStepUs = 500;
++constexpr uint32_t kPrismInstanceGrowMinPages = 16u;
++
++[[nodiscard]] bool ShouldCoarsenPrismInstanceMemoryGrow() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void PadPrismInstanceGrowOutcome(
++    std::chrono::steady_clock::time_point aStart,
++    uint32_t aDeltaPages,
++    bool aFailedOom) noexcept {
++  if (!aFailedOom && aDeltaPages < kPrismInstanceGrowMinPages) {
++    return;
++  }
++  const int64_t elapsedUs =
++      std::chrono::duration_cast<std::chrono::microseconds>(
++          std::chrono::steady_clock::now() - aStart)
++          .count();
++  const int64_t targetUs =
++      ((std::max<int64_t>(elapsedUs, 0) / kPrismInstanceGrowStepUs) + 1) *
++      kPrismInstanceGrowStepUs;
++  if (elapsedUs < targetUs) {
++    std::this_thread::sleep_for(std::chrono::microseconds(targetUs - elapsedUs));
++  }
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -1412,5 +1450,10 @@ int32_t Instance::memoryGrow_m32(Instance* instance, uint32_t delta,
+                                  uint32_t memoryIndex) {
++  const bool coarsen = ShouldCoarsenPrismInstanceMemoryGrow();
++  const auto startTime = std::chrono::steady_clock::now();
+   WasmMemoryObject* mem = instance->memory(memoryIndex);
+   const int32_t prevPages = mem->grow(delta);
++  if (coarsen) {
++    PadPrismInstanceGrowOutcome(startTime, delta, prevPages < 0);
++  }
+   return prevPages;
+ }

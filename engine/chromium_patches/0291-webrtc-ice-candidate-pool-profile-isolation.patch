@@ -1,0 +1,64 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 291/295] webrtc: isolate ICE candidate pool sizing and pre-gathered candidate recycling per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.cc b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.cc
+index a00023c..b00023c 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.cc
+@@ -28,4 +28,5 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.h"
+ #include "third_party/webrtc/api/peer_connection_interface.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -1142,6 +1143,19 @@ bool RTCPeerConnectionHandler::Initialize(
+     const webrtc::PeerConnectionInterface::RTCConfiguration& server_configuration,
+     WebLocalFrame* web_frame) {
+   DCHECK(task_runner_->RunsTasksInCurrentSequence());
++  webrtc::PeerConnectionInterface::RTCConfiguration effective_config =
++      server_configuration;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled ||
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kProxyOnly) {
++      // Disable pre-gathered ICE candidate pooling when WebRTC is disabled or
++      // restricted to proxy-only transport for the active Prism profile.
++      effective_config.ice_candidate_pool_size = 0;
++    } else if (effective_config.ice_candidate_pool_size > 2) {
++      // Bound pre-gathered ICE pool size to prevent cross-origin pool probing.
++      effective_config.ice_candidate_pool_size = 2;
++    }
++  }
+-  configuration_ = server_configuration;
++  configuration_ = effective_config;
+   return InitializePeerConnection();
+ }
+
+diff --git a/third_party/webrtc/p2p/client/basic_port_allocator.cc b/third_party/webrtc/p2p/client/basic_port_allocator.cc
+index a00023d..b00023d 100644
+--- a/third_party/webrtc/p2p/client/basic_port_allocator.cc
++++ b/third_party/webrtc/p2p/client/basic_port_allocator.cc
+@@ -18,4 +18,5 @@
+ #include "p2p/client/basic_port_allocator.h"
+ #include "rtc_base/checks.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace cricket {
+@@ -264,6 +265,16 @@ std::unique_ptr<PortAllocatorSession> BasicPortAllocator::CreateSessionInternal(
+     absl::string_view content_name,
+     int component,
+     absl::string_view ice_ufrag,
+     absl::string_view ice_pwd) {
+   RTC_DCHECK_RUN_ON(network_thread_);
++  std::string scoped_content_name(content_name);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Partition pooled ICE port allocator sessions by Prism profile ID so
++      // pre-gathered candidates are never recycled across isolated profiles.
++      scoped_content_name =
++          "prism_ice_pool:" + profile->profile_id + "|" + scoped_content_name;
++    }
++  }
+-  return std::make_unique<BasicPortAllocatorSession>(this, content_name, component, ice_ufrag, ice_pwd);
++  return std::make_unique<BasicPortAllocatorSession>(this, scoped_content_name, component, ice_ufrag, ice_pwd);
+ }

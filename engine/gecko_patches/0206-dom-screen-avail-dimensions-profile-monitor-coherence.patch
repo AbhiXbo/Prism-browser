@@ -1,0 +1,147 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 206/210] dom/base + widget: enforce screen avail dimensions profile monitor coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/nsScreen.cpp b/dom/base/nsScreen.cpp
+index 3000206..4000206
+--- a/dom/base/nsScreen.cpp
++++ b/dom/base/nsScreen.cpp
+@@ -26,4 +26,46 @@
+ #include "nsScreen.h"
+ #include "nsGlobalWindowInner.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismAvailMonitorRect {
++  int32_t avail_left;
++  int32_t avail_top;
++  int32_t avail_width;
++  int32_t avail_height;
++};
++
++PrismAvailMonitorRect ResolvePrismAvailMonitorRect(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const int32_t width =
++      std::max<int32_t>(1, static_cast<int32_t>(aProfile.screen_width));
++  const int32_t height =
++      std::max<int32_t>(1, static_cast<int32_t>(aProfile.screen_height));
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows: {
++      constexpr int32_t kTaskbarPx = 48;
++      return {0, 0, width, std::max<int32_t>(1, height - kTaskbarPx)};
++    }
++    case prism::OsFamily::kMacOS: {
++      constexpr int32_t kMenuBarPx = 25;
++      constexpr int32_t kDockPx = 65;
++      return {0, kMenuBarPx, width,
++              std::max<int32_t>(1, height - kMenuBarPx - kDockPx)};
++    }
++    case prism::OsFamily::kLinux: {
++      constexpr int32_t kTopBarPx = 27;
++      return {0, kTopBarPx, width, std::max<int32_t>(1, height - kTopBarPx)};
++    }
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++    default:
++      return {0, 0, width, height};
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -168,6 +210,33 @@ int32_t nsScreen::GetAvailWidth(ErrorResult& aRv) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismAvailMonitorRect(*profile).avail_width;
++  }
+   return GetAvailRect().Width();
+ }
+ 
++int32_t nsScreen::GetAvailHeight(ErrorResult& aRv) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismAvailMonitorRect(*profile).avail_height;
++  }
++  return GetAvailRect().Height();
++}
++
++int32_t nsScreen::GetAvailLeft(ErrorResult& aRv) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismAvailMonitorRect(*profile).avail_left;
++  }
++  return GetAvailRect().X();
++}
++
++int32_t nsScreen::GetAvailTop(ErrorResult& aRv) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismAvailMonitorRect(*profile).avail_top;
++  }
++  return GetAvailRect().Y();
++}
++
+ int32_t nsScreen::GetWidth(ErrorResult& aRv) {
+   return GetRect().Width();
+ }
+diff --git a/widget/Screen.cpp b/widget/Screen.cpp
+index 3000306..4000306
+--- a/widget/Screen.cpp
++++ b/widget/Screen.cpp
+@@ -16,4 +16,32 @@
+ #include "mozilla/widget/Screen.h"
+ #include "mozilla/dom/DOMTypes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++void ResolvePrismWidgetAvailInsets(const prism::PrismRuntimeProfile& aProfile,
++                                   int32_t& aTopInset,
++                                   int32_t& aBottomInset) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++      aTopInset = 0;
++      aBottomInset = 48;
++      return;
++    case prism::OsFamily::kMacOS:
++      aTopInset = 25;
++      aBottomInset = 65;
++      return;
++    case prism::OsFamily::kLinux:
++      aTopInset = 27;
++      aBottomInset = 0;
++      return;
++    default:
++      aTopInset = 0;
++      aBottomInset = 0;
++      return;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::widget {
+@@ -102,4 +130,17 @@ NS_IMETHODIMP Screen::GetAvailRectDisplayPix(int32_t* aOutLeft,
+                                              int32_t* aOutTop,
+                                              int32_t* aOutWidth,
+                                              int32_t* aOutHeight) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    int32_t topInset = 0;
++    int32_t bottomInset = 0;
++    ResolvePrismWidgetAvailInsets(*profile, topInset, bottomInset);
++    const int32_t width =
++        std::max<int32_t>(1, static_cast<int32_t>(profile->screen_width));
++    const int32_t height =
++        std::max<int32_t>(1, static_cast<int32_t>(profile->screen_height));
++    *aOutLeft = 0;
++    *aOutTop = topInset;
++    *aOutWidth = width;
++    *aOutHeight = std::max<int32_t>(1, height - topInset - bottomInset);
++    return NS_OK;
++  }
+   return GetAvailRectDisplayPixInternal(aOutLeft, aOutTop, aOutWidth,
+                                         aOutHeight);
+ }

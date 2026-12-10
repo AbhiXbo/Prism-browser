@@ -1,0 +1,69 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 808/810] blink/fonts: anchor font-variant-ligatures OpenType feature tags in FontFeatures and FontBuilder to bundled OS font set
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/shaping/font_features.cc b/third_party/blink/renderer/platform/fonts/shaping/font_features.cc
+index a00080f..b00080f
+--- a/third_party/blink/renderer/platform/fonts/shaping/font_features.cc
++++ b/third_party/blink/renderer/platform/fonts/shaping/font_features.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/platform/fonts/shaping/font_features.h"
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -126,10 +127,28 @@ void FontFeatures::Initialize(const FontDescription& description) {
+   const bool common =
+       description.CommonLigaturesState() != FontDescription::kDisabledLigaturesState;
+   const bool discretionary =
+       description.DiscretionaryLigaturesState() ==
+       FontDescription::kEnabledLigaturesState;
+   const bool historical =
+       description.HistoricalLigaturesState() ==
+       FontDescription::kEnabledLigaturesState;
++  bool effective_discretionary = discretionary;
++  bool effective_historical = historical;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor discretionary ('dlig') and historical ('hlig') OpenType
++      // ligature shaping features to disabled unless explicitly bundled,
++      // preventing glyph-width probes from enumerating host font tables.
++      effective_discretionary = false;
++      effective_historical = false;
++    }
++  }
+   Append({{'l', 'i', 'g', 'a'}, common ? 1U : 0U});
+   Append({{'c', 'l', 'i', 'g'}, common ? 1U : 0U});
++  Append({{'d', 'l', 'i', 'g'}, effective_discretionary ? 1U : 0U});
++  Append({{'h', 'l', 'i', 'g'}, effective_historical ? 1U : 0U});
+ }
+
+diff --git a/third_party/blink/renderer/core/css/resolver/font_builder.cc b/third_party/blink/renderer/core/css/resolver/font_builder.cc
+index a000810..b000810
+--- a/third_party/blink/renderer/core/css/resolver/font_builder.cc
++++ b/third_party/blink/renderer/core/css/resolver/font_builder.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/core/css/resolver/font_builder.h"
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -344,7 +345,21 @@ void FontBuilder::UpdateVariantLigatures(FontDescription& description) {
+   if (!IsSet(PropertySetFlag::kVariantLigatures)) {
+     return;
+   }
+-  description.SetVariantLigatures(font_description_.GetVariantLigatures());
++  FontDescription::VariantLigatures ligatures =
++      font_description_.GetVariantLigatures();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Normalize discretionary and historical ligature states during CSS
++      // cascade resolution so shaped text advances stay bound to the bundled
++      // OS font registry metrics.
++      ligatures.discretionary = FontDescription::kDisabledLigaturesState;
++      ligatures.historical = FontDescription::kDisabledLigaturesState;
++    }
++  }
++  description.SetVariantLigatures(ligatures);
+ }

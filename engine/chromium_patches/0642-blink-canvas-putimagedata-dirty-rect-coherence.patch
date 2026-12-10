@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 642/645] blink/canvas: enforce putImageData and getImageData dirty-rect subpixel coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h
+index a000643..b000643
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h
+@@ -418,5 +418,10 @@ class MODULES_EXPORT BaseRenderingContext2D {
+   bool has_rendered_primitives_ = false;
++  // Tracks the normalized integer dirty rectangle written by partial
++  // putImageData() calls so sub-region getImageData() readbacks preserve
++  // pixel-exact coherence without leaking subpixel clip rounding.
++  gfx::Rect last_put_image_data_dirty_rect_;
++  bool has_unmodified_dirty_rect_ = false;
+ };
+ 
+ }  // namespace blink
+ 
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index a000644..b000644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -42,4 +42,6 @@
+ #include "prism/canvas/prism_canvas_farbler.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -1856,6 +1858,28 @@ void BaseRenderingContext2D::putImageData(ImageData* data,
+   if (!WritePixels(data, dx, dy, dirty_rect)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Normalize partial putImageData dirty-rect bounds to integer canvas
++      // coordinates and record the unmodified destination rectangle so
++      // subsequent getImageData() reads inside the dirty rect stay coherent.
++      const int clamped_left = std::clamp(dx + dirty_rect.x(), 0, Width());
++      const int clamped_top = std::clamp(dy + dirty_rect.y(), 0, Height());
++      const int clamped_right =
++          std::clamp(dx + dirty_rect.right(), clamped_left, Width());
++      const int clamped_bottom =
++          std::clamp(dy + dirty_rect.bottom(), clamped_top, Height());
++      const gfx::Rect dest_dirty_rect(clamped_left, clamped_top,
++                                      clamped_right - clamped_left,
++                                      clamped_bottom - clamped_top);
++      if (!dest_dirty_rect.IsEmpty()) {
++        last_put_image_data_dirty_rect_ = dest_dirty_rect;
++        has_unmodified_dirty_rect_ = true;
++      } else {
++        has_unmodified_dirty_rect_ = false;
++      }
++    }
++  }
+   if (dx == 0 && dy == 0 && data->width() == Width() &&
+       data->height() == Height()) {
+     has_rendered_primitives_ = false;
+@@ -1940,6 +1964,26 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+   if (!image_data) {
+     return nullptr;
+   }
++  if (has_unmodified_dirty_rect_ && !last_put_image_data_dirty_rect_.IsEmpty()) {
++    const gfx::Rect read_rect(sx, sy, sw, sh);
++    if (last_put_image_data_dirty_rect_.Contains(read_rect)) {
++      // Readback lies strictly within an unmodified putImageData dirty rect:
++      // preserve verbatim pixel coherence across sub-region round-trips.
++      return image_data;
++    }
++  }
++  if (has_rendered_primitives_ && !last_put_image_data_dirty_rect_.IsEmpty()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Invalidate dirty-rect bypass once rendered primitives overlap
++        // readback regions so partial-canvas reads remain profile-seeded.
++        const gfx::Rect read_rect(sx, sy, sw, sh);
++        if (!last_put_image_data_dirty_rect_.Contains(read_rect)) {
++          has_unmodified_dirty_rect_ = false;
++        }
++      }
++    }
++  }
+   if (has_rendered_primitives_) {
+     if (auto profile = prism::PrismProfileLoader::GetActive()) {
+       const std::uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(

@@ -1,0 +1,137 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 786/790] dom/canvas + gfx/2d: quantize Canvas 2D shadow blur radius and Skia Gaussian shadow sigma to active Prism profile grid
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000786..4000786
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -84,4 +84,53 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/gfx/2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismShadowBlurMinPx = 0.0;
++constexpr double kPrismShadowBlurMaxPx = 128.0;
++constexpr double kPrismShadowBlurGridDivisor = 16.0;
++constexpr double kPrismShadowMinDpr = 1.0;
++constexpr double kPrismShadowMaxDpr = 4.0;
++
++[[nodiscard]] bool ResolvePrismShadowBlurAnchor(
++    double& aOutAnchorDpr) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const double dpr = std::isfinite(profile->dpr) ? profile->dpr : 1.0;
++      aOutAnchorDpr = std::clamp(dpr, kPrismShadowMinDpr, kPrismShadowMaxDpr);
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePrismShadowBlurRadius(
++    double aBlurRadius, double aAnchorDpr) noexcept {
++  if (!std::isfinite(aBlurRadius) || aBlurRadius <= kPrismShadowBlurMinPx) {
++    return 0.0;
++  }
++  const double clamped =
++      std::clamp(aBlurRadius, kPrismShadowBlurMinPx, kPrismShadowBlurMaxPx);
++  const double grid = kPrismShadowBlurGridDivisor * aAnchorDpr;
++  const double snapped = std::nearbyint(clamped * grid) / grid;
++  return std::clamp(snapped, kPrismShadowBlurMinPx, kPrismShadowBlurMaxPx);
++}
++
++[[nodiscard]] float ComputePrismShadowSigma(double aBlurRadius,
++                                            double aAnchorDpr) noexcept {
++  const double quantized = QuantizePrismShadowBlurRadius(aBlurRadius, aAnchorDpr);
++  const double rawSigma =
++      (quantized < 8.0) ? (quantized * 0.5) : std::sqrt(quantized * 2.0);
++  const double snappedSigma =
++      std::nearbyint(rawSigma * kPrismShadowBlurGridDivisor) /
++      kPrismShadowBlurGridDivisor;
++  return static_cast<float>(std::max(0.0, snappedSigma));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -2710,6 +2759,10 @@ double CanvasRenderingContext2D::ShadowBlur() const {
+   const double rawBlur = CurrentState().shadowBlur;
+   if (!std::isfinite(rawBlur) || rawBlur < 0.0) {
+     return 0.0;
+   }
++  double anchorDpr = 1.0;
++  if (ResolvePrismShadowBlurAnchor(anchorDpr)) {
++    return QuantizePrismShadowBlurRadius(rawBlur, anchorDpr);
++  }
+   return rawBlur;
+ }
+@@ -2734,6 +2787,10 @@ float CanvasRenderingContext2D::CurrentShadowSigma() const {
+   const double blur = CurrentState().shadowBlur;
+   if (!std::isfinite(blur) || blur <= 0.0) {
+     return 0.0f;
+   }
++  double anchorDpr = 1.0;
++  if (ResolvePrismShadowBlurAnchor(anchorDpr)) {
++    return ComputePrismShadowSigma(blur, anchorDpr);
++  }
+   return static_cast<float>(blur < 8.0 ? blur * 0.5 : std::sqrt(blur * 2.0));
+ }
+diff --git a/gfx/2d/DrawTargetSkia.cpp b/gfx/2d/DrawTargetSkia.cpp
+index 3000886..4000886
+--- a/gfx/2d/DrawTargetSkia.cpp
++++ b/gfx/2d/DrawTargetSkia.cpp
+@@ -42,4 +42,35 @@
+ #include "DrawTargetSkia.h"
+ #include "HelpersSkia.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismSkiaShadowSigmaMin = 0.0f;
++constexpr float kPrismSkiaShadowSigmaMax = 16.0f;
++constexpr float kPrismSkiaShadowSigmaGrid = 16.0f;
++
++[[nodiscard]] bool IsPrismSkiaShadowSigmaAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismSkiaShadowSigma(float aSigma) noexcept {
++  if (!std::isfinite(aSigma) || aSigma <= kPrismSkiaShadowSigmaMin) {
++    return 0.0f;
++  }
++  const float clamped =
++      std::clamp(aSigma, kPrismSkiaShadowSigmaMin, kPrismSkiaShadowSigmaMax);
++  const float snapped =
++      std::nearbyintf(clamped * kPrismSkiaShadowSigmaGrid) /
++      kPrismSkiaShadowSigmaGrid;
++  return std::clamp(snapped, kPrismSkiaShadowSigmaMin,
++                    kPrismSkiaShadowSigmaMax);
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -1618,6 +1649,10 @@ void DrawTargetSkia::DrawSurfaceWithShadow(
+     SourceSurface* aSurface, const Point& aDest, const DeviceColor& aColor,
+     const Point& aOffset, Float aSigma, CompositionOp aOperator) {
+   MarkChanged();
++  Float effectiveSigma = aSigma;
++  if (IsPrismSkiaShadowSigmaAnchorActive()) {
++    effectiveSigma = QuantizePrismSkiaShadowSigma(aSigma);
++  }
+   SkImage* img = GetSkImageForSurface(aSurface);
+-  DrawShadowWithSkiaImage(img, aDest, aColor, aOffset, aSigma, aOperator);
++  DrawShadowWithSkiaImage(img, aDest, aColor, aOffset, effectiveSigma, aOperator);
+ }

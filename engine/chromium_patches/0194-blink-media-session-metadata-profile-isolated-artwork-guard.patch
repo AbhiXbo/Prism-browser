@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 194/195] blink/mediasession+content: enforce MediaSession metadata profile-isolated artwork guard
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/mediasession/media_metadata.cc b/third_party/blink/renderer/modules/mediasession/media_metadata.cc
+index a000178..b000178 100644
+--- a/third_party/blink/renderer/modules/mediasession/media_metadata.cc
++++ b/third_party/blink/renderer/modules/mediasession/media_metadata.cc
+@@ -16,5 +16,8 @@
+ #include "third_party/blink/renderer/modules/mediasession/media_metadata.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/platform/weborigin/kurl.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -112,7 +115,31 @@ void MediaMetadata::SetArtworkInternal(
+     ScriptState* script_state,
+     const HeapVector<Member<MediaImage>>& artwork,
+     ExceptionState& exception_state) {
+   HeapVector<Member<MediaImage>> sanitized_artwork;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    ExecutionContext* context = ExecutionContext::From(script_state);
++    const SecurityOrigin* origin =
++        context ? context->GetSecurityOrigin() : nullptr;
++    for (const auto& image : artwork) {
++      if (!image || !image->hasSrc()) {
++        continue;
++      }
++      const KURL resolved_url =
++          context ? context->CompleteURL(image->src()) : KURL(image->src());
++      const bool is_inline_scheme =
++          resolved_url.ProtocolIsData() || resolved_url.ProtocolIs("blob");
++      const bool is_same_origin_https =
++          resolved_url.ProtocolIs("https") && origin &&
++          origin->CanAccess(SecurityOrigin::Create(resolved_url).get());
++      if (!profile->profile_id.empty() &&
++          (is_inline_scheme || is_same_origin_https)) {
++        sanitized_artwork.push_back(image);
++      }
++    }
++    artwork_.swap(sanitized_artwork);
++    NotifySessionAsync();
++    return;
++  }
+   for (const auto& image : artwork) {
+     sanitized_artwork.push_back(image);
+   }
+diff --git a/content/browser/media/session/media_session_impl.cc b/content/browser/media/session/media_session_impl.cc
+index a000179..b000179 100644
+--- a/content/browser/media/session/media_session_impl.cc
++++ b/content/browser/media/session/media_session_impl.cc
+@@ -32,5 +32,7 @@
+ #include "content/browser/media/session/media_session_impl.h"
+ #include "services/media_session/public/cpp/media_metadata.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+ 
+@@ -648,4 +650,18 @@ void MediaSessionImpl::SetMetadata(
+     const std::optional<media_session::MediaMetadata>& metadata) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (metadata.has_value()) {
++      media_session::MediaMetadata isolated_metadata = *metadata;
++      isolated_metadata.artwork.clear();
++      if (profile->profile_id.empty()) {
++        isolated_metadata.title.clear();
++        isolated_metadata.artist.clear();
++        isolated_metadata.album.clear();
++      }
++      routed_metadata_ = std::move(isolated_metadata);
++      RebuildAndNotifyMetadataChanged();
++      return;
++    }
++  }
+   routed_metadata_ = metadata;
+   RebuildAndNotifyMetadataChanged();
+ }

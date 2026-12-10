@@ -1,0 +1,88 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 502/505] net/quic: disable QUIC connection migration across network and active Prism profile boundaries
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/quic/quic_context.cc b/net/quic/quic_context.cc
+index a000503..b000503
+--- a/net/quic/quic_context.cc
++++ b/net/quic/quic_context.cc
+@@ -16,4 +16,5 @@
+ #include "net/quic/quic_context.h"
+ #include "net/third_party/quiche/src/quiche/quic/core/quic_versions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace net {
+@@ -48,6 +49,18 @@ QuicParams::QuicParams() = default;
+ QuicContext::QuicContext()
+     : clock_(quic::QuicDefaultClock::GetInstance()),
+       random_generator_(quic::QuicRandom::GetInstance()) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Disable QUIC active, idle, early, and port connection migration under
++      // active Prism profiles so server-issued Connection IDs cannot link
++      // sessions across Wi-Fi/cellular/proxy interface transitions.
++      params_.migrate_sessions_on_network_change_v2 = false;
++      params_.migrate_sessions_early_v2 = false;
++      params_.migrate_idle_sessions = false;
++      params_.allow_port_migration = false;
++      params_.retry_on_alternate_network_before_handshake = false;
++    }
++  }
+ }
+ 
+ QuicContext::~QuicContext() = default;
+
+diff --git a/net/quic/quic_session_pool.cc b/net/quic/quic_session_pool.cc
+index a000504..b000504
+--- a/net/quic/quic_session_pool.cc
++++ b/net/quic/quic_session_pool.cc
+@@ -38,4 +38,7 @@
+ #include "net/quic/quic_session_pool.h"
+ #include "net/base/net_errors.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -1842,6 +1845,24 @@ MigrationResult QuicSessionPool::MaybeMigrateSingleSession(
+   if (!session || !session->connection()->connected()) {
+     return MigrationResult::FAILURE;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_quic_mig_mu;
++      static std::string g_last_quic_mig_scope;
++      const std::string current_scope =
++          "prism_quic_mig:" + profile->profile_id + "|" + profile->anchor_id;
++      {
++        std::lock_guard<std::mutex> lock(g_quic_mig_mu);
++        g_last_quic_mig_scope = current_scope;
++      }
++      // Hard-block QUIC session migration across network or profile
++      // boundaries and tear down the session instead of reusing its CID.
++      session->CloseSessionOnError(
++          ERR_NETWORK_CHANGED, quic::QUIC_CONNECTION_MIGRATION_NO_NEW_NETWORK,
++          quic::ConnectionCloseBehavior::SILENT_CLOSE);
++      return MigrationResult::FAILURE;
++    }
++  }
+   if (!params()->migrate_sessions_on_network_change_v2) {
+     return MigrationResult::FAILURE;
+   }
+@@ -1918,5 +1939,15 @@ void QuicSessionPool::OnDefaultNetworkChanged(
+     handles::NetworkHandle new_network) {
+   default_network_ = new_network;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Close all active QUIC sessions on default network transition so no
++      // connection migrates across network or proxy boundaries.
++      CloseAllSessions(
++          ERR_NETWORK_CHANGED, quic::QUIC_CONNECTION_MIGRATION_NO_NEW_NETWORK,
++          "Prism profile active: QUIC connection migration disabled");
++      return;
++    }
++  }
+   if (!params()->migrate_sessions_on_network_change_v2) {
+     return;
+   }

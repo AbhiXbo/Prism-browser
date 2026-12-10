@@ -1,0 +1,117 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 555/555] dom/indexedDB: enforce IndexedDB IDBDatabase storage usage and quota bucket FPI rounding in Gecko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/indexedDB/IDBDatabase.cpp b/dom/indexedDB/IDBDatabase.cpp
+index 3000555..4000555
+--- a/dom/indexedDB/IDBDatabase.cpp
++++ b/dom/indexedDB/IDBDatabase.cpp
+@@ -26,4 +26,45 @@
+ #include "IDBDatabase.h"
+ #include "IDBTransaction.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
++#include <algorithm>
++#include <cstdint>
++#include <string>
++
++namespace {
++
++constexpr uint64_t kPrismIdbDesktopUsageGranularity = 1024ULL * 1024ULL;  // 1 MiB
++constexpr uint64_t kPrismIdbMobileUsageGranularity = 256ULL * 1024ULL;    // 256 KiB
++
++[[nodiscard]] uint64_t RoundPrismIdbFpiUsageBytes(
++    uint64_t aRawUsageBytes,
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++      aOriginAttrs.mPartitionKey.IsEmpty()) {
++    return 0ULL;
++  }
++  if (aRawUsageBytes == 0ULL) {
++    return 0ULL;
++  }
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  const uint64_t step = isMobile ? kPrismIdbMobileUsageGranularity
++                                 : kPrismIdbDesktopUsageGranularity;
++  const uint64_t rounded = ((aRawUsageBytes + step - 1ULL) / step) * step;
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  const uint64_t partitionHash =
++      prism::storage_quota::ComputePartitionedStorageKeyHash(
++          scopeId,
++          NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain).get(),
++          NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey).get());
++  const uint64_t jitterSteps = (partitionHash % 2ULL) * step;
++  return rounded + jitterSteps;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -784,4 +825,13 @@ uint64_t IDBDatabase::EstimateStorageUsage() const {
+   AssertIsOnOwningThread();
+   uint64_t rawUsage = ComputeDatabaseStorageUsage();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const OriginAttributes& oa = GetOriginAttributesRef();
++      rawUsage = RoundPrismIdbFpiUsageBytes(rawUsage, *profile, oa);
++      const uint64_t cappedQuota =
++          prism::storage_quota::ClampReportedStorageQuotaBytes(mQuotaBucketBytes);
++      rawUsage = std::min(rawUsage, cappedQuota);
++    }
++  }
+   return rawUsage;
+ }
+diff --git a/dom/indexedDB/ActorsParent.cpp b/dom/indexedDB/ActorsParent.cpp
+index 3000655..4000655
+--- a/dom/indexedDB/ActorsParent.cpp
++++ b/dom/indexedDB/ActorsParent.cpp
+@@ -30,4 +30,24 @@
+ #include "ActorsParent.h"
+ #include "mozilla/dom/quota/QuotaManager.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismIdbQuotaBucketGranularity = 64ULL * 1024ULL * 1024ULL;
++
++[[nodiscard]] uint64_t RoundPrismIdbFpiQuotaBucket(
++    uint64_t aRawQuotaBytes) noexcept {
++  const uint64_t clamped =
++      prism::storage_quota::ClampReportedStorageQuotaBytes(aRawQuotaBytes);
++  const uint64_t rounded =
++      (clamped / kPrismIdbQuotaBucketGranularity) * kPrismIdbQuotaBucketGranularity;
++  return std::max(kPrismIdbQuotaBucketGranularity, rounded);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::indexedDB {
+@@ -16420,6 +16440,18 @@ nsresult GetUsageForOrigin(const OriginAttributes& aOriginAttrs,
+                            uint64_t* aUsageOut,
+                            uint64_t* aQuotaOut) {
+   MOZ_ASSERT(aUsageOut && aQuotaOut);
+   nsresult rv = CollectOriginIndexedDBUsage(aOriginAttrs, aUsageOut, aQuotaOut);
++  if (NS_SUCCEEDED(rv)) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++            aOriginAttrs.mPartitionKey.IsEmpty()) {
++          *aUsageOut = 0ULL;
++        }
++        *aQuotaOut = RoundPrismIdbFpiQuotaBucket(*aQuotaOut);
++        *aUsageOut = std::min(*aUsageOut, *aQuotaOut);
++      }
++    }
++  }
+   return rv;
+ }

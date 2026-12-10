@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 126/130] dom/webgpu: enforce GPUAdapter adapter-info profile coherence across OS family and WebGL renderer metadata
+License: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/Adapter.cpp b/dom/webgpu/Adapter.cpp
+index 3000126..4000126 100644
+--- a/dom/webgpu/Adapter.cpp
++++ b/dom/webgpu/Adapter.cpp
+@@ -22,4 +22,42 @@
+ #include "Adapter.h"
+ #include "AdapterInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++struct PrismGpuAdapterIdentity {
++  const char* vendor;
++  const char* architecture;
++  const char* device;
++  const char* description;
++  uint32_t subgroup_min_size;
++  uint32_t subgroup_max_size;
++};
++
++PrismGpuAdapterIdentity ResolvePrismGpuAdapterIdentity(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      return {"apple", "metal-3", "apple-m2", "Apple M2", 32u, 32u};
++    case prism::OsFamily::kLinux:
++      return {"amd", "gcn-5", "radv", "AMD Radeon Graphics (RADV)", 32u, 64u};
++    case prism::OsFamily::kAndroid:
++      return {"qualcomm", "adreno-7xx", "adreno", "Qualcomm Adreno (TM) 740",
++              64u, 64u};
++    case prism::OsFamily::kIOS:
++      return {"apple", "metal-3", "apple-a16", "Apple A16 GPU", 32u, 32u};
++    case prism::OsFamily::kWindows:
++    default:
++      return {"nvidia", "ampere", "d3d12", "NVIDIA GeForce RTX 3060", 32u, 32u};
++  }
++}
++
++bool IsNonEmptyAscii(std::string_view aValue) noexcept {
++  return !aValue.empty() && aValue.size() <= 128u;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -118,5 +156,26 @@ already_AddRefed<AdapterInfo> Adapter::Info() const {
+   if (!mParent) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismGpuAdapterIdentity identity =
++        ResolvePrismGpuAdapterIdentity(*profile);
++    RefPtr<AdapterInfo> info = new AdapterInfo(mParent);
++    const std::string_view vendor =
++        IsNonEmptyAscii(profile->webgl_vendor)
++            ? std::string_view(profile->webgl_vendor)
++            : std::string_view(identity.vendor);
++    const std::string_view description =
++        IsNonEmptyAscii(profile->webgl_renderer)
++            ? std::string_view(profile->webgl_renderer)
++            : std::string_view(identity.description);
++    info->SetVendor(NS_ConvertUTF8toUTF16(vendor.data(), vendor.size()));
++    info->SetArchitecture(NS_ConvertUTF8toUTF16(identity.architecture));
++    info->SetDevice(NS_ConvertUTF8toUTF16(identity.device));
++    info->SetDescription(
++        NS_ConvertUTF8toUTF16(description.data(), description.size()));
++    info->SetSubgroupSizes(identity.subgroup_min_size,
++                           identity.subgroup_max_size);
++    return info.forget();
++  }
+   return do_AddRef(mInfo);
+ }
+diff --git a/dom/webgpu/AdapterInfo.cpp b/dom/webgpu/AdapterInfo.cpp
+index 3000226..4000226 100644
+--- a/dom/webgpu/AdapterInfo.cpp
++++ b/dom/webgpu/AdapterInfo.cpp
+@@ -16,4 +16,6 @@
+ #include "AdapterInfo.h"
+ #include "mozilla/dom/WebGPUBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace mozilla::webgpu {
+@@ -64,5 +66,22 @@ uint32_t AdapterInfo::SubgroupMinSize() const {
+   if (mSubgroupMinSize == 0u) {
+     return 32u;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->os_family_enum == prism::OsFamily::kAndroid) {
++      return 64u;
++    }
++    return 32u;
++  }
+   return mSubgroupMinSize;
+ }
++
++uint32_t AdapterInfo::SubgroupMaxSize() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->os_family_enum == prism::OsFamily::kLinux ||
++        profile->os_family_enum == prism::OsFamily::kAndroid) {
++      return 64u;
++    }
++    return 32u;
++  }
++  return std::max(mSubgroupMaxSize, SubgroupMinSize());
++}

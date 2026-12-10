@@ -1,0 +1,88 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 691/695] net/http3: anchor HTTP/3 SETTINGS_QPACK_MAX_TABLE_CAPACITY and SETTINGS_QPACK_BLOCKED_STREAMS to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc
+index a000691..b000691
+--- a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc
+@@ -26,4 +26,7 @@
+ #include "quiche/quic/core/http/quic_spdy_session.h"
+ #include "quiche/quic/core/http/http_constants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace quic {
+@@ -492,6 +495,27 @@ void QuicSpdySession::Initialize() {
+   QuicSession::Initialize();
+   if (VersionUsesHttp3(transport_version())) {
+     qpack_encoder_ = std::make_unique<QpackEncoder>(this, huffman_encoding_);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Anchor RFC 9114 / RFC 9204 HTTP/3 SETTINGS_QPACK_MAX_TABLE_CAPACITY
++        // (0x01) and SETTINGS_QPACK_BLOCKED_STREAMS (0x07) to the active Prism
++        // OS/engine profile so initial HTTP/3 SETTINGS frames match canonical
++        // wire values (Chromium M159: 65536 / 100; iOS/WebKit: 16384 / 100).
++        const bool is_ios_anchor =
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const uint64_t anchored_table_capacity =
++            is_ios_anchor ? 16384u : 65536u;
++        constexpr uint64_t kAnchoredBlockedStreams = 100u;
++        qpack_maximum_dynamic_table_capacity_ = std::clamp<uint64_t>(
++            anchored_table_capacity, 0u, 65536u);
++        qpack_maximum_blocked_streams_ = std::clamp<uint64_t>(
++            kAnchoredBlockedStreams, 0u, 100u);
++        settings_.values[SETTINGS_QPACK_MAX_TABLE_CAPACITY] =
++            qpack_maximum_dynamic_table_capacity_;
++        settings_.values[SETTINGS_QPACK_BLOCKED_STREAMS] =
++            qpack_maximum_blocked_streams_;
++      }
++    }
+     qpack_decoder_ = std::make_unique<QpackDecoder>(
+         qpack_maximum_dynamic_table_capacity_, qpack_maximum_blocked_streams_,
+         this);
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/http/http_encoder.cc b/net/third_party/quiche/src/quiche/quic/core/http/http_encoder.cc
+index a000692..b000692
+--- a/net/third_party/quiche/src/quiche/quic/core/http/http_encoder.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/http/http_encoder.cc
+@@ -14,4 +14,7 @@
+ #include "quiche/quic/core/http/http_encoder.h"
+ #include "quiche/quic/core/http/http_constants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace quic {
+@@ -118,5 +121,29 @@ std::string HttpEncoder::SerializeSettingsFrame(
+     const SettingsFrame& settings) {
+   QuicByteCount payload_length = 0;
++  SettingsFrame anchored_settings = settings;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string h3_scope =
++          "prism_http3_qpack_settings:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)h3_scope;
++      // Ensure canonical SETTINGS_QPACK_MAX_TABLE_CAPACITY (0x01) and
++      // SETTINGS_QPACK_BLOCKED_STREAMS (0x07) entries are present and bounded
++      // in the serialized HTTP/3 SETTINGS frame for the active profile.
++      const bool is_ios_anchor =
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint64_t canonical_capacity = is_ios_anchor ? 16384u : 65536u;
++      constexpr uint64_t kCanonicalBlockedStreams = 100u;
++      anchored_settings.values[SETTINGS_QPACK_MAX_TABLE_CAPACITY] =
++          canonical_capacity;
++      anchored_settings.values[SETTINGS_QPACK_BLOCKED_STREAMS] =
++          kCanonicalBlockedStreams;
++    }
++  }
++  for (const auto& p : anchored_settings.values) {
++    payload_length += QuicDataWriter::GetVarInt62Len(p.first);
++    payload_length += QuicDataWriter::GetVarInt62Len(p.second);
++  }
+   std::string frame;
+   QuicByteCount total_length =
+       GetTotalLength(payload_length, HttpFrameType::SETTINGS);

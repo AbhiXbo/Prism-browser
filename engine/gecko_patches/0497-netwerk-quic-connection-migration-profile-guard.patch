@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 497/500] netwerk/protocol/http: disable QUIC connection migration across network and active Prism profile boundaries
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000497..4000497
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -28,4 +28,29 @@
+ #include "Http3Session.h"
+ #include "nsHttpConnectionInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismQuicMigrationDisabled() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty() ||
++           profile->socks5_auth.enabled;
++  }
++  return false;
++}
++
++[[nodiscard]] nsAutoCString ActivePrismQuicScope() {
++  nsAutoCString scope;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view id = !profile->profile_id.empty()
++                                    ? std::string_view(profile->profile_id)
++                                    : std::string_view(profile->anchor_id);
++    scope.Assign(id.data(), static_cast<uint32_t>(id.size()));
++  }
++  return scope;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -412,2 +437,13 @@ bool Http3Session::AllowConnectionMigration() const {
++  if (IsPrismQuicMigrationDisabled()) {
++    return false;
++  }
+   return mMigrationEnabled;
+ }
++
++void Http3Session::OnNetworkChanged() {
++  if (IsPrismQuicMigrationDisabled()) {
++    Close(NS_ERROR_NET_RESET);
++    return;
++  }
++  HandleNetworkChangeInternal();
++}
+@@ -520,6 +556,12 @@ bool Http3Session::CanReuseForConnectionInfo(
+     const nsHttpConnectionInfo* aConnInfo) const {
+   if (!aConnInfo) {
+     return false;
+   }
++  if (IsPrismQuicMigrationDisabled()) {
++    const nsAutoCString currentScope = ActivePrismQuicScope();
++    if (mPrismProfileScope != currentScope) {
++      return false;
++    }
++  }
+   return mConnInfo && mConnInfo->HashKey() == aConnInfo->HashKey();
+ }
+diff --git a/netwerk/protocol/http/nsHttpConnectionMgr.cpp b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+index 3000597..4000597
+--- a/netwerk/protocol/http/nsHttpConnectionMgr.cpp
++++ b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+@@ -36,4 +36,17 @@
+ #include "nsHttpConnectionMgr.h"
+ #include "Http3Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldBlockQuicPathMigration() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty() ||
++           profile->socks5_auth.enabled;
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -2640,6 +2653,9 @@ bool nsHttpConnectionMgr::CanMigrateQuicConnection(
+     nsHttpConnectionInfo* aTargetInfo) const {
+   if (!aTargetInfo) {
+     return false;
+   }
++  if (ShouldBlockQuicPathMigration()) {
++    return false;
++  }
+   return aTargetInfo->IsHttp3();
+ }

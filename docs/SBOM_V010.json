@@ -1,0 +1,484 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:1f2656b7-e929-5c7f-99a6-6c4621ca1882",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-09T16:39:42Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "bom-ref": "tool:prism-generate-sbom",
+          "name": "prism-generate-sbom",
+          "version": "0.1.0-alpha.88",
+          "licenses": [
+            {
+              "expression": "MIT OR Apache-2.0"
+            }
+          ]
+        }
+      ]
+    },
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:generic/prism-browser@0.1.0-alpha.88",
+      "name": "prism-browser",
+      "version": "0.1.0-alpha.88",
+      "description": "Prism Browser locked 2-layer native C++20 engine/daemon and Flutter UI",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "purl": "pkg:generic/prism-browser@0.1.0-alpha.88",
+      "properties": [
+        {
+          "name": "prism:version_valid",
+          "value": "true"
+        },
+        {
+          "name": "prism:version_sha256",
+          "value": "323322e4489f89896660f96950426741483464bf4758ef43234dfdacadd295b5"
+        },
+        {
+          "name": "prism:license_valid",
+          "value": "true"
+        },
+        {
+          "name": "prism:license_expression",
+          "value": "MIT OR Apache-2.0"
+        },
+        {
+          "name": "prism:license_sha256",
+          "value": "75b5da516016b48e45c0d9d2f2a12da62a9264ab957d12b1f6671c1c0fbedeb5"
+        },
+        {
+          "name": "prism:scanned_directories",
+          "value": "engine/,daemon/,app/,tools/,docs/"
+        },
+        {
+          "name": "prism:total_scanned_files",
+          "value": "2883"
+        },
+        {
+          "name": "prism:total_scanned_bytes",
+          "value": "26484523"
+        },
+        {
+          "name": "prism:key_binaries_present",
+          "value": "2/2"
+        }
+      ]
+    },
+    "licenses": [
+      {
+        "expression": "MIT OR Apache-2.0"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "subsystem:engine",
+      "name": "prism-engine",
+      "version": "0.1.0-alpha.88",
+      "scope": "required",
+      "description": "Native C++20 anti-detect engine overlay, C-ABI FFI, and Chromium/Gecko patch series",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "purl": "pkg:generic/prism-browser-engine@0.1.0-alpha.88",
+      "properties": [
+        {
+          "name": "prism:path",
+          "value": "engine/"
+        },
+        {
+          "name": "prism:exists",
+          "value": "true"
+        },
+        {
+          "name": "prism:file_count",
+          "value": "1768"
+        },
+        {
+          "name": "prism:total_bytes",
+          "value": "9364247"
+        },
+        {
+          "name": "prism:extensions",
+          "value": "{\".cc\":50,\".chromium-builder\":1,\".gn\":4,\".gni\":1,\".h\":36,\".linux-x64\":1,\".macos-arm64\":1,\".patch\":1665,\".py\":3,\".so\":1,\".txt\":1,\".windows-x64\":1,\"<no_ext>\":3}"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2ff6ea59df5b910559a34eb388c89818022869ed67bccb6339527acc5761c07a"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "subsystem:daemon",
+      "name": "prism-daemon",
+      "version": "0.1.0-alpha.88",
+      "scope": "required",
+      "description": "Native C++20 Control Plane daemon (prismd) with AES-256-GCM vault and audit ledger",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "purl": "pkg:generic/prism-browser-daemon@0.1.0-alpha.88",
+      "properties": [
+        {
+          "name": "prism:path",
+          "value": "daemon/"
+        },
+        {
+          "name": "prism:exists",
+          "value": "true"
+        },
+        {
+          "name": "prism:file_count",
+          "value": "496"
+        },
+        {
+          "name": "prism:total_bytes",
+          "value": "9025366"
+        },
+        {
+          "name": "prism:extensions",
+          "value": "{\".cc\":312,\".h\":176,\".txt\":1,\"<no_ext>\":7}"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "198a8227efa0a8c1b23b9be34862988c3edf610ec87e6cff4d5b6c73e4f1e427"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "subsystem:app",
+      "name": "prism-app",
+      "version": "0.1.0-alpha.88",
+      "scope": "required",
+      "description": "Flutter multi-platform Profile Manager UI and Android/iOS Companion bridges",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "purl": "pkg:generic/prism-browser-app@0.1.0-alpha.88",
+      "properties": [
+        {
+          "name": "prism:path",
+          "value": "app/"
+        },
+        {
+          "name": "prism:exists",
+          "value": "true"
+        },
+        {
+          "name": "prism:file_count",
+          "value": "55"
+        },
+        {
+          "name": "prism:total_bytes",
+          "value": "1689890"
+        },
+        {
+          "name": "prism:extensions",
+          "value": "{\".cc\":2,\".cpp\":1,\".dart\":26,\".entitlements\":1,\".kt\":8,\".kts\":2,\".md\":1,\".plist\":2,\".swift\":6,\".txt\":2,\".xml\":2,\".yaml\":1,\".yml\":1}"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9593acb6600543a39fefbb3afa750bd76f1e867c6f34abfc6ff01bc7b98b19a6"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "subsystem:tools",
+      "name": "prism-tools",
+      "version": "0.1.0-alpha.88",
+      "scope": "required",
+      "description": "Stdlib-only QA, patch verification, real-device capture validation, and SBOM tooling",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "purl": "pkg:generic/prism-browser-tools@0.1.0-alpha.88",
+      "properties": [
+        {
+          "name": "prism:path",
+          "value": "tools/"
+        },
+        {
+          "name": "prism:exists",
+          "value": "true"
+        },
+        {
+          "name": "prism:file_count",
+          "value": "507"
+        },
+        {
+          "name": "prism:total_bytes",
+          "value": "4571136"
+        },
+        {
+          "name": "prism:extensions",
+          "value": "{\".json\":411,\".py\":96}"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "355bfc1f327e5b217db513adbbd94403ee6cf3f3514687ee85fbea15526b8df5"
+        }
+      ]
+    },
+    {
+      "type": "data",
+      "bom-ref": "subsystem:docs",
+      "name": "prism-docs",
+      "version": "0.1.0-alpha.88",
+      "scope": "required",
+      "description": "Architecture, build, security, QA, and release engineering documentation",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "purl": "pkg:generic/prism-browser-docs@0.1.0-alpha.88",
+      "properties": [
+        {
+          "name": "prism:path",
+          "value": "docs/"
+        },
+        {
+          "name": "prism:exists",
+          "value": "true"
+        },
+        {
+          "name": "prism:file_count",
+          "value": "57"
+        },
+        {
+          "name": "prism:total_bytes",
+          "value": "1833884"
+        },
+        {
+          "name": "prism:extensions",
+          "value": "{\".json\":1,\".md\":56}"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "58e467119a5cad35af0b5b340b19c55a6e29b22e7adf4b7e4d82c17fe9fb36cc"
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "bom-ref": "binary:daemon/prismd",
+      "name": "prismd",
+      "version": "0.1.0-alpha.88",
+      "scope": "required",
+      "description": "Native C++20 Control Plane Daemon executable",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "properties": [
+        {
+          "name": "prism:path",
+          "value": "daemon/prismd"
+        },
+        {
+          "name": "prism:exists",
+          "value": "true"
+        },
+        {
+          "name": "prism:size_bytes",
+          "value": "3695176"
+        },
+        {
+          "name": "prism:executable",
+          "value": "true"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "abde4bdd58f5e8e7252e3d96660b2659b891983b348ca6eab7f85197fef43ae8"
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "bom-ref": "binary:engine/ffi/libprism_engine.so",
+      "name": "libprism_engine.so",
+      "version": "0.1.0-alpha.88",
+      "scope": "required",
+      "description": "Native C-ABI shared library exporting 18 Prism Engine symbols",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "properties": [
+        {
+          "name": "prism:path",
+          "value": "engine/ffi/libprism_engine.so"
+        },
+        {
+          "name": "prism:exists",
+          "value": "true"
+        },
+        {
+          "name": "prism:size_bytes",
+          "value": "1142448"
+        },
+        {
+          "name": "prism:executable",
+          "value": "true"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f16716979dfb665431085d3040cae74a97a7e136264970afb750566d2a45d2bc"
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "bom-ref": "file:VERSION",
+      "name": "VERSION",
+      "version": "0.1.0-alpha.88",
+      "scope": "required",
+      "description": "Repository semantic version declaration",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "properties": [
+        {
+          "name": "prism:path",
+          "value": "VERSION"
+        },
+        {
+          "name": "prism:exists",
+          "value": "true"
+        },
+        {
+          "name": "prism:valid",
+          "value": "true"
+        },
+        {
+          "name": "prism:size_bytes",
+          "value": "15"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "323322e4489f89896660f96950426741483464bf4758ef43234dfdacadd295b5"
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "bom-ref": "file:LICENSE",
+      "name": "LICENSE",
+      "version": "0.1.0-alpha.88",
+      "scope": "required",
+      "description": "Repository dual MIT OR Apache-2.0 license declaration",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "properties": [
+        {
+          "name": "prism:path",
+          "value": "LICENSE"
+        },
+        {
+          "name": "prism:exists",
+          "value": "true"
+        },
+        {
+          "name": "prism:valid",
+          "value": "true"
+        },
+        {
+          "name": "prism:size_bytes",
+          "value": "193"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "75b5da516016b48e45c0d9d2f2a12da62a9264ab957d12b1f6671c1c0fbedeb5"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:generic/prism-browser@0.1.0-alpha.88",
+      "dependsOn": [
+        "subsystem:engine",
+        "subsystem:daemon",
+        "subsystem:app",
+        "subsystem:tools",
+        "subsystem:docs",
+        "binary:daemon/prismd",
+        "binary:engine/ffi/libprism_engine.so",
+        "file:VERSION",
+        "file:LICENSE"
+      ]
+    },
+    {
+      "ref": "subsystem:daemon",
+      "dependsOn": [
+        "binary:daemon/prismd",
+        "subsystem:engine"
+      ]
+    },
+    {
+      "ref": "subsystem:engine",
+      "dependsOn": [
+        "binary:engine/ffi/libprism_engine.so"
+      ]
+    }
+  ],
+  "properties": [
+    {
+      "name": "prism:verification_status",
+      "value": "PASS"
+    },
+    {
+      "name": "prism:error_count",
+      "value": "0"
+    },
+    {
+      "name": "prism:errors",
+      "value": "[]"
+    }
+  ]
+}

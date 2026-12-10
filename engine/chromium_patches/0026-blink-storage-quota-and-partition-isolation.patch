@@ -1,0 +1,143 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 26/28] blink/quota+netinfo: synthesize profile-isolated storage quota, network info, and memory coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/quota/storage_manager.cc b/third_party/blink/renderer/modules/quota/storage_manager.cc
+index 1000040..2000040 100644
+--- a/third_party/blink/renderer/modules/quota/storage_manager.cc
++++ b/third_party/blink/renderer/modules/quota/storage_manager.cc
+@@ -28,8 +28,35 @@
+ #include "third_party/blink/renderer/modules/quota/storage_manager.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_storage_estimate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++prism::storage_quota::DeviceProfile BuildStorageDeviceProfile(
++    const prism::PrismRuntimeProfile& profile) noexcept {
++  prism::storage_quota::DeviceProfile dev;
++  dev.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      profile.canvas_seed, 0x53544F5241474551ULL);
++  const bool is_mobile = (profile.os_family_enum == prism::OsFamily::kAndroid ||
++                          profile.os_family_enum == prism::OsFamily::kIOS);
++  dev.device_class = is_mobile ? prism::storage_quota::DeviceClass::kMobile
++                               : prism::storage_quota::DeviceClass::kDesktop;
++  dev.connection_profile =
++      is_mobile ? prism::storage_quota::ConnectionProfile::kMobile5G
++                : prism::storage_quota::ConnectionProfile::kDesktopEthernet;
++  dev.device_memory_gb =
++      profile.device_memory_gb > 0.0
++          ? static_cast<std::uint32_t>(profile.device_memory_gb)
++          : 8U;
++  dev.hardware_concurrency = profile.cpu_cores > 0 ? profile.cpu_cores : 8U;
++  dev.is_64bit_process = true;
++  return dev;
++}
++
++}  // namespace
++
+ ScriptPromise<StorageEstimate> StorageManager::estimate(
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
+@@ -118,6 +145,16 @@ ScriptPromise<StorageEstimate> StorageManager::estimate(
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<StorageEstimate>>(
+           script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto dev_profile = BuildStorageDeviceProfile(*profile);
++    const auto synthesized =
++        prism::storage_quota::SynthesizeStorageEstimate(dev_profile, 0ULL);
++    auto* estimate = StorageEstimate::Create();
++    estimate->setQuota(synthesized.quota_bytes);
++    estimate->setUsage(synthesized.usage_bytes);
++    resolver->Resolve(estimate);
++    return resolver->Promise();
++  }
+   auto promise = resolver->Promise();
+   GetQuotaHost(execution_context)
+       ->QueryStorageUsageAndQuota(
+diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b/third_party/blink/renderer/modules/netinfo/network_information.cc
+index 1000041..2000041 100644
+--- a/third_party/blink/renderer/modules/netinfo/network_information.cc
++++ b/third_party/blink/renderer/modules/netinfo/network_information.cc
+@@ -22,5 +22,7 @@
+ #include "third_party/blink/renderer/modules/netinfo/network_information.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
+ 
+ namespace blink {
+ 
+@@ -168,3 +170,18 @@ double NetworkInformation::downlink() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::storage_quota::DeviceProfile dev;
++    dev.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x53544F5241474551ULL);
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    dev.device_class = is_mobile ? prism::storage_quota::DeviceClass::kMobile
++                                 : prism::storage_quota::DeviceClass::kDesktop;
++    dev.connection_profile =
++        is_mobile ? prism::storage_quota::ConnectionProfile::kMobile5G
++                  : prism::storage_quota::ConnectionProfile::kDesktopEthernet;
++    return prism::storage_quota::SynthesizeNetworkInformation(dev)
++        .downlink_mbps;
++  }
+   return downlink_mbps_;
+ }
+ 
+@@ -178,2 +195,16 @@ uint32_t NetworkInformation::rtt() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::storage_quota::DeviceProfile dev;
++    dev.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x53544F5241474551ULL);
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    dev.device_class = is_mobile ? prism::storage_quota::DeviceClass::kMobile
++                                 : prism::storage_quota::DeviceClass::kDesktop;
++    dev.connection_profile =
++        is_mobile ? prism::storage_quota::ConnectionProfile::kMobile5G
++                  : prism::storage_quota::ConnectionProfile::kDesktopEthernet;
++    return prism::storage_quota::SynthesizeNetworkInformation(dev).rtt_ms;
++  }
+   return rtt_msec_;
+ }
+diff --git a/third_party/blink/renderer/core/timing/memory_info.cc b/third_party/blink/renderer/core/timing/memory_info.cc
+index 1000042..2000042 100644
+--- a/third_party/blink/renderer/core/timing/memory_info.cc
++++ b/third_party/blink/renderer/core/timing/memory_info.cc
+@@ -34,5 +34,7 @@
+ #include "third_party/blink/renderer/core/timing/memory_info.h"
+ #include "v8/include/v8.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
+ 
+ namespace blink {
+ 
+@@ -94,5 +96,21 @@ MemoryInfo::MemoryInfo(Precision precision) {
+   v8::HeapStatistics heap_statistics;
+   v8::Isolate::GetCurrent()->GetHeapStatistics(&heap_statistics);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::storage_quota::DeviceProfile dev;
++    dev.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x53544F5241474551ULL);
++    dev.device_memory_gb =
++        profile->device_memory_gb > 0.0
++            ? static_cast<std::uint32_t>(profile->device_memory_gb)
++            : 8U;
++    dev.hardware_concurrency = profile->cpu_cores > 0 ? profile->cpu_cores : 8U;
++    const auto mem = prism::storage_quota::SynthesizePerformanceMemory(
++        dev, static_cast<std::uint64_t>(heap_statistics.used_heap_size()));
++    info_.js_heap_size_limit = mem.js_heap_size_limit;
++    info_.total_js_heap_size = mem.total_js_heap_size;
++    info_.used_js_heap_size = mem.used_js_heap_size;
++    return;
++  }
+   info_.total_js_heap_size = heap_statistics.total_heap_size();
+ }
+ 

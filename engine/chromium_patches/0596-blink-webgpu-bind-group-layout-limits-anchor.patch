@@ -1,0 +1,91 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 596/600] blink/webgpu: clamp maxBindGroups and maxBindingsPerBindGroup to hardware profile anchor in GPUBindGroupLayout and GPUAdapter
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_bind_group_layout.cc b/third_party/blink/renderer/modules/webgpu/gpu_bind_group_layout.cc
+index a00059b..b00059b
+--- a/third_party/blink/renderer/modules/webgpu/gpu_bind_group_layout.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_bind_group_layout.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_bind_group_layout.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -218,5 +221,30 @@ GPUBindGroupLayout* GPUBindGroupLayout::Create(
+     GPUDevice* device,
+     const GPUBindGroupLayoutDescriptor* webgpu_desc,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && webgpu_desc) {
++      // Clamp bind group layout entry counts and binding indices to the active
++      // profile's mobile/desktop WebGPU hardware anchor so high-tier host GPUs
++      // cannot expose larger bind-group descriptor ceilings.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::uint32_t max_bindings = is_mobile ? 640u : 1000u;
++      if (webgpu_desc->entries().size() > max_bindings) {
++        device->InjectError(
++            wgpu::ErrorType::Validation,
++            "BindGroupLayout entry count exceeds anchored maxBindingsPerBindGroup");
++        return MakeGarbageCollected<GPUBindGroupLayout>(device, nullptr);
++      }
++      for (const auto& entry : webgpu_desc->entries()) {
++        if (entry && entry->binding() >= max_bindings) {
++          device->InjectError(
++              wgpu::ErrorType::Validation,
++              "BindGroupLayout binding index exceeds anchored maxBindingsPerBindGroup");
++          return MakeGarbageCollected<GPUBindGroupLayout>(device, nullptr);
++        }
++      }
++    }
++  }
+   DCHECK(device);
+   DCHECK(webgpu_desc);
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index a00059c..b00059c
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -20,4 +20,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -286,5 +289,29 @@ ScriptPromise<GPUDevice> GPUAdapter::requestDevice(
+     ScriptState* script_state,
+     const GPUDeviceDescriptor* descriptor,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && descriptor &&
++        descriptor->hasRequiredLimits()) {
++      // Reject requestDevice() limit negotiations that exceed the hardware
++      // profile's anchored maxBindGroups or maxBindingsPerBindGroup ceiling.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      constexpr std::uint32_t kAnchoredMaxBindGroups = 4u;
++      const std::uint32_t anchored_max_bindings = is_mobile ? 640u : 1000u;
++      for (const auto& [limit_name, requested_value] :
++           descriptor->requiredLimits()) {
++        if ((limit_name == "maxBindGroups" &&
++             requested_value > kAnchoredMaxBindGroups) ||
++            (limit_name == "maxBindingsPerBindGroup" &&
++             requested_value > anchored_max_bindings)) {
++          exception_state.ThrowDOMException(
++              DOMExceptionCode::kOperationError,
++              "Requested bind group limit exceeds hardware profile anchor.");
++          return EmptyPromise();
++        }
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<GPUDevice>>(script_state);

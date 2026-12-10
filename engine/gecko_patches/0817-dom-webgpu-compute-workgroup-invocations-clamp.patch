@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 817/820] dom/webgpu: clamp maxComputeInvocationsPerWorkgroup and compute dispatch workgroup invocations in ComputePipeline and ComputePassEncoder under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/ComputePipeline.cpp b/dom/webgpu/ComputePipeline.cpp
+index 3000817..4000817
+--- a/dom/webgpu/ComputePipeline.cpp
++++ b/dom/webgpu/ComputePipeline.cpp
+@@ -18,4 +18,33 @@
+ #include "ComputePipeline.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismMaxComputeInvocationsPerWorkgroup = 256u;
++constexpr uint32_t kPrismMinComputeInvocationsPerWorkgroup = 1u;
++
++[[nodiscard]] bool IsPrismComputeWorkgroupClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ClampPrismWorkgroupInvocations(
++    uint32_t aDimX, uint32_t aDimY, uint32_t aDimZ) noexcept {
++  const uint64_t product = static_cast<uint64_t>(std::max(aDimX, 1u)) *
++                           static_cast<uint64_t>(std::max(aDimY, 1u)) *
++                           static_cast<uint64_t>(std::max(aDimZ, 1u));
++  if (product > kPrismMaxComputeInvocationsPerWorkgroup) {
++    return kPrismMaxComputeInvocationsPerWorkgroup;
++  }
++  return static_cast<uint32_t>(
++      std::max<uint64_t>(product, kPrismMinComputeInvocationsPerWorkgroup));
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -74,3 +103,7 @@ uint32_t ComputePipeline::GetWorkgroupInvocationCount() const {
+   uint32_t invocations = mWorkgroupSizeX * mWorkgroupSizeY * mWorkgroupSizeZ;
++  if (IsPrismComputeWorkgroupClampActive()) {
++    invocations = ClampPrismWorkgroupInvocations(
++        mWorkgroupSizeX, mWorkgroupSizeY, mWorkgroupSizeZ);
++  }
+   return invocations;
+ }
+diff --git a/dom/webgpu/ComputePassEncoder.cpp b/dom/webgpu/ComputePassEncoder.cpp
+index 3000817..4000817
+--- a/dom/webgpu/ComputePassEncoder.cpp
++++ b/dom/webgpu/ComputePassEncoder.cpp
+@@ -20,4 +20,25 @@
+ #include "ComputePassEncoder.h"
+ #include "ComputePipeline.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismMaxDispatchWorkgroupsPerDimension = 65535u;
++constexpr uint32_t kPrismMaxBoundWorkgroupInvocations = 256u;
++
++[[nodiscard]] bool IsPrismComputePassInvocationGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ClampPrismDispatchDimension(uint32_t aCount) noexcept {
++  return std::min(aCount, kPrismMaxDispatchWorkgroupsPerDimension);
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -112,6 +133,17 @@ void ComputePassEncoder::DispatchWorkgroups(uint32_t aWorkgroupCountX,
+   if (!mValid) {
+     return;
+   }
++  if (IsPrismComputePassInvocationGuardActive()) {
++    if (mPipeline &&
++        mPipeline->GetWorkgroupInvocationCount() >
++            kPrismMaxBoundWorkgroupInvocations) {
++      mValid = false;
++      return;
++    }
++    aWorkgroupCountX = ClampPrismDispatchDimension(aWorkgroupCountX);
++    aWorkgroupCountY = ClampPrismDispatchDimension(aWorkgroupCountY);
++    aWorkgroupCountZ = ClampPrismDispatchDimension(aWorkgroupCountZ);
++  }
+   ffi::wgpu_compute_pass_dispatch_workgroups(
+       mRaw.get(), aWorkgroupCountX, aWorkgroupCountY, aWorkgroupCountZ);
+ }

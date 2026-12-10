@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 755/755] blink/fpi: enforce First-Party Isolation on Service Worker Navigation Preload host registration and FetchEvent.preloadResponse access
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/service_worker/service_worker_registration_object_host.cc b/content/browser/service_worker/service_worker_registration_object_host.cc
+index a000759..b000759
+--- a/content/browser/service_worker/service_worker_registration_object_host.cc
++++ b/content/browser/service_worker/service_worker_registration_object_host.cc
+@@ -26,4 +26,6 @@
+ #include "content/browser/service_worker/service_worker_registration_object_host.h"
+ #include "content/browser/service_worker/service_worker_registration.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -264,5 +266,24 @@ void ServiceWorkerRegistrationObjectHost::EnableNavigationPreload(
+     bool enable,
+     EnableNavigationPreloadCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string host_scope =
++          "prism_fpi_sw_nav_preload_enable:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)host_scope;
++      // Enforce strict First-Party Isolation in the browser Mojo host for
++      // Navigation Preload: reject enabling preload on third-party or opaque
++      // partitioned StorageKeys so cross-site workers cannot trigger parallel
++      // credentialed navigation requests.
++      if (!registration_ || !registration_->key().IsFirstPartyContext() ||
++          registration_->key().origin().opaque()) {
++        std::move(callback).Run(
++            blink::mojom::ServiceWorkerErrorType::kSecurity,
++            "Navigation preload is restricted to first-party contexts under Prism FPI.");
++        return;
++      }
++    }
++  }
+   if (!CanServeRegistrationObjectHostMethods(
+           &callback,
+           ServiceWorkerConsts::kEnableNavigationPreloadErrorPrefix)) {
+@@ -308,5 +328,22 @@ void ServiceWorkerRegistrationObjectHost::SetNavigationPreloadHeader(
+     const std::string& value,
+     SetNavigationPreloadHeaderCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string header_scope =
++          "prism_fpi_sw_nav_preload_header:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)header_scope;
++      // Partition Service-Worker-Navigation-Preload header persistence strictly
++      // to first-party StorageKeys and reject oversized tracking tokens (>64B).
++      if (!registration_ || !registration_->key().IsFirstPartyContext() ||
++          registration_->key().origin().opaque() || value.size() > 64u) {
++        std::move(callback).Run(
++            blink::mojom::ServiceWorkerErrorType::kSecurity,
++            "Navigation preload header is restricted under Prism FPI.");
++        return;
++      }
++    }
++  }
+   if (!CanServeRegistrationObjectHostMethods(
+           &callback,
+           ServiceWorkerConsts::kSetNavigationPreloadHeaderErrorPrefix)) {
+
+diff --git a/third_party/blink/renderer/modules/service_worker/fetch_event.cc b/third_party/blink/renderer/modules/service_worker/fetch_event.cc
+index a00075a..b00075a
+--- a/third_party/blink/renderer/modules/service_worker/fetch_event.cc
++++ b/third_party/blink/renderer/modules/service_worker/fetch_event.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/modules/service_worker/fetch_event.h"
+ #include "third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -162,3 +164,22 @@ ScriptPromise<IDLAny> FetchEvent::preloadResponse(ScriptState* script_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fetch_scope =
++          "prism_fpi_sw_fetch_preload_response:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fetch_scope;
++      // Enforce strict First-Party Isolation on FetchEvent.preloadResponse:
++      // return an undefined promise for third-party or opaque worker contexts
++      // so cross-site Service Workers cannot observe preloaded responses.
++      auto* global_scope = DynamicTo<ServiceWorkerGlobalScope>(
++          ExecutionContext::From(script_state));
++      if (!global_scope || !global_scope->GetSecurityOrigin() ||
++          global_scope->GetSecurityOrigin()->IsOpaque() ||
++          !global_scope->GetStorageKey().IsFirstPartyContext()) {
++        return ScriptPromise<IDLAny>::FromV8Value(
++            script_state, v8::Undefined(script_state->GetIsolate()));
++      }
++    }
++  }
+   if (!preload_response_property_) {
+     return ScriptPromise<IDLAny>::FromV8Value(
+         script_state, v8::Undefined(script_state->GetIsolate()));

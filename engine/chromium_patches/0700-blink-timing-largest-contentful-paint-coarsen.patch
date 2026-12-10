@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 700/700] blink/timing: coarsen LargestContentfulPaint renderTime and loadTime under Prism RFP
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/largest_contentful_paint.cc b/third_party/blink/renderer/core/timing/largest_contentful_paint.cc
+index a00069e..b00069e
+--- a/third_party/blink/renderer/core/timing/largest_contentful_paint.cc
++++ b/third_party/blink/renderer/core/timing/largest_contentful_paint.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/core/timing/largest_contentful_paint.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -68,8 +71,32 @@ LargestContentfulPaint::~LargestContentfulPaint() = default;
+ DOMHighResTimeStamp LargestContentfulPaint::renderTime() const {
+-  return render_time_;
++  DOMHighResTimeStamp raw_ms = render_time_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen LargestContentfulPaint.renderTime onto a 5 ms RFP grid so
++      // compositor frame-commit timing cannot fingerprint GPU raster speed.
++      constexpr double kLcpQuantumMs = 5.0;
++      if (!std::isfinite(raw_ms) || raw_ms <= 0.0) {
++        return 0.0;
++      }
++      return std::floor(raw_ms / kLcpQuantumMs) * kLcpQuantumMs;
++    }
++  }
++  return raw_ms;
+ }
+ 
+ DOMHighResTimeStamp LargestContentfulPaint::loadTime() const {
+-  return load_time_;
++  DOMHighResTimeStamp raw_ms = load_time_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen LargestContentfulPaint.loadTime onto a 5 ms RFP grid to
++      // suppress sub-millisecond image decode and cache-hit timing leaks.
++      constexpr double kLcpQuantumMs = 5.0;
++      if (!std::isfinite(raw_ms) || raw_ms <= 0.0) {
++        return 0.0;
++      }
++      return std::floor(raw_ms / kLcpQuantumMs) * kLcpQuantumMs;
++    }
++  }
++  return raw_ms;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/timing/window_performance.cc b/third_party/blink/renderer/core/timing/window_performance.cc
+index a00069f..b00069f
+--- a/third_party/blink/renderer/core/timing/window_performance.cc
++++ b/third_party/blink/renderer/core/timing/window_performance.cc
+@@ -32,4 +32,7 @@
+ #include "third_party/blink/renderer/core/timing/window_performance.h"
+ #include "third_party/blink/renderer/core/timing/largest_contentful_paint.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -1104,5 +1107,21 @@ void WindowPerformance::OnLargestContentfulPaintUpdated(
+   DOMHighResTimeStamp start_time =
+       paint_time != 0.0 ? paint_time : load_time;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Snap stored LCP renderTime, loadTime, and startTime onto the 5 ms RFP
++      // boundary while preserving zero sentinels for untimed cross-origin media.
++      constexpr double kLcpQuantumMs = 5.0;
++      auto coarsen = [](DOMHighResTimeStamp ts) -> DOMHighResTimeStamp {
++        if (!std::isfinite(ts) || ts <= 0.0) {
++          return 0.0;
++        }
++        return std::floor(ts / kLcpQuantumMs) * kLcpQuantumMs;
++      };
++      paint_time = coarsen(paint_time);
++      load_time = coarsen(load_time);
++      start_time = paint_time != 0.0 ? paint_time : load_time;
++    }
++  }
+   auto* entry = MakeGarbageCollected<LargestContentfulPaint>(
+       start_time, paint_time, size, load_time, id, url, element,
+       DynamicTo<LocalDOMWindow>(GetExecutionContext()));

@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 819/820] v8/intl: anchor Intl.PluralRules.prototype.selectRange locale resolution and range input canonicalization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-plural-rules.cc b/v8/src/objects/js-plural-rules.cc
+index a00081c..b00081c
+--- a/v8/src/objects/js-plural-rules.cc
++++ b/v8/src/objects/js-plural-rules.cc
+@@ -18,4 +18,7 @@
+ #include "src/objects/js-plural-rules.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <memory>
+ 
+ namespace v8::internal {
+@@ -232,6 +235,36 @@ MaybeDirectHandle<String> JSPluralRules::ResolvePluralRange(
+     Isolate* isolate, DirectHandle<JSPluralRules> plural_rules, double x,
+     double y) {
+   icu::PluralRules* icu_plural_rules = plural_rules->icu_plural_rules()->raw();
++  std::unique_ptr<icu::PluralRules> anchored_rules;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Canonicalize signed zero and anchor range fallback resolution to the
++      // active Prism profile locale so ICU plural-range table differences
++      // across host installations cannot fingerprint the browser.
++      if (x == 0.0) {
++        x = 0.0;
++      }
++      if (y == 0.0) {
++        y = 0.0;
++      }
++      if (std::isnan(x) || std::isnan(y)) {
++        THROW_NEW_ERROR(
++            isolate,
++            NewRangeError(MessageTemplate::kInvalidArgument));
++      }
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale anchored_locale =
++          icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++      if (U_SUCCESS(status) && !anchored_locale.isBogus()) {
++        anchored_rules.reset(
++            icu::PluralRules::forLocale(anchored_locale, status));
++        if (U_SUCCESS(status) && anchored_rules) {
++          icu_plural_rules = anchored_rules.get();
++        }
++      }
++    }
++  }
+   DCHECK_NOT_NULL(icu_plural_rules);
+   icu::number::LocalizedNumberRangeFormatter* nrfmt =
+       plural_rules->icu_number_formatter()->raw();
+
+diff --git a/v8/src/builtins/builtins-intl.cc b/v8/src/builtins/builtins-intl.cc
+index a00081d..b00081d
+--- a/v8/src/builtins/builtins-intl.cc
++++ b/v8/src/builtins/builtins-intl.cc
+@@ -22,4 +22,6 @@
+ #include "src/builtins/builtins-utils-inl.h"
+ #include "src/objects/js-plural-rules.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace v8::internal {
+@@ -524,6 +526,20 @@ BUILTIN(PluralRulesPrototypeSelectRange) {
+   double start = Object::NumberValue(*start_num);
+   double end = Object::NumberValue(*end_num);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Normalize negative zero before range selection to prevent subtle
++      // platform/ICU formatting divergence on signed-zero range bounds.
++      if (start == 0.0 && std::signbit(start)) {
++        start = 0.0;
++      }
++      if (end == 0.0 && std::signbit(end)) {
++        end = 0.0;
++      }
++    }
++  }
+   RETURN_RESULT_OR_FAILURE(
+       isolate,
+       JSPluralRules::ResolvePluralRange(isolate, plural_rules, start, end));

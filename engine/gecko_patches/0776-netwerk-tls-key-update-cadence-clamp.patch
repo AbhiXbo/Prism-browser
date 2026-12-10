@@ -1,0 +1,159 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 776/780] netwerk/ssl: clamp TLS 1.3 RFC 8446 KeyUpdate cadence and peer re-key rate limits under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/manager/ssl/nsNSSIOLayer.cpp b/security/manager/ssl/nsNSSIOLayer.cpp
+index 3000776..4000776
+--- a/security/manager/ssl/nsNSSIOLayer.cpp
++++ b/security/manager/ssl/nsNSSIOLayer.cpp
+@@ -28,4 +28,65 @@
+ #include "nsNSSIOLayer.h"
+ #include "ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++// RFC 8446 Section 4.6.3: Clamp TLS 1.3 KeyUpdate cadence so passive
++// observers or active servers cannot fingerprint client build defaults or
++// induce high-frequency key-schedule timing side channels.
++constexpr uint64_t kPrismTlsKeyUpdateMinBytesDesktop = 512ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismTlsKeyUpdateMaxBytesDesktop = 1024ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismTlsKeyUpdateMinBytesMobile = 256ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismTlsKeyUpdateMaxBytesMobile = 512ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismTlsKeyUpdateMinRecords = 65536ULL;
++constexpr uint64_t kPrismTlsKeyUpdateCooldownMs = 15000ULL;
++constexpr uint32_t kPrismTlsKeyUpdateMaxPeerRequests = 4u;
++constexpr uint64_t kPrismTlsKeyUpdateSalt = 0x544C534B55504431ULL;
++
++[[nodiscard]] bool IsPrismTlsKeyUpdateGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint64_t ComputePrismTlsKeyUpdateByteCeiling(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t minBytes = isMobile ? kPrismTlsKeyUpdateMinBytesMobile
++                                     : kPrismTlsKeyUpdateMinBytesDesktop;
++  const uint64_t maxBytes = isMobile ? kPrismTlsKeyUpdateMaxBytesMobile
++                                     : kPrismTlsKeyUpdateMaxBytesDesktop;
++  const std::string_view scope = !aProfile.anchor_id.empty()
++                                     ? std::string_view(aProfile.anchor_id)
++                                     : std::string_view(aProfile.profile_id);
++  uint64_t scopeHash = 14695981039346656037ULL ^ aProfile.canvas_seed;
++  for (unsigned char ch : scope) {
++    scopeHash ^= static_cast<uint64_t>(ch);
++    scopeHash *= 1099511628211ULL;
++  }
++  const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      scopeHash, kPrismTlsKeyUpdateSalt, 0ULL);
++  const uint64_t quantum = 64ULL * 1024ULL * 1024ULL;
++  const uint64_t steps = ((maxBytes - minBytes) / quantum) + 1ULL;
++  const uint64_t selected = minBytes + ((derived % steps) * quantum);
++  return std::clamp(selected, minBytes, maxBytes);
++}
++
++[[nodiscard]] bool ShouldAllowPrismKeyUpdateCadence(
++    uint64_t aBytesSinceLastUpdate, uint64_t aRecordsSinceLastUpdate,
++    uint64_t aElapsedMs, uint64_t aByteCeiling) noexcept {
++  if (aElapsedMs < kPrismTlsKeyUpdateCooldownMs) {
++    return false;
++  }
++  return aBytesSinceLastUpdate >= aByteCeiling ||
++         aRecordsSinceLastUpdate >= kPrismTlsKeyUpdateMinRecords;
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -1840,5 +1901,20 @@ nsresult nsNSSSocketInfo::MaybeTriggerTls13KeyUpdate(
+     uint64_t aBytesTransferred, uint64_t aRecordsSent,
+     uint64_t aElapsedSinceUpdateMs, bool aPeerRequested) {
+   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
++  if (IsPrismTlsKeyUpdateGuardActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (aPeerRequested &&
++          mPeerKeyUpdateCount >= kPrismTlsKeyUpdateMaxPeerRequests &&
++          aElapsedSinceUpdateMs < kPrismTlsKeyUpdateCooldownMs) {
++        return NS_OK;
++      }
++      const uint64_t byteCeiling = ComputePrismTlsKeyUpdateByteCeiling(*profile);
++      if (!aPeerRequested &&
++          !ShouldAllowPrismKeyUpdateCadence(aBytesTransferred, aRecordsSent,
++                                            aElapsedSinceUpdateMs, byteCeiling)) {
++        return NS_OK;
++      }
++    }
++  }
+   return SendTls13KeyUpdateInternal(aPeerRequested);
+ }
+diff --git a/netwerk/base/TLSFilterTransaction.cpp b/netwerk/base/TLSFilterTransaction.cpp
+index 3000876..4000876
+--- a/netwerk/base/TLSFilterTransaction.cpp
++++ b/netwerk/base/TLSFilterTransaction.cpp
+@@ -22,4 +22,40 @@
+ #include "TLSFilterTransaction.h"
+ #include "nsISSLSocketControl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismTlsFilterMinKeyUpdateBytes = 256ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismTlsFilterMaxKeyUpdateBytes = 1024ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismTlsFilterMinIntervalMs = 15000ULL;
++constexpr uint32_t kPrismTlsFilterBurstLimit = 4u;
++
++[[nodiscard]] bool IsPrismTlsFilterKeyUpdateClamped() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint64_t ClampPrismTlsFilterKeyUpdateThreshold(
++    uint64_t aRequestedBytes, const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t floorBytes = isMobile ? kPrismTlsFilterMinKeyUpdateBytes
++                                       : (512ULL * 1024ULL * 1024ULL);
++  return std::clamp(aRequestedBytes, floorBytes, kPrismTlsFilterMaxKeyUpdateBytes);
++}
++
++[[nodiscard]] bool ShouldSuppressTlsFilterKeyUpdate(
++    uint64_t aElapsedMs, uint32_t aBurstCount) noexcept {
++  if (aElapsedMs < kPrismTlsFilterMinIntervalMs) {
++    return true;
++  }
++  return aBurstCount >= kPrismTlsFilterBurstLimit;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -418,6 +454,17 @@ nsresult TLSFilterTransaction::ConfigureKeyUpdateThreshold(
+     uint64_t aByteThreshold, uint64_t aElapsedSinceLastMs,
+     uint32_t aRecentUpdateCount) {
+   uint64_t effectiveThreshold = aByteThreshold;
++  if (IsPrismTlsFilterKeyUpdateClamped()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      effectiveThreshold =
++          ClampPrismTlsFilterKeyUpdateThreshold(effectiveThreshold, *profile);
++      if (ShouldSuppressTlsFilterKeyUpdate(aElapsedSinceLastMs,
++                                           aRecentUpdateCount)) {
++        mKeyUpdateByteThreshold = effectiveThreshold;
++        return NS_OK;
++      }
++    }
++  }
+   mKeyUpdateByteThreshold = effectiveThreshold;
+   return ApplyKeyUpdateThresholdToLayer(effectiveThreshold);
+ }

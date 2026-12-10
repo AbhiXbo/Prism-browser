@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 435/435] dom/webgpu: anchor WebGPU compute workgroup limits and dispatch bounds to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/SupportedLimits.cpp b/dom/webgpu/SupportedLimits.cpp
+index 3000435..4000435
+--- a/dom/webgpu/SupportedLimits.cpp
++++ b/dom/webgpu/SupportedLimits.cpp
+@@ -18,4 +18,41 @@
+ #include "SupportedLimits.h"
+ #include "mozilla/webgpu/ffi/wgpu.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismWorkgroupLimitsAnchor {
++  std::uint32_t max_compute_workgroup_storage_size;
++  std::uint32_t max_compute_invocations_per_workgroup;
++  std::uint32_t max_compute_workgroup_size_x;
++  std::uint32_t max_compute_workgroup_size_y;
++  std::uint32_t max_compute_workgroup_size_z;
++  std::uint32_t max_compute_workgroups_per_dimension;
++};
++
++PrismWorkgroupLimitsAnchor ResolvePrismWorkgroupAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kAndroid:
++      return {16384u, 256u, 256u, 256u, 64u, 65535u};
++    case prism::OsFamily::kMacOS:
++      return {32768u, 256u, 256u, 256u, 64u, 65535u};
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {32768u, 256u, 256u, 256u, 64u, 65535u};
++  }
++}
++
++std::uint32_t ClampWorkgroupLimit(std::uint32_t aReported,
++                                  std::uint32_t aAnchored) noexcept {
++  return std::min(aReported, aAnchored);
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -162,6 +199,17 @@ uint32_t SupportedLimits::MaxComputeWorkgroupStorageSize() const {
+-  return mFfi->max_compute_workgroup_storage_size;
++  uint32_t reported = mFfi->max_compute_workgroup_storage_size;
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const auto anchor = ResolvePrismWorkgroupAnchor(*profile);
++    return ClampWorkgroupLimit(reported, anchor.max_compute_workgroup_storage_size);
++  }
++  return reported;
+ }
+ 
+ uint32_t SupportedLimits::MaxComputeInvocationsPerWorkgroup() const {
+-  return mFfi->max_compute_invocations_per_workgroup;
++  uint32_t reported = mFfi->max_compute_invocations_per_workgroup;
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const auto anchor = ResolvePrismWorkgroupAnchor(*profile);
++    return ClampWorkgroupLimit(reported,
++                               anchor.max_compute_invocations_per_workgroup);
++  }
++  return reported;
+ }
+diff --git a/dom/webgpu/ComputePassEncoder.cpp b/dom/webgpu/ComputePassEncoder.cpp
+index 3000535..4000535
+--- a/dom/webgpu/ComputePassEncoder.cpp
++++ b/dom/webgpu/ComputePassEncoder.cpp
+@@ -20,4 +20,7 @@
+ #include "ComputePassEncoder.h"
+ #include "CommandEncoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla::webgpu {
+@@ -112,8 +115,17 @@ void ComputePassEncoder::DispatchWorkgroups(
+     uint32_t aWorkgroupCountX, uint32_t aWorkgroupCountY,
+     uint32_t aWorkgroupCountZ) {
+   if (!mValid) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    constexpr uint32_t kAnchoredMaxWorkgroupsPerDim = 65535u;
++    if (aWorkgroupCountX > kAnchoredMaxWorkgroupsPerDim ||
++        aWorkgroupCountY > kAnchoredMaxWorkgroupsPerDim ||
++        aWorkgroupCountZ > kAnchoredMaxWorkgroupsPerDim) {
++      mValid = false;
++      return;
++    }
++  }
+   ffi::wgpu_compute_pass_dispatch_workgroups(
+       mPass.get(), aWorkgroupCountX, aWorkgroupCountY, aWorkgroupCountZ);
+ }

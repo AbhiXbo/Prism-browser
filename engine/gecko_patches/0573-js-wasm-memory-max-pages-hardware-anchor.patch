@@ -1,0 +1,131 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 573/575] js/src/wasm: clamp WebAssembly.Memory max pages ceiling and normalize reservation timing to active Prism hardware memory profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/wasm/WasmMemory.cpp b/js/src/wasm/WasmMemory.cpp
+index 3000573..4000573
+--- a/js/src/wasm/WasmMemory.cpp
++++ b/js/src/wasm/WasmMemory.cpp
+@@ -22,4 +22,42 @@
+ #include "wasm/WasmMemory.h"
+ #include "wasm/WasmConstants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismWasmPages1GiB = 16384ULL;
++constexpr uint64_t kPrismWasmPages2GiB = 32768ULL;
++constexpr uint64_t kPrismWasmPages4GiB = 65536ULL;
++constexpr uint64_t kPrismWasmPages8GiB = 131072ULL;
++
++[[nodiscard]] bool ResolvePrismWasmMaxPagesCeiling(
++    bool aIsMemory64, uint64_t& aOutMaxPages) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const double memGb =
++          std::isfinite(profile->device_memory_gb) &&
++                  profile->device_memory_gb > 0.0
++              ? profile->device_memory_gb
++              : (isMobile ? 4.0 : 8.0);
++      if (isMobile || memGb <= 4.0) {
++        aOutMaxPages = kPrismWasmPages1GiB;
++      } else if (memGb <= 8.0) {
++        aOutMaxPages = kPrismWasmPages2GiB;
++      } else {
++        aOutMaxPages = aIsMemory64 ? kPrismWasmPages8GiB : kPrismWasmPages4GiB;
++      }
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -64,3 +102,10 @@ Pages wasm::MaxMemoryPages(AddressType aAddressType) {
+   const Pages engineMax = ComputeEngineMaxMemoryPages(aAddressType);
++  uint64_t prismMaxPages = 0;
++  if (ResolvePrismWasmMaxPagesCeiling(aAddressType == AddressType::I64,
++                                      prismMaxPages)) {
++    const uint64_t clamped =
++        std::min<uint64_t>(engineMax.value(), prismMaxPages);
++    return Pages::fromPageCount(clamped);
++  }
+   return engineMax;
+ }
+diff --git a/js/src/wasm/WasmJS.cpp b/js/src/wasm/WasmJS.cpp
+index 3000673..4000673
+--- a/js/src/wasm/WasmJS.cpp
++++ b/js/src/wasm/WasmJS.cpp
+@@ -38,4 +38,39 @@
+ #include "wasm/WasmJS.h"
+ #include "wasm/WasmMemory.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <thread>
++
++namespace {
++
++constexpr int64_t kPrismWasmGrowTimingFloorUs = 250;
++constexpr uint64_t kPrismWasmGrowMinPagesForPacing = 64ULL;
++
++[[nodiscard]] bool IsPrismWasmMemoryAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void NormalizePrismWasmReservationTiming(
++    std::chrono::steady_clock::time_point aStart,
++    uint64_t aDeltaPages) noexcept {
++  if (aDeltaPages < kPrismWasmGrowMinPagesForPacing) {
++    return;
++  }
++  const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
++                             std::chrono::steady_clock::now() - aStart)
++                             .count();
++  if (elapsedUs < kPrismWasmGrowTimingFloorUs) {
++    std::this_thread::sleep_for(
++        std::chrono::microseconds(kPrismWasmGrowTimingFloorUs - elapsedUs));
++  }
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -2284,7 +2319,23 @@ bool WasmMemoryObject::growImpl(JSContext* cx, const CallArgs& args) {
+   uint64_t deltaPages = 0;
+   if (!ToWasmMemoryGrowDelta(cx, args.get(0), &deltaPages)) {
+     return false;
+   }
++  const bool prismActive = IsPrismWasmMemoryAnchorActive();
++  const auto growStart = std::chrono::steady_clock::now();
++  if (prismActive) {
++    const Pages maxAllowed = wasm::MaxMemoryPages(memory->addressType());
++    const uint64_t currentPages = memory->volatilePages().value();
++    if (deltaPages > maxAllowed.value() ||
++        currentPages > maxAllowed.value() - deltaPages) {
++      NormalizePrismWasmReservationTiming(growStart, deltaPages);
++      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
++                                JSMSG_WASM_BAD_GROW);
++      return false;
++    }
++  }
+   const uint64_t prevPages = memory->grow(deltaPages);
++  if (prismActive) {
++    NormalizePrismWasmReservationTiming(growStart, deltaPages);
++  }
+   return ReturnWasmMemoryGrowResult(cx, prevPages, args.rval());
+ }

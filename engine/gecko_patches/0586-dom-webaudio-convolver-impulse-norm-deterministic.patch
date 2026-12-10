@@ -1,0 +1,142 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 586/590] dom/media/webaudio/blink: enforce deterministic ConvolverNode impulse response normalization and FFT rounding under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/blink/ReverbConvolverStage.cpp b/dom/media/webaudio/blink/ReverbConvolverStage.cpp
+index 3000586..4000586
+--- a/dom/media/webaudio/blink/ReverbConvolverStage.cpp
++++ b/dom/media/webaudio/blink/ReverbConvolverStage.cpp
+@@ -20,4 +20,54 @@
+ #include "ReverbConvolverStage.h"
+ #include "FFTConvolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismImpulseDenormalFloor = 1e-30f;
++constexpr float kPrismImpulseRmsFloor = 1e-6f;
++constexpr float kPrismImpulseNormGrid = 1e6f;
++constexpr float kPrismFftBinQuantGrid = 1e5f;
++constexpr uint64_t kPrismConvolverStageSalt = 0x434F4E5653544745ULL;
++
++[[nodiscard]] bool HasActivePrismConvolverStageProfile(
++    uint64_t& aOutSeed) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->audio_seed, prism::seed_domain::kWebAudio,
++          kPrismConvolverStageSalt);
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] float RoundPrismDeterministicFloat(float aValue,
++                                                 float aGrid) noexcept {
++  if (!std::isfinite(aValue) || std::abs(aValue) < kPrismImpulseDenormalFloor) {
++    return 0.0f;
++  }
++  const double scaled = static_cast<double>(aValue) * static_cast<double>(aGrid);
++  const double rounded = std::floor(scaled + 0.5);
++  return static_cast<float>(rounded / static_cast<double>(aGrid));
++}
++
++[[nodiscard]] float ComputePrismDeterministicImpulseGain(
++    const float* aImpulse, size_t aLength) noexcept {
++  double powerSum = 0.0;
++  for (size_t i = 0; i < aLength; ++i) {
++    const float s = RoundPrismDeterministicFloat(aImpulse[i], kPrismImpulseNormGrid);
++    powerSum += static_cast<double>(s) * static_cast<double>(s);
++  }
++  const double rms = std::sqrt(powerSum / static_cast<double>(std::max<size_t>(aLength, 1)));
++  const float clampedRms = std::max(static_cast<float>(rms), kPrismImpulseRmsFloor);
++  return RoundPrismDeterministicFloat(1.0f / clampedRms, kPrismImpulseNormGrid);
++}
++
++}  // namespace
+ 
+ namespace WebCore {
+@@ -118,5 +168,15 @@ void ReverbConvolverStage::PrepareImpulseResponse(const float* aImpulse,
+   if (!aImpulse || aResponseLength == 0) {
+     return;
+   }
++  uint64_t stageSeed = 0;
++  if (HasActivePrismConvolverStageProfile(stageSeed)) {
++    (void)stageSeed;
++    const float normGain =
++        ComputePrismDeterministicImpulseGain(aImpulse, aResponseLength);
++    for (size_t i = 0; i < aResponseLength; ++i) {
++      mImpulseWorkspace[i] = RoundPrismDeterministicFloat(
++          aImpulse[i] * normGain, kPrismImpulseNormGrid);
++    }
++  }
+   mFFTKernel->DoPaddedFFT(mImpulseWorkspace.Elements(), aResponseLength);
+ }
+@@ -204,4 +264,12 @@ void ReverbConvolverStage::ProcessInBackground(ReverbConvolver* aConvolver,
+   mFFTConvolver->Process(mFFTKernel.get(), source, destination,
+                          aFramesToProcess);
++  uint64_t stageSeed = 0;
++  if (HasActivePrismConvolverStageProfile(stageSeed)) {
++    (void)stageSeed;
++    for (size_t i = 0; i < aFramesToProcess; ++i) {
++      destination[i] =
++          RoundPrismDeterministicFloat(destination[i], kPrismFftBinQuantGrid);
++    }
++  }
+   AccumulateStageOutput(destination, aFramesToProcess);
+ }
+diff --git a/dom/media/webaudio/blink/FFTConvolver.cpp b/dom/media/webaudio/blink/FFTConvolver.cpp
+index 3000686..4000686
+--- a/dom/media/webaudio/blink/FFTConvolver.cpp
++++ b/dom/media/webaudio/blink/FFTConvolver.cpp
+@@ -22,4 +22,34 @@
+ #include "FFTConvolver.h"
+ #include "mozilla/FFTBlock.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismFftDenormalFloor = 1e-30f;
++constexpr float kPrismFftOutputGrid = 1e5f;
++
++[[nodiscard]] bool IsPrismFftRoundingActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float CanonicalizePrismFftSample(float aSample) noexcept {
++  if (!std::isfinite(aSample) || std::abs(aSample) < kPrismFftDenormalFloor) {
++    return 0.0f;
++  }
++  const double scaled =
++      static_cast<double>(aSample) * static_cast<double>(kPrismFftOutputGrid);
++  const double quantized = std::floor(scaled + 0.5);
++  const float result =
++      static_cast<float>(quantized / static_cast<double>(kPrismFftOutputGrid));
++  return result == 0.0f ? 0.0f : result;
++}
++
++}  // namespace
+ 
+ namespace WebCore {
+@@ -84,3 +114,9 @@ void FFTConvolver::Process(FFTBlock* aFFTKernel, const float* aSourceP,
+   mFrame.PerformInverseFFT(mOutputBuffer.Elements());
++  if (IsPrismFftRoundingActive()) {
++    float* output = mOutputBuffer.Elements();
++    for (size_t i = 0; i < aFramesToProcess; ++i) {
++      output[i] = CanonicalizePrismFftSample(output[i]);
++    }
++  }
+   CopyConvolvedOutput(aDestP, mOutputBuffer.Elements(), aFramesToProcess);
+ }

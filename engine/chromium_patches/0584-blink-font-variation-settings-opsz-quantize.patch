@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 584/585] blink/fonts: quantize variable font opsz and wght subpixel glyph advances during HarfBuzz shaping
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_shaper.cc b/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_shaper.cc
+index a000587..b000587
+--- a/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_shaper.cc
++++ b/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_shaper.cc
+@@ -36,4 +36,8 @@
+ #include "third_party/blink/renderer/platform/fonts/shaping/harfbuzz_shaper.h"
+ #include "third_party/blink/renderer/platform/fonts/shaping/shape_result.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -682,6 +686,30 @@ void HarfBuzzShaper::ExtractShapeResults(
+   const unsigned num_glyphs = hb_buffer_get_length(range_data->buffer);
+   const hb_glyph_info_t* glyph_info =
+       hb_buffer_get_glyph_infos(range_data->buffer, nullptr);
++  hb_glyph_position_t* glyph_pos =
++      hb_buffer_get_glyph_positions(range_data->buffer, nullptr);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && glyph_pos && current_font &&
++        current_font->PlatformData().GetFontVariationSettings()) {
++      // Quantize variable-font opsz/wght subpixel glyph advances onto a
++      // canonical 1/64 px (fixed-point 26.6) grid so FreeType, DirectWrite,
++      // and CoreText optical-size hinting variations do not leak through
++      // Range.getClientRects() or Canvas2D measureText().
++      constexpr std::int32_t kAdvanceQuantum26_6 = 1;  // 1/64 px step
++      for (unsigned i = 0; i < num_glyphs; ++i) {
++        const std::int32_t raw_x = glyph_pos[i].x_advance;
++        const std::int32_t raw_y = glyph_pos[i].y_advance;
++        glyph_pos[i].x_advance =
++            (raw_x >= 0 ? ((raw_x + (kAdvanceQuantum26_6 >> 1)) /
++                           kAdvanceQuantum26_6)
++                        : -((-raw_x + (kAdvanceQuantum26_6 >> 1)) /
++                            kAdvanceQuantum26_6)) *
++            kAdvanceQuantum26_6;
++        glyph_pos[i].y_advance =
++            (raw_y / kAdvanceQuantum26_6) * kAdvanceQuantum26_6;
++      }
++    }
++  }
+   if (!num_glyphs)
+     return;
+ }
+
+diff --git a/third_party/blink/renderer/platform/fonts/shaping/shape_result.cc b/third_party/blink/renderer/platform/fonts/shaping/shape_result.cc
+index a000588..b000588
+--- a/third_party/blink/renderer/platform/fonts/shaping/shape_result.cc
++++ b/third_party/blink/renderer/platform/fonts/shaping/shape_result.cc
+@@ -32,4 +32,7 @@
+ #include "third_party/blink/renderer/platform/fonts/shaping/shape_result.h"
+ #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -1342,5 +1345,23 @@ void ShapeResult::RunInfo::SetGlyphAndPositions(
+     float advance) {
+   DCHECK_LT(index, glyph_data_.size());
++  float effective_advance = advance;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && font_data_ &&
++        font_data_->PlatformData().GetFontVariationSettings()) {
++      // Snap variable-font opsz/wght floating-point glyph advances to 1/64 px
++      // quanta so accumulated run widths remain bit-deterministic across OS
++      // font rasterizers.
++      if (std::isfinite(effective_advance)) {
++        constexpr float kSubpixelQuantum = 64.0f;
++        effective_advance =
++            std::round(effective_advance * kSubpixelQuantum) /
++            kSubpixelQuantum;
++      } else {
++        effective_advance = 0.0f;
++      }
++    }
++  }
+-  glyph_data_[index] = HarfBuzzRunGlyphData{glyph, character_index, advance};
++  glyph_data_[index] =
++      HarfBuzzRunGlyphData{glyph, character_index, effective_advance};
+   width_ += effective_advance;
+ }

@@ -1,0 +1,127 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 590/590] dom/base: coarsen IntersectionObserverEntry.time and rootBounds for subframes under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/DOMIntersectionObserver.cpp b/dom/base/DOMIntersectionObserver.cpp
+index 3000590..4000590
+--- a/dom/base/DOMIntersectionObserver.cpp
++++ b/dom/base/DOMIntersectionObserver.cpp
+@@ -32,4 +32,42 @@
+ #include "DOMIntersectionObserver.h"
+ #include "mozilla/dom/DOMRect.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismSubframeIoRfpStepMs = 20.0;
++constexpr double kPrismTopLevelIoRfpStepMs = 16.6666667;
++
++[[nodiscard]] bool IsPrismSubframeIoRfpActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] DOMHighResTimeStamp CoarsenPrismSubframeIoEntryTime(
++    DOMHighResTimeStamp aRawTimeMs, bool aIsSubframe) noexcept {
++  if (!std::isfinite(aRawTimeMs) || aRawTimeMs <= 0.0) {
++    return 0.0;
++  }
++  const double step =
++      aIsSubframe ? kPrismSubframeIoRfpStepMs : kPrismTopLevelIoRfpStepMs;
++  return std::max(0.0, std::floor(aRawTimeMs / step) * step);
++}
++
++[[nodiscard]] double ClampPrismSubframeRootBoundPx(double aRawPx,
++                                                   double aMaxExtent) noexcept {
++  if (!std::isfinite(aRawPx) || aRawPx <= 0.0) {
++    return 0.0;
++  }
++  const double clamped =
++      aMaxExtent > 0.0 ? std::min(aRawPx, aMaxExtent) : aRawPx;
++  return std::floor(clamped);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,3 +150,9 @@ DOMHighResTimeStamp DOMIntersectionObserverEntry::Time() const {
+   const DOMHighResTimeStamp rawTime = mTime;
++  if (IsPrismSubframeIoRfpActive()) {
++    const bool isSubframe =
++        mOwner && mOwner->GetDocument() &&
++        !mOwner->GetDocument()->IsTopLevelContentDocument();
++    return CoarsenPrismSubframeIoEntryTime(rawTime, isSubframe);
++  }
+   return rawTime;
+ }
+@@ -134,5 +178,20 @@ DOMRectReadOnly* DOMIntersectionObserverEntry::GetRootBounds() const {
+   if (!mRootBounds) {
+     return nullptr;
+   }
++  if (IsPrismSubframeIoRfpActive()) {
++    if (mOwner && mOwner->GetDocument() &&
++        !mOwner->GetDocument()->IsTopLevelContentDocument()) {
++      if (mIsCrossOriginSubframe) {
++        return nullptr;
++      }
++      if (auto profile = prism::PrismProfileLoader::GetActive()) {
++        const double maxW = static_cast<double>(profile->screen_width);
++        const double maxH = static_cast<double>(profile->screen_height);
++        mRootBounds->SetRect(
++            0.0, 0.0, ClampPrismSubframeRootBoundPx(mRootBounds->Width(), maxW),
++            ClampPrismSubframeRootBoundPx(mRootBounds->Height(), maxH));
++      }
++    }
++  }
+   return mRootBounds;
+ }
+diff --git a/dom/base/Document.cpp b/dom/base/Document.cpp
+index 3000690..4000690
+--- a/dom/base/Document.cpp
++++ b/dom/base/Document.cpp
+@@ -56,4 +56,30 @@
+ #include "mozilla/dom/Document.h"
+ #include "DOMIntersectionObserver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismDocSubframeIoTickMs = 20.0;
++
++[[nodiscard]] bool IsPrismDocSubframeIoCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] DOMHighResTimeStamp CoarsenPrismSubframeDocTick(
++    DOMHighResTimeStamp aRawTimeMs) noexcept {
++  if (!std::isfinite(aRawTimeMs) || aRawTimeMs <= 0.0) {
++    return 0.0;
++  }
++  return std::max(0.0,
++                  std::floor(aRawTimeMs / kPrismDocSubframeIoTickMs) *
++                      kPrismDocSubframeIoTickMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -14820,5 +14846,8 @@ void Document::UpdateIntersectionObservations(DOMHighResTimeStamp aTime) {
+   DOMHighResTimeStamp effectiveTime = aTime;
++  if (IsPrismDocSubframeIoCoarsenActive() && !IsTopLevelContentDocument()) {
++    effectiveTime = CoarsenPrismSubframeDocTick(aTime);
++  }
+   for (DOMIntersectionObserver* observer : mIntersectionObservers) {
+     observer->Update(this, effectiveTime);
+   }
+ }

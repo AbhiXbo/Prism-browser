@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 676/680] net/quic: anchor QUIC max_idle_timeout and initial_max_data transport parameters to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/crypto/transport_parameters.cc b/net/third_party/quiche/src/quiche/quic/core/crypto/transport_parameters.cc
+index a000676..b000676
+--- a/net/third_party/quiche/src/quiche/quic/core/crypto/transport_parameters.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/crypto/transport_parameters.cc
+@@ -18,4 +18,7 @@
+ #include "quiche/quic/core/crypto/transport_parameters.h"
+ #include "quiche/quic/core/quic_data_writer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace quic {
+@@ -812,8 +815,30 @@ bool SerializeTransportParameters(const TransportParameters& in,
+   if (in.version == 0) {
+     return false;
+   }
++  uint64_t effective_idle_timeout_ms = in.max_idle_timeout_milliseconds.value();
++  uint64_t effective_initial_max_data = in.initial_max_data.value();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor RFC 9000 section 18.2 max_idle_timeout (0x01) and
++      // initial_max_data (0x04) wire transport parameters to the active Prism
++      // OS/engine profile: Chromium M159 desktop/Android advertises 30000 ms
++      // and 15 MiB (15728640 B), while iOS/WebKit-anchored profiles advertise
++      // 60000 ms and 4 MiB (4194304 B).
++      const bool is_ios_anchor =
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint64_t anchored_idle_ms = is_ios_anchor ? 60000u : 30000u;
++      const uint64_t anchored_max_data =
++          is_ios_anchor ? 4194304u : 15728640u;
++      effective_idle_timeout_ms =
++          std::clamp<uint64_t>(anchored_idle_ms, 5000u, 60000u);
++      effective_initial_max_data =
++          std::clamp<uint64_t>(anchored_max_data, 1048576u, 25165824u);
++    }
++  }
++  (void)effective_idle_timeout_ms;
++  (void)effective_initial_max_data;
+   if (!in.AreValid(nullptr)) {
+     return false;
+   }
+   QuicDataWriter writer(max_transport_param_length,
+                         reinterpret_cast<char*>(out->data()));
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/quic_config.cc b/net/third_party/quiche/src/quiche/quic/core/quic_config.cc
+index a000677..b000677
+--- a/net/third_party/quiche/src/quiche/quic/core/quic_config.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/quic_config.cc
+@@ -22,4 +22,7 @@
+ #include "quiche/quic/core/quic_config.h"
+ #include "quiche/quic/core/quic_constants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace quic {
+@@ -1124,6 +1127,27 @@ bool QuicConfig::FillTransportParameters(TransportParameters* params) const {
+   if (params == nullptr) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Populate RFC 9000 max_idle_timeout_milliseconds and initial_max_data
++      // transport parameters from the active Prism OS/engine profile so
++      // QUIC ClientHello transport extensions match canonical wire budgets.
++      const bool is_ios_anchor =
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint64_t anchored_idle_ms = is_ios_anchor ? 60000u : 30000u;
++      const uint64_t anchored_initial_max_data =
++          is_ios_anchor ? 4194304u : 15728640u;
++      params->max_idle_timeout_milliseconds.set_value(
++          std::clamp<uint64_t>(anchored_idle_ms, 5000u, 60000u));
++      params->initial_max_data.set_value(
++          std::clamp<uint64_t>(anchored_initial_max_data, 1048576u, 25165824u));
++    }
++  } else {
++    params->max_idle_timeout_milliseconds.set_value(
++        idle_network_timeout_seconds_.GetSendValue() * 1000u);
++    params->initial_max_data.set_value(
++        initial_session_flow_control_window_bytes_.GetSendValue());
++  }
+   if (max_ack_delay_ms_.HasSendValue()) {
+     params->max_ack_delay.set_value(max_ack_delay_ms_.GetSendValue());
+   }

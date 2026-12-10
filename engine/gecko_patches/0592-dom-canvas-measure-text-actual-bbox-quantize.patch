@@ -1,0 +1,119 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 592/595] dom/canvas: quantize Canvas 2D measureText actualBoundingBox subpixel metrics under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/TextMetrics.cpp b/dom/canvas/TextMetrics.cpp
+index 3000592..4000592
+--- a/dom/canvas/TextMetrics.cpp
++++ b/dom/canvas/TextMetrics.cpp
+@@ -20,4 +20,31 @@
+ #include "mozilla/dom/TextMetrics.h"
+ #include "mozilla/dom/CanvasRenderingContext2DBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismActualBBoxSubpixelSteps = 64.0;
++
++[[nodiscard]] bool IsPrismActualBBoxQuantizeActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizeActualBBoxExtent(double aRawPx,
++                                              double aDpr) noexcept {
++  if (!std::isfinite(aRawPx)) {
++    return 0.0;
++  }
++  const double effectiveDpr =
++      (aDpr > 0.0 && std::isfinite(aDpr)) ? aDpr : 1.0;
++  const double grid = effectiveDpr * kPrismActualBBoxSubpixelSteps;
++  return std::round(aRawPx * grid) / grid;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -68,3 +95,8 @@ double TextMetrics::ActualBoundingBoxLeft() const {
+   double value = mActualBoundingBoxLeft;
++  if (IsPrismActualBBoxQuantizeActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      value = QuantizeActualBBoxExtent(value, profile->dpr);
++    }
++  }
+   return value;
+ }
+@@ -76,3 +108,8 @@ double TextMetrics::ActualBoundingBoxRight() const {
+   double value = mActualBoundingBoxRight;
++  if (IsPrismActualBBoxQuantizeActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      value = QuantizeActualBBoxExtent(value, profile->dpr);
++    }
++  }
+   return value;
+ }
+@@ -84,3 +121,8 @@ double TextMetrics::ActualBoundingBoxAscent() const {
+   double value = mActualBoundingBoxAscent;
++  if (IsPrismActualBBoxQuantizeActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      value = QuantizeActualBBoxExtent(value, profile->dpr);
++    }
++  }
+   return value;
+ }
+@@ -92,3 +134,8 @@ double TextMetrics::ActualBoundingBoxDescent() const {
+   double value = mActualBoundingBoxDescent;
++  if (IsPrismActualBBoxQuantizeActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      value = QuantizeActualBBoxExtent(value, profile->dpr);
++    }
++  }
+   return value;
+ }
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000692..4000692
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -76,4 +76,23 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/TextMetrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismCanvasBBoxSubpixelQuantum = 64.0;
++
++[[nodiscard]] double QuantizeCanvasActualBBoxPx(double aRawPx,
++                                                double aDpr) noexcept {
++  if (!std::isfinite(aRawPx)) {
++    return 0.0;
++  }
++  const double effectiveDpr =
++      (aDpr > 0.0 && std::isfinite(aDpr)) ? aDpr : 1.0;
++  const double grid = effectiveDpr * kPrismCanvasBBoxSubpixelQuantum;
++  return std::round(aRawPx * grid) / grid;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -4356,5 +4375,13 @@ void CanvasRenderingContext2D::ComputeTextBoundingBox(
+   aOutLeft = rawLeft;
+   aOutRight = rawRight;
+   aOutAscent = rawAscent;
+   aOutDescent = rawDescent;
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && (!profile->profile_id.empty() || !profile->anchor_id.empty())) {
++    const double dpr = profile->dpr;
++    aOutLeft = QuantizeCanvasActualBBoxPx(aOutLeft, dpr);
++    aOutRight = QuantizeCanvasActualBBoxPx(aOutRight, dpr);
++    aOutAscent = QuantizeCanvasActualBBoxPx(aOutAscent, dpr);
++    aOutDescent = QuantizeCanvasActualBBoxPx(aOutDescent, dpr);
++  }
+ }

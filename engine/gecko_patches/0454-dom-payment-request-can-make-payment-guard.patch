@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 454/455] dom/payments: guard PaymentRequestChild IPC and PaymentRequestData canMakePayment availability probes under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/payments/ipc/PaymentRequestChild.cpp b/dom/payments/ipc/PaymentRequestChild.cpp
+index 3000454..4000454
+--- a/dom/payments/ipc/PaymentRequestChild.cpp
++++ b/dom/payments/ipc/PaymentRequestChild.cpp
+@@ -20,4 +20,24 @@
+ #include "PaymentRequestChild.h"
+ #include "mozilla/dom/PaymentRequestManager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++[[nodiscard]] bool IsPrismPaymentChildGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsPaymentAvailabilityProbe(
++    const mozilla::dom::IPCPaymentActionRequest& aAction) noexcept {
++  using Req = mozilla::dom::IPCPaymentActionRequest;
++  return aAction.type() == Req::TIPCPaymentCanMakeActionRequest ||
++         aAction.type() == Req::TIPCPaymentHasEnrolledInstrumentActionRequest;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -78,6 +98,11 @@ nsresult PaymentRequestChild::RequestPayment(
+     const IPCPaymentActionRequest& aAction) {
+   if (!mActorAlive) {
+     return NS_ERROR_FAILURE;
+   }
++  if (IsPrismPaymentChildGuardActive() && IsPaymentAvailabilityProbe(aAction)) {
++    IPCPaymentCanMakeActionResponseData guardedResponse(false);
++    Unused << RecvRespondPayment(guardedResponse);
++    return NS_OK;
++  }
+   return SendRequestPayment(aAction) ? NS_OK : NS_ERROR_FAILURE;
+ }
+@@ -114,6 +139,12 @@ mozilla::ipc::IPCResult PaymentRequestChild::RecvRespondPayment(
+     const IPCPaymentActionResponse& aResponse) {
+   if (!mActorAlive) {
+     return IPC_OK();
+   }
++  if (IsPrismPaymentChildGuardActive() &&
++      aResponse.type() ==
++          IPCPaymentActionResponse::TIPCPaymentCanMakeActionResponseData) {
++    IPCPaymentCanMakeActionResponseData normalized(false);
++    return DispatchPaymentResponseToManager(normalized);
++  }
+   return DispatchPaymentResponseToManager(aResponse);
+ }
+diff --git a/dom/payments/PaymentRequestData.cpp b/dom/payments/PaymentRequestData.cpp
+index 3000554..4000554
+--- a/dom/payments/PaymentRequestData.cpp
++++ b/dom/payments/PaymentRequestData.cpp
+@@ -18,4 +18,19 @@
+ #include "PaymentRequestData.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldBlockPrismCanMakePaymentData(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -212,5 +227,8 @@ bool PaymentRequestData::ShouldAllowCanMakePaymentQuery() const {
++  if (ShouldBlockPrismCanMakePaymentData(mOriginAttributes)) {
++    return false;
++  }
+   if (mRequestId.IsEmpty()) {
+     return false;
+   }
+   return mMethodData.Length() > 0;
+ }

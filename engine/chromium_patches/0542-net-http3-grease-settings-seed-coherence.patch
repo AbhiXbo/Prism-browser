@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 542/545] net/http3: derive HTTP/3 GREASE settings and frame identifiers deterministically from active Prism profile anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/http/quic_send_control_stream.cc b/net/third_party/quiche/src/quiche/quic/core/http/quic_send_control_stream.cc
+index a000543..b000543
+--- a/net/third_party/quiche/src/quiche/quic/core/http/quic_send_control_stream.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/http/quic_send_control_stream.cc
+@@ -16,4 +16,7 @@
+ #include "quiche/quic/core/http/quic_send_control_stream.h"
+ #include "quiche/quic/core/http/http_encoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <functional>
+ 
+ namespace quic {
+@@ -78,6 +81,32 @@ void QuicSendControlStream::MaybeSendSettingsFrame() {
+   if (settings_sent_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Derive HTTP/3 GREASE setting identifier (0x1f * N + 0x21) and value
++      // deterministically from the active Prism profile anchor so SETTINGS
++      // frame grease remains coherent per profile across connections.
++      constexpr uint64_t kHttp3GreaseSettingsDomain = 0x4833475245415345ULL;
++      const uint64_t anchor_hash = static_cast<uint64_t>(
++          std::hash<std::string>{}(profile->profile_id + "|" +
++                                   profile->anchor_id));
++      const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->canvas_seed ^ anchor_hash, kHttp3GreaseSettingsDomain, 0);
++      const uint64_t grease_id = 0x1fULL * (derived & 0x3fffULL) + 0x21ULL;
++      const uint64_t grease_val =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              derived, kHttp3GreaseSettingsDomain, 1) &
++          0x3fffffffULL;
++      // Remove any non-deterministic GREASE setting IDs before inserting the
++      // profile-anchored GREASE identifier.
++      for (auto it = settings_.values.begin(); it != settings_.values.end();) {
++        it = (it->first >= 0x21ULL && ((it->first - 0x21ULL) % 0x1fULL) == 0)
++                 ? settings_.values.erase(it)
++                 : std::next(it);
++      }
++      settings_.values[grease_id] = grease_val;
++    }
++  }
+   std::string settings_frame = HttpEncoder::SerializeSettingsFrame(settings_);
+   WriteOrBufferData(settings_frame, /*fin=*/false, nullptr);
+   settings_sent_ = true;
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_stream.cc b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_stream.cc
+index a000544..b000544
+--- a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_stream.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_stream.cc
+@@ -24,4 +24,7 @@
+ #include "quiche/quic/core/http/quic_spdy_stream.h"
+ #include "quiche/quic/core/http/http_encoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <functional>
+ 
+ namespace quic {
+@@ -1342,6 +1345,29 @@ size_t QuicSpdyStream::WriteHeadersImpl(
+     quiche::HttpHeaderBlock header_block,
+     bool fin,
+     quiche::QuicheReferenceCountedPointer<QuicAckListenerInterface> ack_listener) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        VersionUsesHttp3(transport_version())) {
++      // Anchor request-stream HTTP/3 GREASE frame identifier (0x1f * N + 0x21)
++      // and deterministic payload cadence to the active Prism profile seed.
++      constexpr uint64_t kHttp3GreaseFrameDomain = 0x48334652414D4547ULL;
++      const uint64_t anchor_hash = static_cast<uint64_t>(
++          std::hash<std::string>{}(profile->profile_id + "|" +
++                                   profile->anchor_id));
++      const uint64_t frame_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed ^ anchor_hash, kHttp3GreaseFrameDomain,
++              static_cast<uint64_t>(id()));
++      const uint64_t grease_frame_type =
++          0x1fULL * (frame_seed & 0x3fffULL) + 0x21ULL;
++      const size_t grease_payload_len =
++          static_cast<size_t>((frame_seed >> 16) % 8);
++      std::string grease_frame =
++          HttpEncoder::SerializeGreasingFrame(grease_frame_type,
++                                              grease_payload_len);
++      WriteOrBufferData(grease_frame, /*fin=*/false, nullptr);
++    }
++  }
+   if (!VersionUsesHttp3(transport_version())) {
+     return WriteHeadersOnHeadersStreamImpl(std::move(header_block), fin,
+                                            std::move(ack_listener));

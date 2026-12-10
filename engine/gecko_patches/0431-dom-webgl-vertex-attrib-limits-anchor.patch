@@ -1,0 +1,107 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 431/435] dom/canvas: anchor WebGL vertex attribute limits and stride validation to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLContextVertices.cpp b/dom/canvas/WebGLContextVertices.cpp
+index 3000431..4000431
+--- a/dom/canvas/WebGLContextVertices.cpp
++++ b/dom/canvas/WebGLContextVertices.cpp
+@@ -24,4 +24,46 @@
+ #include "WebGLContext.h"
+ #include "WebGLVertexArray.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismVertexAttribLimitsAnchor {
++  std::uint32_t max_vertex_attribs;
++  std::uint32_t max_vertex_attrib_stride;
++  std::uint32_t max_vertex_attrib_relative_offset;
++};
++
++PrismVertexAttribLimitsAnchor ResolvePrismVertexAttribAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kAndroid:
++      return {16u, 2048u, 2047u};
++    case prism::OsFamily::kMacOS:
++      return {16u, 2048u, 2047u};
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {16u, 2048u, 2047u};
++  }
++}
++
++bool IsAttribIndexWithinAnchor(
++    GLuint aIndex, const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const auto anchor = ResolvePrismVertexAttribAnchor(aProfile);
++  return aIndex < anchor.max_vertex_attribs;
++}
++
++bool IsAttribStrideWithinAnchor(
++    GLsizei aStride, const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const auto anchor = ResolvePrismVertexAttribAnchor(aProfile);
++  return aStride >= 0 &&
++         static_cast<std::uint32_t>(aStride) <= anchor.max_vertex_attrib_stride;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -148,8 +190,18 @@ void WebGLContext::VertexAttribPointer(GLuint aIndex, GLint aSize,
+                                        GLenum aType, bool aNormalized,
+                                        GLsizei aStride, GLintptr aOffset) {
+   if (!ValidateAttribIndex(aIndex)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (!IsAttribIndexWithinAnchor(aIndex, *profile)) {
++      ErrorInvalidValue("index exceeds anchored MAX_VERTEX_ATTRIBS.");
++      return;
++    }
++    if (!IsAttribStrideWithinAnchor(aStride, *profile)) {
++      ErrorInvalidValue("stride exceeds anchored MAX_VERTEX_ATTRIB_STRIDE.");
++      return;
++    }
++  }
+   mBoundVertexArray->VertexAttribPointer(aIndex, aSize, aType, aNormalized,
+                                          aStride, aOffset);
+ }
+diff --git a/dom/canvas/WebGLContextState.cpp b/dom/canvas/WebGLContextState.cpp
+index 3000531..4000531
+--- a/dom/canvas/WebGLContextState.cpp
++++ b/dom/canvas/WebGLContextState.cpp
+@@ -28,4 +28,7 @@
+ #include "WebGLContext.h"
+ #include "WebGLFormats.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -312,8 +315,18 @@ Maybe<double> WebGLContext::GetParameterInt(GLenum aPname) const {
+   switch (aPname) {
+     case LOCAL_GL_MAX_VERTEX_ATTRIBS: {
+-      return Some(static_cast<double>(MaxVertexAttribs()));
++      GLint reported = static_cast<GLint>(MaxVertexAttribs());
++      if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++        const GLint anchoredMax =
++            (profile->os_family_enum == prism::OsFamily::kIOS ||
++             profile->os_family_enum == prism::OsFamily::kAndroid ||
++             profile->os_family_enum == prism::OsFamily::kMacOS)
++                ? 16
++                : 16;
++        reported = std::min(reported, anchoredMax);
++      }
++      return Some(static_cast<double>(reported));
+     }
+     default:
+       break;
+   }
+ }

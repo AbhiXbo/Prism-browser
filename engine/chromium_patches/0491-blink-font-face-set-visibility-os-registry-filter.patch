@@ -1,0 +1,122 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 491/495] blink/fonts: enforce Tor Font Visibility and bundled OS font registry filter in FontFaceSet
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/font_face_set.cc b/third_party/blink/renderer/core/css/font_face_set.cc
+index a000491..b000491
+--- a/third_party/blink/renderer/core/css/font_face_set.cc
++++ b/third_party/blink/renderer/core/css/font_face_set.cc
+@@ -26,4 +26,9 @@
+ #include "third_party/blink/renderer/core/css/font_face_set.h"
+ #include "third_party/blink/renderer/core/css/font_face.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <string>
+ 
+ namespace blink {
+@@ -168,6 +173,64 @@ ScriptPromise<IDLSequence<FontFace>> FontFaceSet::load(
+   if (!ResolveFontStyle(font_string, font)) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Tor Font Visibility + bundled OS font registry filter: only expose
++      // base OS families bundled for the active profile's os_family_enum
++      // and explicit document @font-face rules during FontFaceSet::load.
++      const FontFamily& primary_family = font.GetFontDescription().Family();
++      std::string family_lower = primary_family.FamilyName().Utf8();
++      std::transform(
++          family_lower.begin(), family_lower.end(), family_lower.begin(),
++          [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
++
++      auto is_bundled_os_family = [&](const std::string& name) -> bool {
++        if (name == "serif" || name == "sans-serif" || name == "monospace" ||
++            name == "cursive" || name == "fantasy" || name == "system-ui") {
++          return true;
++        }
++        switch (profile->os_family_enum) {
++          case prism::OsFamily::kWindows: {
++            static constexpr std::array<const char*, 8> kWinBundled = {
++                "arial", "calibri", "cambria", "consolas",
++                "courier new", "georgia", "segoe ui", "times new roman"};
++            return std::find(kWinBundled.begin(), kWinBundled.end(), name) !=
++                   kWinBundled.end();
++          }
++          case prism::OsFamily::kMacOS:
++          case prism::OsFamily::kIOS: {
++            static constexpr std::array<const char*, 8> kAppleBundled = {
++                "arial", "courier new", "georgia", "helvetica",
++                "helvetica neue", "menlo", "sf pro", "times new roman"};
++            return std::find(kAppleBundled.begin(), kAppleBundled.end(),
++                             name) != kAppleBundled.end();
++          }
++          case prism::OsFamily::kAndroid: {
++            static constexpr std::array<const char*, 5> kAndroidBundled = {
++                "droid sans", "droid serif", "noto sans", "noto serif",
++                "roboto"};
++            return std::find(kAndroidBundled.begin(), kAndroidBundled.end(),
++                             name) != kAndroidBundled.end();
++          }
++          case prism::OsFamily::kLinux:
++          default: {
++            static constexpr std::array<const char*, 6> kLinuxBundled = {
++                "dejavu sans", "dejavu sans mono", "dejavu serif",
++                "liberation mono", "liberation sans", "liberation serif"};
++            return std::find(kLinuxBundled.begin(), kLinuxBundled.end(),
++                             name) != kLinuxBundled.end();
++          }
++        }
++      };
++
++      if (!primary_family.FamilyIsGeneric() &&
++          !is_bundled_os_family(family_lower) &&
++          !HasDocumentRuleForFamily(primary_family.FamilyName())) {
++        return ToResolvedPromise<IDLSequence<FontFace>>(
++            script_state, HeapVector<Member<FontFace>>());
++      }
++    }
++  }
+   return LoadFaces(script_state, font, text);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/css/font_face_set_document.cc b/third_party/blink/renderer/core/css/font_face_set_document.cc
+index a000492..b000492
+--- a/third_party/blink/renderer/core/css/font_face_set_document.cc
++++ b/third_party/blink/renderer/core/css/font_face_set_document.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/core/css/font_face_set_document.h"
+ #include "third_party/blink/renderer/core/css/font_face.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
+ 
+ namespace blink {
+@@ -142,5 +145,25 @@ void FontFaceSetDocument::BeginFontLoading(FontFace* font_face) {
+   if (!font_face) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && font_face->IsLocalSourceOnly()) {
++      // Block local() FontFace loads that reference non-bundled host OS
++      // registry fonts under Tor Font Visibility enforcement.
++      std::string family = font_face->family().Utf8();
++      std::transform(
++          family.begin(), family.end(), family.begin(),
++          [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
++      const bool is_windows =
++          profile->os_family_enum == prism::OsFamily::kWindows;
++      const bool is_apple =
++          profile->os_family_enum == prism::OsFamily::kMacOS ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      if ((is_windows && family.find("helvetica") != std::string::npos) ||
++          (is_apple && family.find("segoe") != std::string::npos)) {
++        font_face->SetError();
++        return;
++      }
++    }
++  }
+   AddToLoadingFonts(font_face);
+ }

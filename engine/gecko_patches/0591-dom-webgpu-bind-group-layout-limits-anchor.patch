@@ -1,0 +1,122 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 591/595] dom/webgpu: clamp WebGPU maxBindGroups and maxBindingsPerBindGroup to active Prism hardware anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/SupportedLimits.cpp b/dom/webgpu/SupportedLimits.cpp
+index 3000591..4000591
+--- a/dom/webgpu/SupportedLimits.cpp
++++ b/dom/webgpu/SupportedLimits.cpp
+@@ -24,4 +24,39 @@
+ #include "SupportedLimits.h"
+ #include "mozilla/dom/WebGPUBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismWebGPUBindGroupHardwareAnchor {
++  std::uint32_t max_bind_groups;
++  std::uint32_t max_bindings_per_bind_group;
++  std::uint32_t max_bind_groups_plus_vertex_buffers;
++};
++
++[[nodiscard]] PrismWebGPUBindGroupHardwareAnchor
++ResolvePrismWebGPUBindGroupHardwareAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kAndroid:
++      return {4u, 640u, 24u};
++    case prism::OsFamily::kMacOS:
++      return {4u, 1000u, 24u};
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {4u, 1000u, 24u};
++  }
++}
++
++[[nodiscard]] bool IsPrismWebGPUBindGroupAnchorActive(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -112,3 +147,8 @@ uint32_t SupportedLimits::MaxBindGroups() const {
+   uint32_t limit = mLimits.max_bind_groups;
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && IsPrismWebGPUBindGroupAnchorActive(*profile)) {
++    const auto anchor = ResolvePrismWebGPUBindGroupHardwareAnchor(*profile);
++    limit = std::min(limit, anchor.max_bind_groups);
++  }
+   return limit;
+ }
+@@ -122,4 +162,15 @@ void SupportedLimits::FillLimits(WGPULimits& aOutLimits) const {
+   aOutLimits.maxBindGroups = mLimits.max_bind_groups;
+   aOutLimits.maxBindingsPerBindGroup = mLimits.max_bindings_per_bind_group;
+   aOutLimits.maxBindGroupsPlusVertexBuffers =
+       mLimits.max_bind_groups_plus_vertex_buffers;
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && IsPrismWebGPUBindGroupAnchorActive(*profile)) {
++    const auto anchor = ResolvePrismWebGPUBindGroupHardwareAnchor(*profile);
++    aOutLimits.maxBindGroups =
++        std::min(aOutLimits.maxBindGroups, anchor.max_bind_groups);
++    aOutLimits.maxBindingsPerBindGroup = std::min(
++        aOutLimits.maxBindingsPerBindGroup, anchor.max_bindings_per_bind_group);
++    aOutLimits.maxBindGroupsPlusVertexBuffers =
++        std::min(aOutLimits.maxBindGroupsPlusVertexBuffers,
++                 anchor.max_bind_groups_plus_vertex_buffers);
++  }
+diff --git a/dom/webgpu/PipelineLayout.cpp b/dom/webgpu/PipelineLayout.cpp
+index 3000691..4000691
+--- a/dom/webgpu/PipelineLayout.cpp
++++ b/dom/webgpu/PipelineLayout.cpp
+@@ -18,4 +18,23 @@
+ #include "PipelineLayout.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++[[nodiscard]] std::uint32_t ResolveAnchoredMaxBindGroups(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return (!aProfile.profile_id.empty() || !aProfile.anchor_id.empty()) ? 4u : 4u;
++}
++
++[[nodiscard]] std::uint32_t ResolveAnchoredMaxBindingsPerGroup(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = (aProfile.os_family_enum == prism::OsFamily::kIOS ||
++                         aProfile.os_family_enum == prism::OsFamily::kAndroid);
++  return isMobile ? 640u : 1000u;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -64,5 +83,19 @@ already_AddRefed<PipelineLayout> PipelineLayout::Create(
+   uint32_t maxBindGroups = aDevice->Limits()->MaxBindGroups();
++  uint32_t maxBindingsPerGroup = aDevice->Limits()->MaxBindingsPerBindGroup();
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && (!profile->profile_id.empty() || !profile->anchor_id.empty())) {
++    maxBindGroups = std::min(maxBindGroups, ResolveAnchoredMaxBindGroups(*profile));
++    maxBindingsPerGroup =
++        std::min(maxBindingsPerGroup, ResolveAnchoredMaxBindingsPerGroup(*profile));
++  }
+   if (aDesc.mBindGroupLayouts.Length() > maxBindGroups) {
+     aRv.ThrowRangeError("PipelineLayout bindGroupLayouts exceeds maxBindGroups.");
+     return nullptr;
+   }
++  for (const auto& layout : aDesc.mBindGroupLayouts) {
++    if (layout && layout->BindingCount() > maxBindingsPerGroup) {
++      aRv.ThrowRangeError(
++          "PipelineLayout bindGroupLayout exceeds anchored maxBindingsPerBindGroup.");
++      return nullptr;
++    }
++  }

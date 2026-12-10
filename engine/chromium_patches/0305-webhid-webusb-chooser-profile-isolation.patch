@@ -1,0 +1,75 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 305/305] peripheral: isolate WebHID and WebUSB chooser device grants and enumeration per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/hid/hid_chooser_context.cc b/chrome/browser/hid/hid_chooser_context.cc
+index a000258..b000258 100644
+--- a/chrome/browser/hid/hid_chooser_context.cc
++++ b/chrome/browser/hid/hid_chooser_context.cc
+@@ -22,4 +22,6 @@
+ #include "chrome/browser/hid/hid_chooser_context.h"
+ #include "services/device/public/mojom/hid.mojom.h"
++#include "prism/peripheral/prism_usb_hid_bluetooth.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace {
+@@ -212,6 +214,26 @@ std::vector<std::unique_ptr<HidChooserContext::Object>>
+ HidChooserContext::GetGrantedObjects(const url::Origin& origin) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::peripheral::PeripheralGateConfig cfg;
++    cfg.profile_seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D563132ULL;
++    cfg.platform =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)   ? prism::peripheral::PlatformClass::kDesktopMacOS :
++        (profile->os_family_enum == prism::OsFamily::kLinux)   ? prism::peripheral::PlatformClass::kDesktopLinux :
++        (profile->os_family_enum == prism::OsFamily::kAndroid) ? prism::peripheral::PlatformClass::kMobileAndroid :
++        (profile->os_family_enum == prism::OsFamily::kIOS)     ? prism::peripheral::PlatformClass::kMobileIOS :
++                                                                 prism::peripheral::PlatformClass::kDesktopWindows;
++    prism::peripheral::PeripheralGateController gate(cfg);
++    prism::peripheral::ExecutionContext ctx;
++    ctx.origin = origin.Serialize();
++    ctx.is_secure_context = true;
++    const auto hid_res = gate.HidGetDevices(ctx);
++    if (!hid_res.ok() || hid_res.value->empty()) {
++      // Prevent cross-profile host HID device enumeration leaks.
++      return {};
++    }
++  }
+   return ObjectPermissionContextBase::GetGrantedObjects(origin);
+ }
+
+diff --git a/chrome/browser/usb/usb_chooser_context.cc b/chrome/browser/usb/usb_chooser_context.cc
+index a000259..b000259 100644
+--- a/chrome/browser/usb/usb_chooser_context.cc
++++ b/chrome/browser/usb/usb_chooser_context.cc
+@@ -24,4 +24,6 @@
+ #include "chrome/browser/usb/usb_chooser_context.h"
+ #include "services/device/public/mojom/usb_device.mojom.h"
++#include "prism/peripheral/prism_usb_hid_bluetooth.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace {
+@@ -246,6 +248,26 @@ std::vector<std::unique_ptr<UsbChooserContext::Object>>
+ UsbChooserContext::GetGrantedObjects(const url::Origin& origin) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::peripheral::PeripheralGateConfig cfg;
++    cfg.profile_seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D563132ULL;
++    cfg.platform =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)   ? prism::peripheral::PlatformClass::kDesktopMacOS :
++        (profile->os_family_enum == prism::OsFamily::kLinux)   ? prism::peripheral::PlatformClass::kDesktopLinux :
++        (profile->os_family_enum == prism::OsFamily::kAndroid) ? prism::peripheral::PlatformClass::kMobileAndroid :
++        (profile->os_family_enum == prism::OsFamily::kIOS)     ? prism::peripheral::PlatformClass::kMobileIOS :
++                                                                 prism::peripheral::PlatformClass::kDesktopWindows;
++    prism::peripheral::PeripheralGateController gate(cfg);
++    prism::peripheral::ExecutionContext ctx;
++    ctx.origin = origin.Serialize();
++    ctx.is_secure_context = true;
++    const auto usb_res = gate.UsbGetDevices(ctx);
++    if (!usb_res.ok() || usb_res.value->empty()) {
++      // Prevent cross-profile host USB device enumeration leaks.
++      return {};
++    }
++  }
+   return ObjectPermissionContextBase::GetGrantedObjects(origin);
+ }

@@ -1,0 +1,161 @@
+# Copyright (c) 2026 Prism Browser Contributors.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: Build & Verify Native C++20 prismd & libprism_engine
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v0.*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-native-prismd:
+    name: Native C++20 prismd (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-latest
+            os: linux
+          - target: macos-arm64
+            runner: macos-latest
+            os: macos
+          - target: windows-x64
+            runner: windows-latest
+            os: windows
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python (Dev/CI E2E test runner only)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # ------------------------------------------------------------------------
+      # Linux (Ubuntu): CMake + Ninja + OpenSSL
+      # ------------------------------------------------------------------------
+      - name: Install Linux build dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build libssl-dev
+
+      - name: Configure & build on Linux
+        if: matrix.os == 'linux'
+        run: |
+          cmake -S daemon -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          cp build/prismd daemon/prismd
+          cp build/libprism_engine.so engine/ffi/libprism_engine.so
+
+      - name: Run prismd --self-test & C++20 E2E suite (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          ./build/prismd --self-test
+          ctest --test-dir build --output-on-failure
+          python3 tools/tests/test_prismd_native_cpp20_e2e.py
+
+      - name: Package Linux release binaries
+        if: matrix.os == 'linux'
+        run: |
+          mkdir -p dist/prismd-${{ matrix.target }}
+          cp build/prismd dist/prismd-${{ matrix.target }}/prismd
+          cp build/libprism_engine.so dist/prismd-${{ matrix.target }}/libprism_engine.so
+          (cd dist/prismd-${{ matrix.target }} && sha256sum prismd libprism_engine.so > SHA256SUMS.txt)
+
+      # ------------------------------------------------------------------------
+      # macOS: CMake + Ninja + Homebrew OpenSSL 3
+      # ------------------------------------------------------------------------
+      - name: Install macOS build dependencies
+        if: matrix.os == 'macos'
+        run: |
+          brew install cmake ninja openssl@3
+
+      - name: Configure & build on macOS
+        if: matrix.os == 'macos'
+        run: |
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          cmake -S daemon -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSSL_ROOT_DIR="${OPENSSL_PREFIX}"
+          cmake --build build --parallel
+          cp build/prismd daemon/prismd
+          cp build/libprism_engine.dylib engine/ffi/libprism_engine.dylib
+
+      - name: Run prismd --self-test & C++20 E2E suite (macOS)
+        if: matrix.os == 'macos'
+        run: |
+          ./build/prismd --self-test
+          ctest --test-dir build --output-on-failure
+          python3 tools/tests/test_prismd_native_cpp20_e2e.py
+
+      - name: Package macOS release binaries
+        if: matrix.os == 'macos'
+        run: |
+          mkdir -p dist/prismd-${{ matrix.target }}
+          cp build/prismd dist/prismd-${{ matrix.target }}/prismd
+          cp build/libprism_engine.dylib dist/prismd-${{ matrix.target }}/libprism_engine.dylib
+          (cd dist/prismd-${{ matrix.target }} && shasum -a 256 prismd libprism_engine.dylib > SHA256SUMS.txt)
+
+      # ------------------------------------------------------------------------
+      # Windows: CMake + MSVC + vcpkg OpenSSL
+      # ------------------------------------------------------------------------
+      - name: Install Windows OpenSSL via vcpkg
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          vcpkg install openssl:x64-windows
+
+      - name: Configure & build on Windows
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          cmake -S daemon -B build `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake --build build --config Release --parallel
+          Copy-Item build/Release/prismd.exe daemon/prismd.exe
+          Copy-Item build/Release/prism_engine.dll engine/ffi/prism_engine.dll
+          Copy-Item build/Release/prism_engine.dll daemon/prism_engine.dll
+
+      - name: Run prismd --self-test & C++20 E2E suite (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\build\Release;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:PATH"
+          .\build\Release\prismd.exe --self-test
+          ctest --test-dir build -C Release --output-on-failure
+          python tools/tests/test_prismd_native_cpp20_e2e.py
+
+      - name: Package Windows release binaries
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist/prismd-${{ matrix.target }}" | Out-Null
+          Copy-Item build/Release/prismd.exe "dist/prismd-${{ matrix.target }}/prismd.exe"
+          Copy-Item build/Release/prism_engine.dll "dist/prismd-${{ matrix.target }}/prism_engine.dll"
+          Copy-Item build/Release/prism_engine.lib "dist/prismd-${{ matrix.target }}/prism_engine.lib"
+          Get-ChildItem "dist/prismd-${{ matrix.target }}" -File | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ascii "dist/prismd-${{ matrix.target }}/SHA256SUMS.txt"
+
+      - name: Upload native release binaries (${{ matrix.target }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismd-native-${{ matrix.target }}
+          path: dist/prismd-${{ matrix.target }}/
+          if-no-files-found: error

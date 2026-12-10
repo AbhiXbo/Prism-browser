@@ -1,0 +1,131 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 551/555] blink/webgl2: coarsen WebGL2 drawArraysInstanced, drawElementsInstanced, and GPU sync timing under active RFP profiles
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000551..b000551
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -40,4 +40,8 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++#include "base/threading/platform_thread.h"
++#include "base/time/time.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -2648,8 +2652,28 @@ void WebGL2RenderingContextBase::drawArraysInstanced(GLenum mode,
+   if (!ValidateDrawArrays("drawArraysInstanced", mode, first, count)) {
+     return;
+   }
++  const base::TimeTicks draw_start = base::TimeTicks::Now();
+   ScopedRGBEmulationColorMask emulation_color_mask(this, color_mask_,
+                                                    drawing_buffer_.get());
+   ContextGL()->DrawArraysInstancedANGLE(mode, first, count, instance_count);
+   MarkContextChanged(kCanvasChanged);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Record instanced draw timestamp and quantize high-instance-count
++      // batches onto a 10 ms RFP quantum so vertex-shader instancing
++      // throughput cannot fingerprint discrete vs. integrated host GPUs.
++      last_instanced_draw_ticks_ = base::TimeTicks::Now();
++      constexpr GLsizei kInstancedCoarsenThreshold = 256;
++      constexpr int64_t kInstancedDrawQuantumMs = 10;
++      if (instance_count >= kInstancedCoarsenThreshold) {
++        const int64_t elapsed_ms =
++            (last_instanced_draw_ticks_ - draw_start).InMilliseconds();
++        const int64_t remainder_ms = elapsed_ms % kInstancedDrawQuantumMs;
++        const int64_t pad_ms = (remainder_ms == 0)
++                                   ? kInstancedDrawQuantumMs
++                                   : (kInstancedDrawQuantumMs - remainder_ms);
++        base::PlatformThread::Sleep(base::Milliseconds(pad_ms));
++      }
++    }
++  }
+ }
+@@ -2672,9 +2696,28 @@ void WebGL2RenderingContextBase::drawElementsInstanced(GLenum mode,
+   if (!ValidateDrawElements("drawElementsInstanced", mode, count, type, offset)) {
+     return;
+   }
++  const base::TimeTicks draw_start = base::TimeTicks::Now();
+   ScopedRGBEmulationColorMask emulation_color_mask(this, color_mask_,
+                                                    drawing_buffer_.get());
+   ContextGL()->DrawElementsInstancedANGLE(
+       mode, count, type, reinterpret_cast<void*>(offset), instance_count);
+   MarkContextChanged(kCanvasChanged);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen indexed instanced draw completion timing onto the same 10 ms
++      // RFP window so geometry-batch timing probes stay hardware-invariant.
++      last_instanced_draw_ticks_ = base::TimeTicks::Now();
++      constexpr GLsizei kInstancedCoarsenThreshold = 256;
++      constexpr int64_t kInstancedDrawQuantumMs = 10;
++      if (instance_count >= kInstancedCoarsenThreshold) {
++        const int64_t elapsed_ms =
++            (last_instanced_draw_ticks_ - draw_start).InMilliseconds();
++        const int64_t remainder_ms = elapsed_ms % kInstancedDrawQuantumMs;
++        const int64_t pad_ms = (remainder_ms == 0)
++                                   ? kInstancedDrawQuantumMs
++                                   : (kInstancedDrawQuantumMs - remainder_ms);
++        base::PlatformThread::Sleep(base::Milliseconds(pad_ms));
++      }
++    }
++  }
+ }
+@@ -3692,5 +3735,21 @@ GLenum WebGL2RenderingContextBase::clientWaitSync(WebGLSync* sync,
+   if (isContextLost() || !ValidateWebGLObject("clientWaitSync", sync)) {
+     return GL_WAIT_FAILED;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !last_instanced_draw_ticks_.is_null()) {
++      // Hold fence-sync signaling for at least one 10 ms RFP quantum after
++      // instanced draws so clientWaitSync polling loops cannot measure
++      // sub-millisecond GPU command-buffer execution latency.
++      constexpr int64_t kSyncQuantumMs = 10;
++      const base::TimeDelta since_draw =
++          base::TimeTicks::Now() - last_instanced_draw_ticks_;
++      if (since_draw < base::Milliseconds(kSyncQuantumMs)) {
++        if (flags & GL_SYNC_FLUSH_COMMANDS_BIT) {
++          ContextGL()->Flush();
++        }
++        return GL_TIMEOUT_EXPIRED;
++      }
++    }
++  }
+   if (timeout > kMaxClientWaitSyncTimeout) {
+     SynthesizeGLError(GL_INVALID_OPERATION, "clientWaitSync",
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_sync.cc b/third_party/blink/renderer/modules/webgl/webgl_sync.cc
+index a000552..b000552
+--- a/third_party/blink/renderer/modules/webgl/webgl_sync.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_sync.cc
+@@ -14,4 +14,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_sync.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
++#include "base/time/time.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -54,6 +57,19 @@ void WebGLSync::UpdateCache(WebGL2RenderingContextBase* context) {
+   if (sync_status_ == GL_SIGNALED) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen WebGLSync status cache updates to a 10 ms RFP quantum from
++      // fence creation so getSyncParameter(GL_SYNC_STATUS) cannot time GPU
++      // instanced draw completion.
++      constexpr int64_t kSyncCacheQuantumMs = 10;
++      const base::TimeDelta elapsed =
++          base::TimeTicks::Now() - creation_time_ticks_;
++      if (elapsed < base::Milliseconds(kSyncCacheQuantumMs)) {
++        return;
++      }
++    }
++  }
+   GLint value = 0;
+   context->ContextGL()->GetSynciv(Object(), GL_SYNC_STATUS, 1, nullptr, &value);
+ }

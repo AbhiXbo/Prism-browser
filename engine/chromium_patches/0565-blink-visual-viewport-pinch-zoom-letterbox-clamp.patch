@@ -1,0 +1,108 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 565/565] blink/frame: clamp VisualViewport pinch-zoom scale and offsetLeft/offsetTop to letterboxed Prism profile geometry
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/visual_viewport.cc b/third_party/blink/renderer/core/frame/visual_viewport.cc
+index a000569..b000569
+--- a/third_party/blink/renderer/core/frame/visual_viewport.cc
++++ b/third_party/blink/renderer/core/frame/visual_viewport.cc
+@@ -26,4 +26,7 @@
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+ #include "third_party/blink/renderer/core/page/page.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -778,3 +781,16 @@ double VisualViewport::Scale() const {
+   double scale = static_cast<double>(scale_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize pinch-zoom VisualViewport.scale onto a coarse profile-coherent
++      // grid so fractional trackpad/touchscreen pinch-zoom increments cannot
++      // fingerprint input hardware or expose sub-pixel chrome geometry.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const double step = is_mobile ? 0.1 : 0.05;
++      const double clamped = std::clamp(scale, 1.0, 5.0);
++      scale = std::round(clamped / step) * step;
++    }
++  }
+   return scale;
+ }
+@@ -802,3 +818,22 @@ gfx::PointF VisualViewport::GetScrollOffset() const {
+   gfx::PointF offset = ScrollOffsetToPointF(scroll_offset_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->screen_width > 0 &&
++        profile->screen_height > 0) {
++      // Clamp visual viewport pan offsets to the active Prism profile's
++      // letterboxed screen bounds so pinch-zoom scrolling cannot reveal
++      // un-letterboxed host monitor dimensions.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      double max_w = static_cast<double>(profile->screen_width);
++      double max_h = static_cast<double>(profile->screen_height);
++      if (!is_mobile) {
++        max_w = std::max(200.0, std::floor(max_w / 200.0) * 200.0);
++        max_h = std::max(100.0, std::floor(max_h / 100.0) * 100.0);
++      }
++      offset.set_x(std::clamp(static_cast<double>(offset.x()), 0.0, max_w));
++      offset.set_y(std::clamp(static_cast<double>(offset.y()), 0.0, max_h));
++    }
++  }
+   return offset;
+ }
+
+diff --git a/third_party/blink/renderer/core/frame/dom_visual_viewport.cc b/third_party/blink/renderer/core/frame/dom_visual_viewport.cc
+index a00056a..b00056a
+--- a/third_party/blink/renderer/core/frame/dom_visual_viewport.cc
++++ b/third_party/blink/renderer/core/frame/dom_visual_viewport.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/core/frame/dom_visual_viewport.h"
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -116,5 +119,18 @@ double DOMVisualViewport::offsetLeft() const {
+   double left = AdjustForAbsoluteZoom::AdjustScroll(
+       window_->GetFrame()->GetPage()->GetVisualViewport().GetScrollOffset().x(),
+       window_->GetFrame()->LayoutZoomFactor());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->screen_width > 0) {
++      // Quantize and clamp visualViewport.offsetLeft to letterboxed profile width.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      double max_w = static_cast<double>(profile->screen_width);
++      if (!is_mobile) {
++        max_w = std::max(200.0, std::floor(max_w / 200.0) * 200.0);
++      }
++      left = std::clamp(std::round(left), 0.0, max_w);
++    }
++  }
+   return left;
+ }
+@@ -132,5 +148,18 @@ double DOMVisualViewport::offsetTop() const {
+   double top = AdjustForAbsoluteZoom::AdjustScroll(
+       window_->GetFrame()->GetPage()->GetVisualViewport().GetScrollOffset().y(),
+       window_->GetFrame()->LayoutZoomFactor());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->screen_height > 0) {
++      // Quantize and clamp visualViewport.offsetTop to letterboxed profile height.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      double max_h = static_cast<double>(profile->screen_height);
++      if (!is_mobile) {
++        max_h = std::max(100.0, std::floor(max_h / 100.0) * 100.0);
++      }
++      top = std::clamp(std::round(top), 0.0, max_h);
++    }
++  }
+   return top;
+ }

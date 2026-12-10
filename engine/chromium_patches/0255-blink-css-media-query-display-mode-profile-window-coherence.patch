@@ -1,0 +1,61 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 255/255] blink/css: enforce CSS display-mode media query window profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_query_evaluator.cc b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+index a0001f4..b0001f4 100644
+--- a/third_party/blink/renderer/core/css/media_query_evaluator.cc
++++ b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+@@ -34,4 +34,5 @@
+ #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
+ #include "third_party/blink/renderer/core/css/media_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -1146,6 +1147,28 @@ static bool DisplayModeMediaFeatureEval(const MediaQueryExpValue& value,
+                                         MediaQueryOperator,
+                                         const MediaValues& media_values) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor display-mode to standard browser window presentation so host
++    // standalone, fullscreen, or window-controls-overlay states do not leak.
++    (void)profile;
++    if (!value.IsValid()) {
++      return true;
++    }
++    if (!value.IsId()) {
++      return false;
++    }
++    switch (value.Id()) {
++      case CSSValueID::kBrowser:
++        return true;
++      case CSSValueID::kFullscreen:
++      case CSSValueID::kStandalone:
++      case CSSValueID::kMinimalUi:
++      case CSSValueID::kWindowControlsOverlay:
++      case CSSValueID::kPictureInPicture:
++      default:
++        return false;
++    }
++  }
+   if (!value.IsValid()) {
+     return true;
+   }
+ }
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a0001f5..b0001f5 100644
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -148,4 +149,10 @@ blink::mojom::DisplayMode MediaValuesDynamic::DisplayMode() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    (void)profile;
++    return blink::mojom::DisplayMode::kBrowser;
++  }
+   return CalculateDisplayMode(frame_);
+ }

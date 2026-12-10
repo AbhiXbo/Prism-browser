@@ -1,0 +1,121 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 197/200] blink/webtransport+content: enforce WebTransport profile-scoped certificate hash isolation
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webtransport/web_transport.cc b/third_party/blink/renderer/modules/webtransport/web_transport.cc
+index a00017e..b00017e 100644
+--- a/third_party/blink/renderer/modules/webtransport/web_transport.cc
++++ b/third_party/blink/renderer/modules/webtransport/web_transport.cc
+@@ -28,4 +28,9 @@
+ #include "third_party/blink/renderer/modules/webtransport/web_transport.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_web_transport_options.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <cstdio>
++#include <functional>
++#include <string>
+ 
+ namespace blink {
+@@ -1116,6 +1121,44 @@ void WebTransport::Init(const String& url,
+   Vector<network::mojom::blink::WebTransportCertificateFingerprintPtr>
+       fingerprints;
+   if (options.hasServerCertificateHashes()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const std::string& raw_scope = !profile->profile_id.empty()
++                                         ? profile->profile_id
++                                         : profile->anchor_id;
++      if (raw_scope.empty()) {
++        exception_state.ThrowDOMException(
++            DOMExceptionCode::kNotAllowedError,
++            "WebTransport serverCertificateHashes requires an active isolated profile.");
++        return;
++      }
++      std::string safe_id;
++      safe_id.reserve(raw_scope.size());
++      for (const unsigned char ch : raw_scope) {
++        if (std::isalnum(ch) || ch == '-' || ch == '_') {
++          safe_id.push_back(static_cast<char>(ch));
++        }
++      }
++      if (safe_id.empty()) {
++        safe_id = "default";
++      }
++      const std::uint64_t scope_hash = static_cast<std::uint64_t>(
++          std::hash<std::string>{}(safe_id + "|" + url.Utf8()));
++      const std::uint64_t partition_tag =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, 0x5754434552544853ULL, scope_hash);
++      char tag_buf[36];
++      std::snprintf(tag_buf, sizeof(tag_buf), "prism_wt_cert:%016llx",
++                    static_cast<unsigned long long>(partition_tag));
++      profile_cert_scope_tag_ = String::FromUTF8(tag_buf);
++      for (const auto& hash : options.serverCertificateHashes()) {
++        if (!hash || !hash->hasAlgorithm() || hash->algorithm() != "sha-256") {
++          exception_state.ThrowDOMException(
++              DOMExceptionCode::kNotSupportedError,
++              "Only sha-256 certificate hashes are permitted in isolated profiles.");
++          return;
++        }
++      }
++    }
+     for (const auto& hash : options.serverCertificateHashes()) {
+       fingerprints.push_back(ConvertCertificateHash(hash));
+     }
+diff --git a/content/browser/webtransport/web_transport_connector_impl.cc b/content/browser/webtransport/web_transport_connector_impl.cc
+index a00017f..b00017f 100644
+--- a/content/browser/webtransport/web_transport_connector_impl.cc
++++ b/content/browser/webtransport/web_transport_connector_impl.cc
+@@ -18,4 +18,9 @@
+ #include "content/browser/webtransport/web_transport_connector_impl.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <cstdio>
++#include <functional>
++#include <string>
+ 
+ namespace content {
+@@ -64,7 +69,43 @@ void WebTransportConnectorImpl::Connect(
+     std::vector<network::mojom::WebTransportCertificateFingerprintPtr>
+         fingerprints,
+     mojo::PendingRemote<network::mojom::WebTransportHandshakeClient>
+         handshake_client) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!fingerprints.empty()) {
++      const std::string& raw_scope = !profile->profile_id.empty()
++                                         ? profile->profile_id
++                                         : profile->anchor_id;
++      if (raw_scope.empty()) {
++        handshake_client.reset();
++        return;
++      }
++      for (const auto& fp : fingerprints) {
++        if (!fp || fp->algorithm != "sha-256" || fp->fingerprint.empty()) {
++          handshake_client.reset();
++          return;
++        }
++      }
++      std::string safe_id;
++      safe_id.reserve(raw_scope.size());
++      for (const unsigned char ch : raw_scope) {
++        if (std::isalnum(ch) || ch == '-' || ch == '_') {
++          safe_id.push_back(static_cast<char>(ch));
++        }
++      }
++      if (safe_id.empty()) {
++        safe_id = "default";
++      }
++      const std::uint64_t scope_hash = static_cast<std::uint64_t>(
++          std::hash<std::string>{}(origin_.Serialize() + "|" + safe_id));
++      const std::uint64_t partition_tag =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, 0x5754434552544853ULL, scope_hash);
++      char tag_buf[36];
++      std::snprintf(tag_buf, sizeof(tag_buf), "prism_wt_cert:%016llx",
++                    static_cast<unsigned long long>(partition_tag));
++      active_cert_partition_tag_ = tag_buf;
++    }
++  }
+   RenderProcessHost* process = RenderProcessHost::FromID(process_id_);
+   if (!process) {
+     return;

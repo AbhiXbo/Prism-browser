@@ -1,0 +1,116 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 202/205] dom/events + dom/system: enforce DeviceOrientationEvent profile sensor rate quantization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/events/DeviceOrientationEvent.cpp b/dom/events/DeviceOrientationEvent.cpp
+index 3000202..4000202
+--- a/dom/events/DeviceOrientationEvent.cpp
++++ b/dom/events/DeviceOrientationEvent.cpp
+@@ -16,4 +16,52 @@
+ #include "mozilla/dom/DeviceOrientationEvent.h"
+ #include "mozilla/dom/DeviceOrientationEventBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <string>
++
++namespace {
++
++constexpr double kPrismOrientationQuantumDeg = 0.5;
++
++uint64_t DerivePrismOrientationAnchorHash(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string& scope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  uint64_t hash = 14695981039346656037ULL ^ (aProfile.canvas_seed + 0x9E3779B97F4A7C15ULL);
++  constexpr uint64_t kPrime = 1099511628211ULL;
++  for (const char ch : scope) {
++    hash ^= static_cast<uint64_t>(static_cast<unsigned char>(ch));
++    hash *= kPrime;
++  }
++  return hash;
++}
++
++Nullable<double> QuantizePrismOrientationAngle(
++    const Nullable<double>& aAngle, uint64_t aAnchorBits,
++    double aMinVal, double aMaxVal, bool aWrap360) noexcept {
++  if (aAngle.IsNull() || !std::isfinite(aAngle.Value())) {
++    return Nullable<double>();
++  }
++  const double snapped =
++      std::round(aAngle.Value() / kPrismOrientationQuantumDeg) *
++      kPrismOrientationQuantumDeg;
++  const int32_t bucket = static_cast<int32_t>(aAnchorBits % 5ULL) - 2;
++  const double adjusted = snapped + static_cast<double>(bucket) * 0.1;
++  if (aWrap360) {
++    double wrapped = std::fmod(adjusted, 360.0);
++    if (wrapped < 0.0) {
++      wrapped += 360.0;
++    }
++    return Nullable<double>(wrapped);
++  }
++  return Nullable<double>(std::clamp(adjusted, aMinVal, aMaxVal));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -46,4 +94,11 @@ Nullable<double> DeviceOrientationEvent::GetAlpha() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t anchor = DerivePrismOrientationAnchorHash(*profile);
++    return QuantizePrismOrientationAngle(mAlpha, anchor, 0.0, 360.0, true);
++  }
+   return mAlpha;
+ }
+@@ -54,4 +109,12 @@ Nullable<double> DeviceOrientationEvent::GetBeta() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t anchor = DerivePrismOrientationAnchorHash(*profile) >> 9u;
++    return QuantizePrismOrientationAngle(mBeta, anchor, -180.0, 180.0, false);
++  }
+   return mBeta;
+ }
+@@ -62,4 +125,12 @@ Nullable<double> DeviceOrientationEvent::GetGamma() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t anchor = DerivePrismOrientationAnchorHash(*profile) >> 18u;
++    return QuantizePrismOrientationAngle(mGamma, anchor, -90.0, 90.0, false);
++  }
+   return mGamma;
+ }
+diff --git a/dom/system/nsDeviceSensors.cpp b/dom/system/nsDeviceSensors.cpp
+index 3000302..4000302
+--- a/dom/system/nsDeviceSensors.cpp
++++ b/dom/system/nsDeviceSensors.cpp
+@@ -22,4 +22,23 @@
+ #include "nsDeviceSensors.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismMinOrientationIntervalMs = 16u;
++
++bool CanDeliverPrismOrientationSensor(nsPIDOMWindowInner* aWindow) noexcept {
++  if (!aWindow) {
++    return false;
++  }
++  mozilla::dom::Document* doc = aWindow->GetExtantDoc();
++  return doc && doc->IsSecureContext() && !doc->Hidden();
++}
++
++}  // namespace
+ 
+ void nsDeviceSensors::FireDOMOrientationEvent(nsPIDOMWindowInner* aWindow,
+@@ -136,4 +155,11 @@ void nsDeviceSensors::FireDOMOrientationEvent(nsPIDOMWindowInner* aWindow,
++  if (prism::PrismProfileLoader::GetActive()) {
++    if (!CanDeliverPrismOrientationSensor(aWindow)) {
++      return;
++    }
++    mUpdateIntervalMs =
++        std::max(mUpdateIntervalMs, kPrismMinOrientationIntervalMs);
++  }
+   DispatchOrientationEventInternal(aWindow, aAlpha, aBeta, aGamma, aAbsolute);
+ }

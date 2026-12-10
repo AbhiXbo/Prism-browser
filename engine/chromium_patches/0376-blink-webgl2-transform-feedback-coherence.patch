@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 376/380] blink/webgl2: enforce transform feedback varying metadata and buffer binding coherence across active GPU profiles
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_transform_feedback.cc b/third_party/blink/renderer/modules/webgl/webgl_transform_feedback.cc
+index a0002e0..b0002e0
+--- a/third_party/blink/renderer/modules/webgl/webgl_transform_feedback.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_transform_feedback.cc
+@@ -16,4 +16,8 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_transform_feedback.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -118,8 +122,22 @@ bool WebGLTransformFeedback::SetBoundIndexedTransformFeedbackBuffer(
+     GLuint index,
+     WebGLBuffer* buffer) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor the maximum active transform feedback buffer binding slots to a
++    // coherent cross-driver profile cap (4 slots across desktop and mobile
++    // WebGL2 anchors) so host driver excess slots are not observable.
++    constexpr GLuint kCoherentMaxTransformFeedbackBuffers = 4u;
++    if (index >= kCoherentMaxTransformFeedbackBuffers) {
++      return false;
++    }
++    if (bound_indexed_transform_feedback_buffers_.size() >
++        kCoherentMaxTransformFeedbackBuffers) {
++      bound_indexed_transform_feedback_buffers_.resize(
++          kCoherentMaxTransformFeedbackBuffers);
++    }
++  }
+   if (index >= bound_indexed_transform_feedback_buffers_.size()) {
+     return false;
+   }
+   bound_indexed_transform_feedback_buffers_[index] = buffer;
+   return true;
+ }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a0002e1..b0002e1
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -40,5 +40,8 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -3472,9 +3475,31 @@ WebGLActiveInfo* WebGL2RenderingContextBase::getTransformFeedbackVarying(
+     WebGLProgram* program,
+     GLuint index) {
+   if (isContextLost() ||
+       !ValidateWebGLProgramOrShader("getTransformFeedbackVarying", program)) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_apple_or_mobile =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kIOS ||
++        profile->os_family_enum == prism::OsFamily::kAndroid;
++    const prism::webgl2::GpuProfile gpu_profile =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::webgl2::GpuProfile::kAmdRadvLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++            : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++    const prism::webgl2::WebGL2ShaderPrecision precision(gpu_profile);
++    const GLuint max_varying_index = is_apple_or_mobile ? 64u : 128u;
++    if (!precision.ValidateCoherence() || index >= max_varying_index) {
++      SynthesizeGLError(
++          GL_INVALID_VALUE, "getTransformFeedbackVarying",
++          "varying index exceeds active Prism GPU transform feedback limit");
++      return nullptr;
++    }
++  }
+   GLsizei length = 0;
+   GLsizei size = 0;
+   GLenum type = 0;

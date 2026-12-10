@@ -1,0 +1,128 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 635/635] blink/trust_tokens: disable Private State Tokens and Trust Tokens issuance and redemption under Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index a00063b..b00063b
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -112,4 +112,6 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -6842,6 +6844,21 @@ ScriptPromise<IDLBoolean> Document::hasPrivateToken(
+     ScriptState* script_state,
+     const String& issuer,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_pst_has_token_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Report zero available Private State Tokens under active Prism FPI to
++      // prevent cross-site token presence probing.
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<IDLBoolean>>(script_state);
++      auto promise = resolver->Promise();
++      resolver->Resolve(false);
++      return promise;
++    }
++  }
+   if (!IsSecureContext()) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kNotAllowedError,
+@@ -6894,6 +6911,20 @@ ScriptPromise<IDLBoolean> Document::hasRedemptionRecord(
+     ScriptState* script_state,
+     const String& issuer,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_pst_has_rr_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Report no Private State Token redemption records under active Prism FPI.
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<IDLBoolean>>(script_state);
++      auto promise = resolver->Promise();
++      resolver->Resolve(false);
++      return promise;
++    }
++  }
+   if (!IsSecureContext()) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kNotAllowedError,
+
+diff --git a/third_party/blink/renderer/core/fetch/trust_token_to_mojom.cc b/third_party/blink/renderer/core/fetch/trust_token_to_mojom.cc
+index a00063c..b00063c
+--- a/third_party/blink/renderer/core/fetch/trust_token_to_mojom.cc
++++ b/third_party/blink/renderer/core/fetch/trust_token_to_mojom.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/core/fetch/trust_token_to_mojom.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -54,7 +56,23 @@ bool ConvertTrustTokenToMojomAndCheckPermissions(
+     const PrivateToken& in,
+     const ExecutionContext* execution_context,
+     ExceptionState* exception_state,
+     network::mojom::blink::TrustTokenParams* out) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_pst_fetch_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable Private State Token issuance, redemption, and signing on
++      // fetch/XHR requests under active Prism FPI.
++      if (exception_state) {
++        exception_state->ThrowDOMException(
++            DOMExceptionCode::kNotAllowedError,
++            "Private State Tokens are disabled under Prism FPI.");
++      }
++      return false;
++    }
++  }
+   if (!in.hasVersion()) {
+     return false;
+   }
+
+diff --git a/services/network/trust_tokens/trust_token_request_helper_factory.cc b/services/network/trust_tokens/trust_token_request_helper_factory.cc
+index a00063d..b00063d
+--- a/services/network/trust_tokens/trust_token_request_helper_factory.cc
++++ b/services/network/trust_tokens/trust_token_request_helper_factory.cc
+@@ -22,4 +22,6 @@
+ #include "services/network/trust_tokens/trust_token_request_helper_factory.h"
+ #include "services/network/trust_tokens/trust_token_operation_metrics_recorder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace network {
+@@ -118,6 +120,20 @@ void TrustTokenRequestHelperFactory::CreateTrustTokenHelperForRequest(
+     const url::Origin& top_frame_origin,
+     const net::NetLogWithSource& net_log,
+     base::OnceCallback<void(TrustTokenStatusOrRequestHelper)> done) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_pst_network_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Reject network-service Private State Token / Trust Token issuance and
++      // redemption helpers under active Prism FPI so no token headers leave
++      // the host.
++      std::move(done).Run(TrustTokenStatusOrRequestHelper(
++          mojom::TrustTokenOperationStatus::kUnauthorized));
++      return;
++    }
++  }
+   if (!authorizer_.Run()) {
+     std::move(done).Run(TrustTokenStatusOrRequestHelper(
+         mojom::TrustTokenOperationStatus::kUnauthorized));

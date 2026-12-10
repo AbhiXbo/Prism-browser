@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 813/815] js/src/wasm: clamp WebAssembly return_call_indirect and return_call_ref frame depth ceiling in WasmValidate and WasmInstance under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/wasm/WasmValidate.cpp b/js/src/wasm/WasmValidate.cpp
+index 3000813..4000813
+--- a/js/src/wasm/WasmValidate.cpp
++++ b/js/src/wasm/WasmValidate.cpp
+@@ -28,4 +28,32 @@
+ #include "wasm/WasmValidate.h"
+ #include "wasm/WasmOpIter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismMaxWasmTailCallFrameDepth = 4096;
++constexpr uint32_t kPrismTailCallFrameStride = 64;
++
++[[nodiscard]] bool IsPrismWasmTailCallClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ClampPrismTailCallFrameEstimate(
++    uint32_t aFrameBytes) noexcept {
++  const uint32_t maxBytes =
++      kPrismMaxWasmTailCallFrameDepth * kPrismTailCallFrameStride;
++  const uint32_t clamped = std::min(aFrameBytes, maxBytes);
++  const uint32_t aligned =
++      ((clamped + kPrismTailCallFrameStride - 1) / kPrismTailCallFrameStride) *
++      kPrismTailCallFrameStride;
++  return std::min(aligned, maxBytes);
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -1842,5 +1870,9 @@ static bool DecodeReturnCallIndirect(FunctionBodyDecoder& d,
+   if (!d.readReturnCallIndirect(&typeIndex, &tableIndex)) {
+     return false;
+   }
++  if (IsPrismWasmTailCallClampActive()) {
++    const uint32_t estFrameBytes = d.currentStackDepth() * kPrismTailCallFrameStride;
++    d.noteTailCallFrameCeiling(ClampPrismTailCallFrameEstimate(estFrameBytes));
++  }
+   return d.iter().readReturnCallIndirect(typeIndex, tableIndex);
+ }
+@@ -1864,5 +1896,9 @@ static bool DecodeReturnCallRef(FunctionBodyDecoder& d,
+   if (!d.readReturnCallRef(&typeIndex)) {
+     return false;
+   }
++  if (IsPrismWasmTailCallClampActive()) {
++    const uint32_t estFrameBytes = d.currentStackDepth() * kPrismTailCallFrameStride;
++    d.noteTailCallFrameCeiling(ClampPrismTailCallFrameEstimate(estFrameBytes));
++  }
+   return d.iter().readReturnCallRef(typeIndex);
+ }
+diff --git a/js/src/wasm/WasmInstance.cpp b/js/src/wasm/WasmInstance.cpp
+index 3000813..4000813
+--- a/js/src/wasm/WasmInstance.cpp
++++ b/js/src/wasm/WasmInstance.cpp
+@@ -30,4 +30,25 @@
+ #include "wasm/WasmInstance.h"
+ #include "wasm/WasmCode.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismInstanceTailCallDepthCeiling = 4096;
++
++[[nodiscard]] bool IsPrismInstanceTailCallGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ComputePrismEffectiveTailCallDepth(
++    uint32_t aRequestedDepth) noexcept {
++  return std::min(aRequestedDepth, kPrismInstanceTailCallDepthCeiling);
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -3210,5 +3231,8 @@ bool Instance::callExport(JSContext* cx, uint32_t funcIndex,
+   if (!ensureEnterFrame(cx)) {
+     return false;
+   }
++  if (IsPrismInstanceTailCallGuardActive()) {
++    setTailCallFrameDepthLimit(ComputePrismEffectiveTailCallDepth(tailCallFrameDepthLimit()));
++  }
+   return callExportInternal(cx, funcIndex, args);
+ }

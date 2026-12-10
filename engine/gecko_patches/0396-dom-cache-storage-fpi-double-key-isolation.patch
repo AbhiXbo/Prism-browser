@@ -1,0 +1,117 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 396/400] dom/cache: enforce double-key FPI and active Prism profile isolation in CacheStorage PrincipalVerifier and Context
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/cache/PrincipalVerifier.cpp b/dom/cache/PrincipalVerifier.cpp
+index 3000396..4000396
+--- a/dom/cache/PrincipalVerifier.cpp
++++ b/dom/cache/PrincipalVerifier.cpp
+@@ -26,4 +26,36 @@
+ #include "mozilla/dom/cache/PrincipalVerifier.h"
+ #include "mozilla/ipc/PBackgroundParent.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoString BuildPrismCacheDoubleKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoString key;
++  key.AssignLiteral(u"prism_cache_fpi:");
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  key.Append(NS_ConvertUTF8toUTF16(
++      nsDependentCSubstring(scopeId.data(), scopeId.size())));
++  key.Append(u'|');
++  key.Append(aOriginAttributes.mFirstPartyDomain);
++  key.Append(u'|');
++  key.Append(aOriginAttributes.mPartitionKey);
++  return key;
++}
++
++bool IsUnpartitionedRemoteDnsCacheAccess(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++           aOriginAttributes.mPartitionKey.IsEmpty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::cache {
+@@ -148,6 +180,22 @@ void PrincipalVerifier::VerifyOnMainThread() {
+   MOZ_ASSERT(NS_IsMainThread());
+   nsresult rv = NS_OK;
+   nsCOMPtr<nsIPrincipal> principal =
+       PrincipalInfoToPrincipal(mPrincipalInfo, &rv);
++  if (NS_SUCCEEDED(rv) && principal) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        OriginAttributes oa = principal->OriginAttributesRef();
++        if (IsUnpartitionedRemoteDnsCacheAccess(*profile, oa)) {
++          DispatchToInitiatingThread(NS_ERROR_DOM_SECURITY_ERR);
++          return;
++        }
++        oa.mPartitionKey = BuildPrismCacheDoubleKey(*profile, oa);
++        if (mPrincipalInfo.type() ==
++            mozilla::ipc::PrincipalInfo::TContentPrincipalInfo) {
++          mPrincipalInfo.get_ContentPrincipalInfo().attrs() = oa;
++        }
++      }
++    }
++  }
+   DispatchToInitiatingThread(rv);
+ }
+diff --git a/dom/cache/Context.cpp b/dom/cache/Context.cpp
+index 3000496..4000496
+--- a/dom/cache/Context.cpp
++++ b/dom/cache/Context.cpp
+@@ -24,4 +24,25 @@
+ #include "mozilla/dom/cache/Context.h"
+ #include "mozilla/dom/cache/ManagerId.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismCacheContextBucketTag(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoCString tag;
++  tag.AssignLiteral("prism_cache_ctx:");
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  tag.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return tag;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::cache {
+@@ -418,6 +439,17 @@ nsresult Context::QuotaInitRunnable::Run() {
+   MOZ_ASSERT(NS_IsMainThread());
+   if (mCanceled) {
+     return NS_OK;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const mozilla::ipc::PrincipalInfo& info = mManagerId->PrincipalInfo();
++      if (info.type() == mozilla::ipc::PrincipalInfo::TContentPrincipalInfo) {
++        const OriginAttributes& oa = info.get_ContentPrincipalInfo().attrs();
++        const nsAutoCString bucketTag =
++            BuildPrismCacheContextBucketTag(*profile, oa);
++        mOriginScopeSuffix.Assign(bucketTag);
++      }
++    }
++  }
+   return StartQuotaInitialization();
+ }

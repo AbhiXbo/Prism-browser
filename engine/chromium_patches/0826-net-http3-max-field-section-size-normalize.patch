@@ -1,0 +1,78 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 826/830] net/http3: normalize HTTP/3 SETTINGS_MAX_FIELD_SECTION_SIZE across QuicChromiumClientSession and QuicSessionPool
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/quic/quic_chromium_client_session.cc b/net/quic/quic_chromium_client_session.cc
+index a000826a..b000826a
+--- a/net/quic/quic_chromium_client_session.cc
++++ b/net/quic/quic_chromium_client_session.cc
+@@ -42,4 +42,7 @@
+ #include "net/quic/quic_chromium_client_session.h"
+ #include "net/quic/quic_chromium_client_stream.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace net {
+@@ -1218,4 +1221,23 @@ void QuicChromiumClientSession::Initialize() {
+   QuicSpdyClientSessionBase::Initialize();
+   SetH3GoAwayReceived(false);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string field_size_scope =
++          "prism_h3_max_field_section_size:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)field_size_scope;
++      // Normalize RFC 9114 SETTINGS_MAX_FIELD_SECTION_SIZE (0x06) to an
++      // OS-coherent canonical byte ceiling so custom inbound header-list
++      // limits cannot fingerprint the client build.
++      const bool is_ios_anchor =
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      constexpr uint64_t kCanonicalChromiumMaxFieldSectionSize = 262144u;
++      constexpr uint64_t kCanonicalWebKitMaxFieldSectionSize = 65536u;
++      const uint64_t normalized_limit =
++          is_ios_anchor ? kCanonicalWebKitMaxFieldSectionSize
++                        : kCanonicalChromiumMaxFieldSectionSize;
++      set_max_inbound_header_list_size(normalized_limit);
++    }
++  }
+   net_log_.BeginEvent(NetLogEventType::QUIC_SESSION);
+ }
+
+diff --git a/net/quic/quic_session_pool.cc b/net/quic/quic_session_pool.cc
+index a000826b..b000826b
+--- a/net/quic/quic_session_pool.cc
++++ b/net/quic/quic_session_pool.cc
+@@ -54,4 +54,7 @@
+ #include "net/quic/quic_session_pool.h"
+ #include "net/quic/quic_chromium_client_session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace net {
+@@ -1894,4 +1897,23 @@ QuicConfig QuicSessionPool::ConfigureInitialQuicConfig(
+     const QuicSessionKey& session_key) {
+   QuicConfig config = config_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp pool-level HTTP/3 max_inbound_header_list_size prior to session
++      // construction so outbound SETTINGS frames emit a uniform RFC 9114
++      // SETTINGS_MAX_FIELD_SECTION_SIZE value across all origins.
++      const bool is_ios_anchor =
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      constexpr uint64_t kPoolDesktopAndroidFieldLimit = 262144u;
++      constexpr uint64_t kPoolIosFieldLimit = 65536u;
++      const uint64_t target_limit = is_ios_anchor
++                                        ? kPoolIosFieldLimit
++                                        : kPoolDesktopAndroidFieldLimit;
++      params_.max_inbound_header_list_size =
++          std::min<uint64_t>(params_.max_inbound_header_list_size, target_limit);
++      if (params_.max_inbound_header_list_size == 0u) {
++        params_.max_inbound_header_list_size = target_limit;
++      }
++    }
++  }
+   return config;
+ }

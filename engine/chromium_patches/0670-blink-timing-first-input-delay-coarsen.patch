@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 670/670] blink/timing: coarsen First Input Delay PerformanceEventTiming::processingStart under Prism RFP
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/performance_event_timing.cc b/third_party/blink/renderer/core/timing/performance_event_timing.cc
+index a00066e..b00066e
+--- a/third_party/blink/renderer/core/timing/performance_event_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_event_timing.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/core/timing/performance_event_timing.h"
+ #include "third_party/blink/renderer/core/timing/window_performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -112,8 +115,35 @@ DOMHighResTimeStamp PerformanceEventTiming::processingStart() const {
+   DOMHighResTimeStamp processing_start = processing_start_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen First Input Delay processingStart onto a 5 ms RFP grid so
++      // (processingStart - startTime) cannot fingerprint sub-millisecond
++      // main-thread event-loop scheduling latency or host CPU load.
++      constexpr double kFidQuantumMs = 5.0;
++      if (!std::isfinite(processing_start) || processing_start <= 0.0) {
++        return 0.0;
++      }
++      const DOMHighResTimeStamp quantized =
++          std::floor(processing_start / kFidQuantumMs) * kFidQuantumMs;
++      const DOMHighResTimeStamp base_start =
++          std::floor(startTime() / kFidQuantumMs) * kFidQuantumMs;
++      return std::max(quantized, base_start);
++    }
++  }
+   return processing_start;
+ }
+ 
+ DOMHighResTimeStamp PerformanceEventTiming::processingEnd() const {
+   DOMHighResTimeStamp processing_end = processing_end_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      constexpr double kFidQuantumMs = 5.0;
++      if (!std::isfinite(processing_end) || processing_end <= 0.0) {
++        return 0.0;
++      }
++      const DOMHighResTimeStamp quantized =
++          std::floor(processing_end / kFidQuantumMs) * kFidQuantumMs;
++      return std::max(quantized, processingStart());
++    }
++  }
+   return processing_end;
+ }
+
+diff --git a/third_party/blink/renderer/core/timing/window_performance.cc b/third_party/blink/renderer/core/timing/window_performance.cc
+index a00066f..b00066f
+--- a/third_party/blink/renderer/core/timing/window_performance.cc
++++ b/third_party/blink/renderer/core/timing/window_performance.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/core/timing/window_performance.h"
+ #include "third_party/blink/renderer/core/timing/performance_event_timing.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -1044,6 +1047,26 @@ void WindowPerformance::DispatchFirstInputTiming(
+   if (!entry) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize first-input entry timestamps onto a coherent 5 ms RFP grid
++      // before PerformanceObserver delivery so FID deltas remain non-negative
++      // multiples of 5 ms across observer callbacks and getEntriesByType().
++      constexpr double kFidQuantumMs = 5.0;
++      auto quantize = [](DOMHighResTimeStamp ts) -> DOMHighResTimeStamp {
++        if (!std::isfinite(ts) || ts <= 0.0) {
++          return 0.0;
++        }
++        return std::floor(ts / kFidQuantumMs) * kFidQuantumMs;
++      };
++      const DOMHighResTimeStamp q_start = quantize(entry->startTime());
++      const DOMHighResTimeStamp q_proc_start =
++          std::max(quantize(entry->processingStart()), q_start);
++      const DOMHighResTimeStamp q_proc_end =
++          std::max(quantize(entry->processingEnd()), q_proc_start);
++      entry->SetProcessingStartAndEndForTesting(q_proc_start, q_proc_end);
++    }
++  }
+   NotifyObserversOfEntry(*entry);
+   if (HasObserverFor(PerformanceEntry::kFirstInput)) {
+     return;

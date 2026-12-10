@@ -1,0 +1,72 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 313/315] picture_in_picture: enforce profile-coherent Picture-in-Picture window geometry and DPR bounds per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+index a000274..b000274 100644
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -22,4 +22,7 @@
+ #include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
+ #include "content/public/browser/video_picture_in_picture_window_controller.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace content {
+@@ -168,6 +171,22 @@ void VideoPictureInPictureWindowControllerImpl::UpdateLayerBounds() {
+   if (!window_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->screen_width > 0 && profile->screen_height > 0) {
++      // Clamp Picture-in-Picture window bounds to the active Prism profile
++      // display envelope so host monitor geometry cannot leak via PiP sizing.
++      const int max_pip_w = std::max(
++          160, static_cast<int>(profile->screen_width / 2));
++      const int max_pip_h = std::max(
++          90, static_cast<int>(profile->screen_height / 2));
++      gfx::Size bounded = window_->GetBounds().size();
++      bounded.set_width(std::min(bounded.width(), max_pip_w));
++      bounded.set_height(std::min(bounded.height(), max_pip_h));
++      if (bounded != window_->GetBounds().size()) {
++        window_->SetSize(bounded);
++      }
++    }
++  }
+   window_->UpdateNaturalSize(natural_size_);
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.cc b/third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.cc
+index a000275..b000275 100644
+--- a/third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.cc
++++ b/third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -42,6 +44,20 @@ void PictureInPictureWindow::OnResize(const gfx::Size& size) {
+   if (size_ == size) {
+     return;
+   }
+-  size_ = size;
++  gfx::Size coherent_size = size;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->screen_width > 0 && profile->screen_height > 0) {
++      const int max_w = std::max(
++          160, static_cast<int>(profile->screen_width / 2));
++      const int max_h = std::max(
++          90, static_cast<int>(profile->screen_height / 2));
++      coherent_size.set_width(std::min(coherent_size.width(), max_w));
++      coherent_size.set_height(std::min(coherent_size.height(), max_h));
++    }
++  }
++  if (size_ == coherent_size) {
++    return;
++  }
++  size_ = coherent_size;
+   DispatchEvent(*Event::Create(event_type_names::kResize));
+ }

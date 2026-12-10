@@ -1,0 +1,63 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 273/275] dom/workers/sharedworkers: enforce profile isolation guard in SharedWorkerService
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/workers/sharedworkers/SharedWorkerService.cpp b/dom/workers/sharedworkers/SharedWorkerService.cpp
+index 3000273..4000273
+--- a/dom/workers/sharedworkers/SharedWorkerService.cpp
++++ b/dom/workers/sharedworkers/SharedWorkerService.cpp
+@@ -24,4 +24,22 @@
+ #include "SharedWorkerService.h"
+ #include "SharedWorkerManager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedSharedWorkerDomain(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aDomain) {
++  nsCString isolated;
++  isolated.AssignLiteral("prism_shared_worker:");
++  isolated.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aDomain.IsEmpty()) {
++    isolated.Append('|');
++    isolated.Append(aDomain);
++  }
++  return isolated;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -214,5 +232,10 @@ void SharedWorkerService::GetOrCreateWorkerManagerOnMainThread(
+   nsAutoCString workerDomain(aData.domain());
+   NS_ENSURE_TRUE_VOID(!workerDomain.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      workerDomain = BuildProfileIsolatedSharedWorkerDomain(*profile, workerDomain);
++    }
++  }
+   GetOrCreateWorkerManagerInternal(aActor, workerDomain, aData, aWindowID);
+ }
+diff --git a/dom/workers/remoteworkers/RemoteWorkerController.cpp b/dom/workers/remoteworkers/RemoteWorkerController.cpp
+index 3000373..4000373
+--- a/dom/workers/remoteworkers/RemoteWorkerController.cpp
++++ b/dom/workers/remoteworkers/RemoteWorkerController.cpp
+@@ -22,4 +22,5 @@
+ #include "RemoteWorkerController.h"
+ #include "RemoteWorkerManager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -162,6 +163,11 @@ already_AddRefed<RemoteWorkerController> RemoteWorkerController::Create(
+   if (aData.domain().IsEmpty()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return CreateWithProfileIsolationGuard(profile->profile_id, aData, aObserver);
++    }
++  }
+   return CreateInternal(aData, aObserver);
+ }

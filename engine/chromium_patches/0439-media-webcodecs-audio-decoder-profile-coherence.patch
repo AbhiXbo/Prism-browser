@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 439/440] media/webcodecs: enforce profile-coherent AudioDecoder codec support and channel/sample-rate bounds
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webcodecs/audio_decoder.cc b/third_party/blink/renderer/modules/webcodecs/audio_decoder.cc
+index a00043c..b00043c
+--- a/third_party/blink/renderer/modules/webcodecs/audio_decoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/audio_decoder.cc
+@@ -28,4 +28,9 @@
+ #include "third_party/blink/renderer/modules/webcodecs/audio_decoder.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_decoder_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <string_view>
+ 
+ namespace blink {
+@@ -184,6 +189,39 @@ ScriptPromise<AudioDecoderSupport> AudioDecoder::isConfigSupported(
+   if (!config) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor WebCodecs AudioDecoder.isConfigSupported() to a deterministic
++    // software-portable codec envelope and profile-coherent sample-rate /
++    // channel bounds so host OS audio codecs cannot be enumerated.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    constexpr std::uint32_t kMinSampleRateHz = 8000;
++    constexpr std::uint32_t kMaxSampleRateHz = 96000;
++    const std::uint32_t max_channels = is_mobile ? 2u : 6u;
++    const std::string codec_utf8 = config->codec().Utf8();
++    const std::string_view codec_sv(codec_utf8);
++    constexpr std::array<std::string_view, 6> kAllowedPrefixes = {
++        "opus", "flac", "vorbis", "mp3", "mp4a.40.2", "pcm-",
++    };
++    const bool codec_allowed = std::any_of(
++        kAllowedPrefixes.begin(), kAllowedPrefixes.end(),
++        [codec_sv](std::string_view prefix) {
++          return codec_sv.size() >= prefix.size() &&
++                 codec_sv.substr(0, prefix.size()) == prefix;
++        });
++    const std::uint32_t sample_rate = config->sampleRate();
++    const std::uint32_t channels = config->numberOfChannels();
++    const bool bounds_ok =
++        sample_rate >= kMinSampleRateHz && sample_rate <= kMaxSampleRateHz &&
++        channels >= 1u && channels <= max_channels;
++    if (!codec_allowed || !bounds_ok) {
++      auto* support = AudioDecoderSupport::Create();
++      support->setSupported(false);
++      support->setConfig(CopyConfig(*config));
++      return ToResolvedPromise<AudioDecoderSupport>(script_state, support);
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<AudioDecoderSupport>>(
+           script_state);
+diff --git a/media/filters/audio_decoder_selector.cc b/media/filters/audio_decoder_selector.cc
+index a00043d..b00043d
+--- a/media/filters/audio_decoder_selector.cc
++++ b/media/filters/audio_decoder_selector.cc
+@@ -18,4 +18,7 @@
+ #include "media/filters/audio_decoder_selector.h"
+ #include "media/base/audio_decoder_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace media {
+@@ -94,4 +97,23 @@ void AudioDecoderSelector::SelectDecoder(
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(!select_decoder_cb_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Reject audio decoder configurations exceeding the active profile's
++    // channel or sample-rate envelope so hardware-accelerated passthrough
++    // decoders cannot expose host audio topology differences.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    constexpr int kMinSampleRateHz = 8000;
++    constexpr int kMaxSampleRateHz = 96000;
++    const int max_channels = is_mobile ? 2 : 6;
++    const int sample_rate = config.samples_per_second();
++    const int channels = config.channels();
++    if (sample_rate < kMinSampleRateHz || sample_rate > kMaxSampleRateHz ||
++        channels < 1 || channels > max_channels) {
++      std::move(select_decoder_cb).Run(DecoderStatus::Codes::kUnsupportedConfig,
++                                       nullptr);
++      return;
++    }
++  }
+   select_decoder_cb_ = std::move(select_decoder_cb);
+   config_ = config;

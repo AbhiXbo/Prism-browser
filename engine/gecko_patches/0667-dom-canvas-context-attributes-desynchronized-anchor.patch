@@ -1,0 +1,114 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 667/670] dom/canvas: anchor Canvas 2D getContextAttributes desynchronized, colorSpace, and willReadFrequently to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000667..4000667
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -34,4 +34,52 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/CanvasRenderingContext2DBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++struct PrismCanvas2DAttributesAnchor {
++  bool allow_desynchronized;
++  bool allow_display_p3;
++  bool force_will_read_frequently;
++};
++
++[[nodiscard]] bool ResolvePrismCanvas2DAttributesAnchor(
++    PrismCanvas2DAttributesAnchor& aOut) noexcept {
++  const auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile ||
++      (profile->profile_id.empty() && profile->anchor_id.empty())) {
++    return false;
++  }
++  switch (profile->os_family_enum) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      aOut = {false, true, false};
++      return true;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kUnknown:
++    default:
++      aOut = {false, false, false};
++      return true;
++  }
++}
++
++void ApplyPrismCanvas2DAttributesAnchor(
++    dom::CanvasRenderingContext2DSettings& aSettings,
++    const PrismCanvas2DAttributesAnchor& aAnchor) noexcept {
++  if (!aAnchor.allow_desynchronized) {
++    aSettings.mDesynchronized = false;
++  }
++  if (!aAnchor.allow_display_p3 &&
++      aSettings.mColorSpace != dom::PredefinedColorSpace::Srgb) {
++    aSettings.mColorSpace = dom::PredefinedColorSpace::Srgb;
++  }
++  if (aAnchor.force_will_read_frequently) {
++    aSettings.mWillReadFrequently = true;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1214,6 +1262,10 @@ void CanvasRenderingContext2D::GetContextAttributes(
+     CanvasRenderingContext2DSettings& aRetVal) const {
+   aRetVal.mAlpha = !mOpaque;
+   aRetVal.mColorSpace = mColorSpace;
+   aRetVal.mDesynchronized = mDesynchronized;
+   aRetVal.mWillReadFrequently = mWillReadFrequently;
++  PrismCanvas2DAttributesAnchor anchor{};
++  if (ResolvePrismCanvas2DAttributesAnchor(anchor)) {
++    ApplyPrismCanvas2DAttributesAnchor(aRetVal, anchor);
++  }
+ }
+diff --git a/dom/canvas/OffscreenCanvasRenderingContext2D.cpp b/dom/canvas/OffscreenCanvasRenderingContext2D.cpp
+index 3000767..4000767
+--- a/dom/canvas/OffscreenCanvasRenderingContext2D.cpp
++++ b/dom/canvas/OffscreenCanvasRenderingContext2D.cpp
+@@ -22,4 +22,21 @@
+ #include "mozilla/dom/OffscreenCanvasRenderingContext2D.h"
+ #include "mozilla/dom/OffscreenCanvas.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismOffscreenCanvasAttrAnchorActive(
++    bool& aAllowDisplayP3) noexcept {
++  const auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile ||
++      (profile->profile_id.empty() && profile->anchor_id.empty())) {
++    return false;
++  }
++  aAllowDisplayP3 = (profile->os_family_enum == prism::OsFamily::kMacOS ||
++                     profile->os_family_enum == prism::OsFamily::kIOS);
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -288,6 +305,14 @@ void OffscreenCanvasRenderingContext2D::GetContextAttributes(
+     CanvasRenderingContext2DSettings& aRetVal) const {
+   aRetVal.mAlpha = !mOpaque;
+   aRetVal.mColorSpace = mColorSpace;
+   aRetVal.mDesynchronized = mDesynchronized;
+   aRetVal.mWillReadFrequently = mWillReadFrequently;
++  bool allowDisplayP3 = false;
++  if (IsPrismOffscreenCanvasAttrAnchorActive(allowDisplayP3)) {
++    aRetVal.mDesynchronized = false;
++    if (!allowDisplayP3 &&
++        aRetVal.mColorSpace != PredefinedColorSpace::Srgb) {
++      aRetVal.mColorSpace = PredefinedColorSpace::Srgb;
++    }
++  }
+ }

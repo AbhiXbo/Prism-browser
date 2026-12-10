@@ -1,0 +1,27 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 1/8] base: wire native C++20 --prism-profile loader switch
+License: MIT OR Apache-2.0
+
+diff --git a/base/base_switches.h b/base/base_switches.h
+index 1000001..2000001 100644
+--- a/base/base_switches.h
++++ b/base/base_switches.h
+@@ -42,6 +42,7 @@ BASE_EXPORT extern const char kProfilingAtStart[];
+ BASE_EXPORT extern const char kProfilingFile[];
+ BASE_EXPORT extern const char kProfilingFlush[];
++BASE_EXPORT extern const char kPrismProfile[];
+ 
+ }  // namespace switches
+ 
+diff --git a/base/base_switches.cc b/base/base_switches.cc
+index 1000002..2000002 100644
+--- a/base/base_switches.cc
++++ b/base/base_switches.cc
+@@ -51,4 +51,8 @@ const char kProfilingAtStart[] = "profiling-at-start";
+ const char kProfilingFile[] = "profiling-file";
+ const char kProfilingFlush[] = "profiling-flush";
+ 
++// Path to the native JSON profile loaded by prism::profile_loader (zero JS injection).
++const char kPrismProfile[] = "prism-profile";
++
+ }  // namespace switches

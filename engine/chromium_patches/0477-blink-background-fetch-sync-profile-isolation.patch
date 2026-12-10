@@ -1,0 +1,154 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 477/480] blink/background_fetch,background_sync: isolate BackgroundFetchManager and SyncManager registrations per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/background_fetch/background_fetch_manager.cc b/third_party/blink/renderer/modules/background_fetch/background_fetch_manager.cc
+index a000483..b000483
+--- a/third_party/blink/renderer/modules/background_fetch/background_fetch_manager.cc
++++ b/third_party/blink/renderer/modules/background_fetch/background_fetch_manager.cc
+@@ -20,4 +20,7 @@
+ #include "third_party/blink/renderer/modules/background_fetch/background_fetch_manager.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -164,7 +167,33 @@ ScriptPromise<BackgroundFetchRegistration> BackgroundFetchManager::fetch(
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
+   if (!execution_context) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_bg_fetch_mu;
++      static std::string g_last_bg_fetch_scope;
++      const std::string active_scope =
++          "prism_bg_fetch:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_bg_fetch_mu);
++        if (!g_last_bg_fetch_scope.empty() &&
++            g_last_bg_fetch_scope != active_scope) {
++          profile_switched = true;
++        }
++        g_last_bg_fetch_scope = active_scope;
++      }
++      // Isolate background fetch jobs to the active Prism profile and block
++      // registrations spanning a profile transition or opaque origin.
++      if (profile_switched || !execution_context->GetSecurityOrigin() ||
++          execution_context->GetSecurityOrigin()->IsOpaque()) {
++        exception_state.ThrowDOMException(
++            DOMExceptionCode::kAbortError,
++            "Background fetch isolated to active Prism profile.");
++        return EmptyPromise();
++      }
++    }
++  }
+   if (!registration_->active()) {
+     exception_state.ThrowTypeError(
+         "No active registration available on the ServiceWorkerRegistration.");
+@@ -262,7 +291,27 @@ ScriptPromise<IDLSequence<IDLString>> BackgroundFetchManager::getIds(
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
+   if (!execution_context) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_bg_fetch_ids_mu;
++      static std::string g_last_bg_fetch_ids_scope;
++      const std::string active_scope =
++          "prism_bg_fetch:" + profile->profile_id + "|" + profile->anchor_id;
++      bool scope_mismatch = false;
++      {
++        std::lock_guard<std::mutex> lock(g_bg_fetch_ids_mu);
++        if (!g_last_bg_fetch_ids_scope.empty() &&
++            g_last_bg_fetch_ids_scope != active_scope) {
++          scope_mismatch = true;
++        }
++        g_last_bg_fetch_ids_scope = active_scope;
++      }
++      if (scope_mismatch) {
++        return ToResolvedPromise<IDLSequence<IDLString>>(script_state, {});
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<IDLString>>>(
+           script_state);
+diff --git a/third_party/blink/renderer/modules/background_sync/sync_manager.cc b/third_party/blink/renderer/modules/background_sync/sync_manager.cc
+index a000484..b000484
+--- a/third_party/blink/renderer/modules/background_sync/sync_manager.cc
++++ b/third_party/blink/renderer/modules/background_sync/sync_manager.cc
+@@ -14,4 +14,7 @@
+ #include "third_party/blink/renderer/modules/background_sync/sync_manager.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -42,9 +45,35 @@ ScriptPromise<IDLUndefined> SyncManager::registerFunction(
+   if (!registration_->active()) {
+     return ScriptPromise<IDLUndefined>::RejectWithDOMException(
+         script_state,
+         MakeGarbageCollected<DOMException>(
+             DOMExceptionCode::kInvalidStateError,
+             "Registration failed - no active Service Worker"));
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_bg_sync_reg_mu;
++      static std::string g_last_bg_sync_scope;
++      const std::string active_scope =
++          "prism_bg_sync:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_bg_sync_reg_mu);
++        if (!g_last_bg_sync_scope.empty() &&
++            g_last_bg_sync_scope != active_scope) {
++          profile_switched = true;
++        }
++        g_last_bg_sync_scope = active_scope;
++      }
++      // Prevent one-shot background sync tags from executing across a Prism
++      // profile switch.
++      if (profile_switched) {
++        return ScriptPromise<IDLUndefined>::RejectWithDOMException(
++            script_state,
++            MakeGarbageCollected<DOMException>(
++                DOMExceptionCode::kNotAllowedError,
++                "Background sync registration isolated per Prism profile."));
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+@@ -78,6 +107,27 @@ ScriptPromise<IDLSequence<IDLString>> SyncManager::getTags(
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<IDLString>>>(
+           script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_bg_sync_tags_mu;
++      static std::string g_last_bg_sync_tags_scope;
++      const std::string active_scope =
++          "prism_bg_sync:" + profile->profile_id + "|" + profile->anchor_id;
++      bool scope_mismatch = false;
++      {
++        std::lock_guard<std::mutex> lock(g_bg_sync_tags_mu);
++        if (!g_last_bg_sync_tags_scope.empty() &&
++            g_last_bg_sync_tags_scope != active_scope) {
++          scope_mismatch = true;
++        }
++        g_last_bg_sync_tags_scope = active_scope;
++      }
++      if (scope_mismatch) {
++        resolver->Resolve(Vector<String>());
++        return resolver->Promise();
++      }
++    }
++  }
+   GetBackgroundSyncServiceRemote()->GetRegistrations(
+       registration_->RegistrationId(),
+       WTF::BindOnce(&SyncManager::GetRegistrationsCallback,

@@ -1,0 +1,113 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 342/345] dom/media/webaudio: enforce deterministic FFT decibel floor and byte/time-domain quantization in AnalyserNode
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/AnalyserNode.cpp b/dom/media/webaudio/AnalyserNode.cpp
+index 3000342..4000342
+--- a/dom/media/webaudio/AnalyserNode.cpp
++++ b/dom/media/webaudio/AnalyserNode.cpp
+@@ -26,4 +26,36 @@
+ #include "AnalyserNode.h"
+ #include "AudioContext.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <span>
++#include <string_view>
++
++namespace {
++
++prism::audio::FarbleContext BuildPrismAnalyserContext(
++    const prism::PrismRuntimeProfile& aProfile, std::string_view aOrigin,
++    double aSampleRate, uint32_t aChannelIndex) noexcept {
++  prism::audio::FarbleContext ctx;
++  ctx.profile_seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.audio_seed, prism::seed_domain::kWebAudio, 342u);
++  ctx.origin = aOrigin;
++  ctx.sample_rate = aSampleRate;
++  ctx.channel_index = aChannelIndex;
++  return ctx;
++}
++
++void ClampPrismSubFloorDecibels(std::span<float> aBins,
++                                float aMinDecibels) noexcept {
++  for (float& bin : aBins) {
++    if (!std::isfinite(bin) || bin < aMinDecibels) {
++      bin = aMinDecibels;
++    }
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -312,4 +344,17 @@ void AnalyserNode::GetByteFrequencyData(const Uint8Array& aArray) {
+   aArray.ProcessData([&](const Span<uint8_t>& aData, JS::AutoCheckCannotGC&&) {
+     GetByteFrequencyDataInternal(aData);
++    if (auto profile = prism::PrismProfileLoader::GetActive();
++        profile && profile->audio_seed != 0 && !aData.IsEmpty()) {
++      const nsAutoCString origin = Context()->GetOriginAscii();
++      const std::string_view originView(origin.BeginReading(), origin.Length());
++      const auto ctx = BuildPrismAnalyserContext(
++          *profile, originView, Context()->SampleRate(), 0u);
++      prism::audio::FarbleConfig cfg;
++      cfg.byte_perturbation_rate = prism::audio::kDefaultBytePerturbationRate;
++      cfg.enabled = true;
++      prism::audio::AudioFarbler farbler(cfg);
++      farbler.FarbleByteFrequencyData(
++          std::span<uint8_t>(aData.Elements(), aData.Length()), ctx);
++    }
+   });
+ }
+@@ -356,4 +401,18 @@ void AnalyserNode::GetFloatTimeDomainData(const Float32Array& aArray) {
+   aArray.ProcessData([&](const Span<float>& aData, JS::AutoCheckCannotGC&&) {
+     GetFloatTimeDomainDataInternal(aData);
++    if (auto profile = prism::PrismProfileLoader::GetActive();
++        profile && profile->audio_seed != 0 && !aData.IsEmpty()) {
++      const nsAutoCString origin = Context()->GetOriginAscii();
++      const std::string_view originView(origin.BeginReading(), origin.Length());
++      const auto ctx = BuildPrismAnalyserContext(
++          *profile, originView, Context()->SampleRate(), 1u);
++      prism::audio::FarbleConfig cfg;
++      cfg.max_epsilon = prism::audio::kDefaultMaxEpsilon;
++      cfg.enabled = true;
++      prism::audio::AudioFarbler farbler(cfg);
++      std::span<float> samples(aData.Elements(), aData.Length());
++      ClampPrismSubFloorDecibels(samples, -1.0f);
++      farbler.FarbleChannelData(samples, ctx, 0u);
++    }
+   });
+ }
+diff --git a/dom/media/webaudio/FFTBlock.cpp b/dom/media/webaudio/FFTBlock.cpp
+index 3000442..4000442
+--- a/dom/media/webaudio/FFTBlock.cpp
++++ b/dom/media/webaudio/FFTBlock.cpp
+@@ -18,4 +18,7 @@
+ #include "FFTBlock.h"
+ #include "AudioNodeEngine.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstddef>
+ 
+ namespace mozilla {
+@@ -148,2 +151,17 @@ void FFTBlock::PerformFFT(const float* aData) {
+   PerformFFTInternal(aData);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->audio_seed != 0 && mOutputBuffer) {
++    constexpr float kSubFloorThreshold = 1.0e-12f;
++    const size_t binCount = mFFTSize / 2u + 1u;
++    for (size_t i = 0; i < binCount; ++i) {
++      if (!std::isfinite(mOutputBuffer[i].r) ||
++          std::fabs(mOutputBuffer[i].r) < kSubFloorThreshold) {
++        mOutputBuffer[i].r = 0.0f;
++      }
++      if (!std::isfinite(mOutputBuffer[i].i) ||
++          std::fabs(mOutputBuffer[i].i) < kSubFloorThreshold) {
++        mOutputBuffer[i].i = 0.0f;
++      }
++    }
++  }
+ }

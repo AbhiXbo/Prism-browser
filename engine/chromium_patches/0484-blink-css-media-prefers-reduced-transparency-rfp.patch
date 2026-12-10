@@ -1,0 +1,68 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 484/485] blink/css: enforce RFP prefers-reduced-transparency anchoring in MediaValues base, cached accessor, and WebSettingsImpl
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index a000487..b000487
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -22,4 +22,5 @@
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -312,4 +313,11 @@ bool MediaValues::CalculatePrefersReducedTransparency(LocalFrame* frame) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor base MediaValues::CalculatePrefersReducedTransparency() to
++    // no-preference (false) so host OS accessibility transparency toggles
++    // never propagate into CSS media evaluation or preload scanners.
++    (void)profile;
++    return false;
++  }
+   if (!frame || !frame->GetSettings()) {
+     return false;
+   }
+   return frame->GetSettings()->GetPrefersReducedTransparency();
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a000488..b000488
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -264,2 +265,8 @@ bool MediaValuesCached::PrefersReducedTransparency() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Ensure cached media value queries always observe the RFP no-preference
++    // anchor even across snapshot copies or background CSS parser threads.
++    (void)profile;
++    return false;
++  }
+   return data_.prefers_reduced_transparency;
+ }
+diff --git a/third_party/blink/renderer/core/exported/web_settings_impl.cc b/third_party/blink/renderer/core/exported/web_settings_impl.cc
+index a000489..b000489
+--- a/third_party/blink/renderer/core/exported/web_settings_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_settings_impl.cc
+@@ -24,4 +24,5 @@
+ #include "third_party/blink/renderer/core/exported/web_settings_impl.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -784,3 +785,11 @@ void WebSettingsImpl::SetPrefersReducedTransparency(
+     bool prefers_reduced_transparency) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Suppress browser-process OS reduced-transparency updates from mutating
++    // Blink Settings or firing matchMedia change listeners while an RFP
++    // profile is active.
++    (void)profile;
++    settings_->SetPrefersReducedTransparency(false);
++    return;
++  }
+   settings_->SetPrefersReducedTransparency(prefers_reduced_transparency);
+ }

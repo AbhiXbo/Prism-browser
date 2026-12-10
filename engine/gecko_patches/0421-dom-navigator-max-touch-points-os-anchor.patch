@@ -1,0 +1,107 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 421/425] dom/base + toolkit/resistfingerprinting: anchor navigator.maxTouchPoints to active Prism OS profile under RFP
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000421..4000421
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -34,4 +34,49 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismTouchAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ResolvePrismOsAnchoredTouchPoints(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const uint32_t shortEdge =
++      std::min(aProfile.screen_width, aProfile.screen_height);
++  const uint32_t longEdge =
++      std::max(aProfile.screen_width, aProfile.screen_height);
++  const bool isTabletClass = (shortEdge >= 768u && longEdge >= 1024u);
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kAndroid:
++      return isTabletClass ? 10u : 5u;
++    case prism::OsFamily::kIOS:
++      return 5u;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++      return 0u;
++    case prism::OsFamily::kUnknown:
++    default: {
++      const std::string_view platform(aProfile.platform);
++      if (platform.find("iPhone") != std::string_view::npos ||
++          platform.find("iPad") != std::string_view::npos ||
++          platform.find("Linux arm") != std::string_view::npos ||
++          platform.find("Linux aarch64") != std::string_view::npos) {
++        return isTabletClass ? 10u : 5u;
++      }
++      return 0u;
++    }
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1492,9 +1537,18 @@ uint32_t Navigator::GetMaxTouchPointsForAnchor(CallerType aCallerType) {
++  if (IsPrismTouchAnchorActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const uint32_t anchored = ResolvePrismOsAnchoredTouchPoints(*profile);
++      if (ShouldResistFingerprinting(RFPTarget::MaxTouchPoints)) {
++        return nsRFPService::GetAnchoredMaxTouchPoints(anchored);
++      }
++      return anchored;
++    }
++  }
+   if (ShouldResistFingerprinting(RFPTarget::MaxTouchPoints)) {
+     return 0u;
+   }
+   if (aCallerType == CallerType::System) {
+     return mMaxTouchPoints;
+   }
+   nsCOMPtr<nsIWidget> widget = GetWidget();
+   return widget ? widget->GetMaxTouchPoints() : 0u;
+ }
+diff --git a/toolkit/components/resistfingerprinting/nsRFPService.cpp b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+index 3000521..4000521
+--- a/toolkit/components/resistfingerprinting/nsRFPService.cpp
++++ b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+@@ -42,4 +42,7 @@
+ #include "nsRFPService.h"
+ #include "mozilla/StaticPrefs_privacy.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -712,5 +715,16 @@ uint32_t nsRFPService::GetAnchoredMaxTouchPoints(uint32_t aProfileTouchPoints) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS);
++      if (!isMobile) {
++        return 0u;
++      }
++      return std::clamp<uint32_t>(aProfileTouchPoints, 1u, 10u);
++    }
++  }
+   if (StaticPrefs::privacy_resistFingerprinting()) {
+     return 0u;
+   }
+   return aProfileTouchPoints;
+ }

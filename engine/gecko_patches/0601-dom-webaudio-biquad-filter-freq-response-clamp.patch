@@ -1,0 +1,110 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 601/605] dom/media/webaudio: deterministically clamp BiquadFilterNode.getFrequencyResponse float magnitude and phase outputs under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/BiquadFilterNode.cpp b/dom/media/webaudio/BiquadFilterNode.cpp
+index 3000601..4000601
+--- a/dom/media/webaudio/BiquadFilterNode.cpp
++++ b/dom/media/webaudio/BiquadFilterNode.cpp
+@@ -24,4 +24,49 @@
+ #include "BiquadFilterNode.h"
+ #include "blink/Biquad.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismBiquadMaxMagnitude = 1.0e6f;
++constexpr float kPrismBiquadSubnormalFloor = 1.0e-30f;
++constexpr float kPrismBiquadPi = 3.14159265358979323846f;
++constexpr double kPrismBiquadFreqRespGrid = 1.0e6;
++
++[[nodiscard]] bool IsPrismBiquadFreqClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float ClampPrismBiquadMagnitude(float aRawMag) noexcept {
++  if (!std::isfinite(aRawMag) || aRawMag <= kPrismBiquadSubnormalFloor) {
++    return 0.0f;
++  }
++  const float bounded = std::min(aRawMag, kPrismBiquadMaxMagnitude);
++  const double quantized =
++      std::nearbyint(static_cast<double>(bounded) * kPrismBiquadFreqRespGrid) /
++      kPrismBiquadFreqRespGrid;
++  return static_cast<float>(quantized);
++}
++
++[[nodiscard]] float ClampPrismBiquadPhase(float aRawPhase) noexcept {
++  if (!std::isfinite(aRawPhase) ||
++      std::fabs(aRawPhase) <= kPrismBiquadSubnormalFloor) {
++    return 0.0f;
++  }
++  const float bounded =
++      std::clamp(aRawPhase, -kPrismBiquadPi, kPrismBiquadPi);
++  const double quantized =
++      std::nearbyint(static_cast<double>(bounded) * kPrismBiquadFreqRespGrid) /
++      kPrismBiquadFreqRespGrid;
++  const float normalized = static_cast<float>(quantized);
++  return normalized == 0.0f ? 0.0f : normalized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -305,5 +350,15 @@ void BiquadFilterNode::GetFrequencyResponse(
+   mBiquad.GetFrequencyResponse(static_cast<int>(length), aFrequencyHz.Elements(),
+                                aMagResponse.Elements(),
+                                aPhaseResponse.Elements());
++  if (IsPrismBiquadFreqClampActive()) {
++    float* magOut = aMagResponse.Elements();
++    float* phaseOut = aPhaseResponse.Elements();
++    for (uint32_t i = 0; i < length; ++i) {
++      magOut[i] = ClampPrismBiquadMagnitude(magOut[i]);
++      phaseOut[i] = ClampPrismBiquadPhase(phaseOut[i]);
++    }
++    mBiquad.ClampFrequencyResponseBounds(magOut, phaseOut,
++                                         static_cast<int>(length));
++  }
+ }
+ 
+diff --git a/dom/media/webaudio/blink/Biquad.h b/dom/media/webaudio/blink/Biquad.h
+index 3000701..4000701
+--- a/dom/media/webaudio/blink/Biquad.h
++++ b/dom/media/webaudio/blink/Biquad.h
+@@ -18,4 +18,6 @@
+ #define WebCore_Biquad_h
+ 
++#include <algorithm>
++#include <cmath>
+ #include <complex>
+ 
+@@ -78,4 +80,23 @@ class Biquad {
+   void GetFrequencyResponse(int nFrequencies, const float* frequency,
+                             float* magResponse, float* phaseResponse);
++
++  void ClampFrequencyResponseBounds(float* aMagResponse, float* aPhaseResponse,
++                                    int aCount) const noexcept {
++    constexpr float kMaxMag = 1.0e6f;
++    constexpr float kPi = 3.14159265358979323846f;
++    for (int i = 0; i < aCount; ++i) {
++      if (!std::isfinite(aMagResponse[i]) || aMagResponse[i] <= 0.0f) {
++        aMagResponse[i] = 0.0f;
++      } else if (aMagResponse[i] > kMaxMag) {
++        aMagResponse[i] = kMaxMag;
++      }
++      if (!std::isfinite(aPhaseResponse[i]) || aPhaseResponse[i] == 0.0f) {
++        aPhaseResponse[i] = 0.0f;
++      } else {
++        aPhaseResponse[i] = std::clamp(aPhaseResponse[i], -kPi, kPi);
++      }
++    }
++  }
++
+  private:
+   double mB0;

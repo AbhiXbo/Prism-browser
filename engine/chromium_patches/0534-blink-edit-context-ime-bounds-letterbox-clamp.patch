@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 534/535] blink/edit_context: clamp EditContext IME composition and character bounds to letterboxed profile geometry
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/editing/ime/edit_context.cc b/third_party/blink/renderer/core/editing/ime/edit_context.cc
+index a000536..b000536
+--- a/third_party/blink/renderer/core/editing/ime/edit_context.cc
++++ b/third_party/blink/renderer/core/editing/ime/edit_context.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/core/editing/ime/edit_context.h"
+ #include "third_party/blink/renderer/core/geometry/dom_rect.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -246,6 +249,26 @@ void EditContext::updateControlBounds(const DOMRect* control_bounds) {
+   if (!control_bounds) {
+     return;
+   }
++  gfx::Rect clamped_rect = gfx::ToEnclosingRect(
++      gfx::RectF(control_bounds->x(), control_bounds->y(),
++                 control_bounds->width(), control_bounds->height()));
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp IME control bounds to the active Prism profile's letterboxed
++      // screen dimensions so host DPI scaling and multi-monitor offsets
++      // cannot leak through EditContext IME composition geometry.
++      const int max_w = static_cast<int>(profile->screen_width);
++      const int max_h = static_cast<int>(profile->screen_height);
++      const int x = max_w > 0 ? std::clamp(clamped_rect.x(), 0, max_w) : 0;
++      const int y = max_h > 0 ? std::clamp(clamped_rect.y(), 0, max_h) : 0;
++      const int w =
++          max_w > 0 ? std::clamp(clamped_rect.width(), 0, max_w - x) : 0;
++      const int h =
++          max_h > 0 ? std::clamp(clamped_rect.height(), 0, max_h - y) : 0;
++      control_bounds_ = gfx::Rect(x, y, w, h);
++      return;
++    }
++  }
+   control_bounds_ = gfx::ToEnclosingRect(
+       gfx::RectF(control_bounds->x(), control_bounds->y(),
+                  control_bounds->width(), control_bounds->height()));
+@@ -258,6 +281,25 @@ void EditContext::updateSelectionBounds(const DOMRect* selection_bounds) {
+   if (!selection_bounds) {
+     return;
+   }
++  gfx::Rect clamped_rect = gfx::ToEnclosingRect(
++      gfx::RectF(selection_bounds->x(), selection_bounds->y(),
++                 selection_bounds->width(), selection_bounds->height()));
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp IME selection bounds onto the profile's letterboxed bounds so
++      // caret/selection rects remain coherent with letterboxed viewport DIPs.
++      const int max_w = static_cast<int>(profile->screen_width);
++      const int max_h = static_cast<int>(profile->screen_height);
++      const int x = max_w > 0 ? std::clamp(clamped_rect.x(), 0, max_w) : 0;
++      const int y = max_h > 0 ? std::clamp(clamped_rect.y(), 0, max_h) : 0;
++      const int w =
++          max_w > 0 ? std::clamp(clamped_rect.width(), 0, max_w - x) : 0;
++      const int h =
++          max_h > 0 ? std::clamp(clamped_rect.height(), 0, max_h - y) : 0;
++      selection_bounds_ = gfx::Rect(x, y, w, h);
++      return;
++    }
++  }
+   selection_bounds_ = gfx::ToEnclosingRect(
+       gfx::RectF(selection_bounds->x(), selection_bounds->y(),
+                  selection_bounds->width(), selection_bounds->height()));
+@@ -294,6 +336,26 @@ const HeapVector<Member<DOMRect>> EditContext::characterBounds() const {
+   HeapVector<Member<DOMRect>> result;
+   result.ReserveInitialCapacity(character_bounds_.size());
+   for (const gfx::Rect& rect : character_bounds_) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Quantize and clamp per-character IME composition bounds to integer
++        // CSS pixels within the active profile's letterboxed screen bounds.
++        const int max_w = static_cast<int>(profile->screen_width);
++        const int max_h = static_cast<int>(profile->screen_height);
++        const int x = max_w > 0 ? std::clamp(rect.x(), 0, max_w) : 0;
++        const int y = max_h > 0 ? std::clamp(rect.y(), 0, max_h) : 0;
++        const int w =
++            max_w > 0 ? std::clamp(rect.width(), 0, max_w - x) : 0;
++        const int h =
++            max_h > 0 ? std::clamp(rect.height(), 0, max_h - y) : 0;
++        result.push_back(DOMRect::Create(
++            std::floor(static_cast<double>(x)),
++            std::floor(static_cast<double>(y)),
++            std::floor(static_cast<double>(w)),
++            std::floor(static_cast<double>(h))));
++        continue;
++      }
++    }
+     result.push_back(
+         DOMRect::Create(rect.x(), rect.y(), rect.width(), rect.height()));
+   }

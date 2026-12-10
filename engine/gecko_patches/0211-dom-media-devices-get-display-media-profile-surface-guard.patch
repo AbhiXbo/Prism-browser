@@ -1,0 +1,111 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 211/215] dom/media: enforce MediaDevices getDisplayMedia profile surface guard
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/MediaDevices.cpp b/dom/media/MediaDevices.cpp
+index 3000211..4000211
+--- a/dom/media/MediaDevices.cpp
++++ b/dom/media/MediaDevices.cpp
+@@ -28,4 +28,41 @@
+ #include "mozilla/dom/MediaDevices.h"
+ #include "mozilla/dom/MediaStreamBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++bool IsPrismDisplayCaptureAllowed(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return aProfile.os_family_enum != prism::OsFamily::kAndroid &&
++         aProfile.os_family_enum != prism::OsFamily::kIOS;
++}
++
++void ClampPrismDisplayMediaConstraints(
++    const prism::PrismRuntimeProfile& aProfile,
++    mozilla::dom::DisplayMediaStreamConstraints& aConstraints) {
++  const int32_t maxWidth =
++      std::max<int32_t>(1, static_cast<int32_t>(aProfile.screen_width));
++  const int32_t maxHeight =
++      std::max<int32_t>(1, static_cast<int32_t>(aProfile.screen_height));
++  if (aConstraints.mVideo.IsMediaTrackConstraints()) {
++    auto& video = aConstraints.mVideo.GetAsMediaTrackConstraints();
++    if (video.mWidth.IsLong()) {
++      video.mWidth.SetAsLong(
++          std::clamp<int32_t>(video.mWidth.GetAsLong(), 1, maxWidth));
++    }
++    if (video.mHeight.IsLong()) {
++      video.mHeight.SetAsLong(
++          std::clamp<int32_t>(video.mHeight.GetAsLong(), 1, maxHeight));
++    }
++    if (video.mFrameRate.IsDouble()) {
++      video.mFrameRate.SetAsDouble(
++          std::clamp<double>(video.mFrameRate.GetAsDouble(), 1.0, 60.0));
++    }
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -512,6 +549,17 @@ already_AddRefed<Promise> MediaDevices::GetDisplayMedia(
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  DisplayMediaStreamConstraints effectiveConstraints(aConstraints);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!IsPrismDisplayCaptureAllowed(*profile)) {
++      p->MaybeRejectWithNotAllowedError(
++          "Display capture is not supported for the active profile");
++      return p.forget();
++    }
++    ClampPrismDisplayMediaConstraints(*profile, effectiveConstraints);
++    return GetDisplayMediaInternal(effectiveConstraints, aCallerType,
++                                   p.forget(), aRv);
++  }
+   return GetDisplayMediaInternal(aConstraints, aCallerType, p.forget(), aRv);
+ }
+diff --git a/dom/media/MediaStreamTrack.cpp b/dom/media/MediaStreamTrack.cpp
+index 3000311..4000311
+--- a/dom/media/MediaStreamTrack.cpp
++++ b/dom/media/MediaStreamTrack.cpp
+@@ -24,4 +24,28 @@
+ #include "mozilla/dom/MediaStreamTrack.h"
+ #include "mozilla/dom/MediaTrackSettingsBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++void ClampPrismDisplayTrackSettings(
++    const prism::PrismRuntimeProfile& aProfile,
++    mozilla::dom::MediaTrackSettings& aSettings) {
++  const int32_t maxWidth =
++      std::max<int32_t>(1, static_cast<int32_t>(aProfile.screen_width));
++  const int32_t maxHeight =
++      std::max<int32_t>(1, static_cast<int32_t>(aProfile.screen_height));
++  if (aSettings.mWidth.WasPassed()) {
++    aSettings.mWidth.Value() =
++        std::clamp<int32_t>(aSettings.mWidth.Value(), 1, maxWidth);
++  }
++  if (aSettings.mHeight.WasPassed()) {
++    aSettings.mHeight.Value() =
++        std::clamp<int32_t>(aSettings.mHeight.Value(), 1, maxHeight);
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -218,3 +242,8 @@ void MediaStreamTrack::GetSettings(MediaTrackSettings& aResult,
+                                    CallerType aCallerType) {
+   GetSettingsInternal(aResult, aCallerType);
++  if (aResult.mDisplaySurface.WasPassed()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      ClampPrismDisplayTrackSettings(*profile, aResult);
++    }
++  }
+ }

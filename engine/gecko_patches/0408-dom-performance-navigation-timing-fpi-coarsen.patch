@@ -1,0 +1,117 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 408/410] dom/performance + toolkit/resistfingerprinting: coarsen PerformanceNavigationTiming lifecycle milestones under FPI and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceNavigationTiming.cpp b/dom/performance/PerformanceNavigationTiming.cpp
+index 3000408..4000408
+--- a/dom/performance/PerformanceNavigationTiming.cpp
++++ b/dom/performance/PerformanceNavigationTiming.cpp
+@@ -22,4 +22,34 @@
+ #include "mozilla/dom/PerformanceNavigationTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismNavTimingSameOriginStepMs = 0.1;
++constexpr double kPrismNavTimingFpiCrossSiteStepMs = 2.0;
++
++[[nodiscard]] bool IsPrismNavTimingCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenNavMilestoneMs(double rawMs,
++                                           double floorBoundMs,
++                                           bool isFpiIsolated) noexcept {
++  if (!std::isfinite(rawMs) || rawMs <= 0.0) {
++    return 0.0;
++  }
++  const double step = isFpiIsolated ? kPrismNavTimingFpiCrossSiteStepMs
++                                    : kPrismNavTimingSameOriginStepMs;
++  const double quantized = std::floor(rawMs / step) * step;
++  return std::max(quantized, floorBoundMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -216,22 +246,50 @@ DOMHighResTimeStamp PerformanceNavigationTiming::DomInteractive() {
++  const DOMHighResTimeStamp raw = mTimingData->DomInteractiveHighRes(mPerformance);
++  if (IsPrismNavTimingCoarsenActive()) {
++    return CoarsenNavMilestoneMs(raw, 0.0, IsFirstPartyIsolated());
++  }
+   return mTimingData->DomInteractiveHighRes(mPerformance);
+ }
+ 
+ DOMHighResTimeStamp PerformanceNavigationTiming::DomContentLoadedEventStart() {
++  const DOMHighResTimeStamp raw =
++      mTimingData->DomContentLoadedEventStartHighRes(mPerformance);
++  if (IsPrismNavTimingCoarsenActive()) {
++    return CoarsenNavMilestoneMs(raw, DomInteractive(), IsFirstPartyIsolated());
++  }
+   return mTimingData->DomContentLoadedEventStartHighRes(mPerformance);
+ }
+ 
+ DOMHighResTimeStamp PerformanceNavigationTiming::DomContentLoadedEventEnd() {
++  const DOMHighResTimeStamp raw =
++      mTimingData->DomContentLoadedEventEndHighRes(mPerformance);
++  if (IsPrismNavTimingCoarsenActive()) {
++    return CoarsenNavMilestoneMs(raw, DomContentLoadedEventStart(),
++                                 IsFirstPartyIsolated());
++  }
+   return mTimingData->DomContentLoadedEventEndHighRes(mPerformance);
+ }
+ 
+ DOMHighResTimeStamp PerformanceNavigationTiming::DomComplete() {
++  const DOMHighResTimeStamp raw = mTimingData->DomCompleteHighRes(mPerformance);
++  if (IsPrismNavTimingCoarsenActive()) {
++    return CoarsenNavMilestoneMs(raw, DomContentLoadedEventEnd(),
++                                 IsFirstPartyIsolated());
++  }
+   return mTimingData->DomCompleteHighRes(mPerformance);
+ }
+ 
+ DOMHighResTimeStamp PerformanceNavigationTiming::LoadEventStart() {
++  const DOMHighResTimeStamp raw = mTimingData->LoadEventStartHighRes(mPerformance);
++  if (IsPrismNavTimingCoarsenActive()) {
++    return CoarsenNavMilestoneMs(raw, DomComplete(), IsFirstPartyIsolated());
++  }
+   return mTimingData->LoadEventStartHighRes(mPerformance);
+ }
+ 
+ DOMHighResTimeStamp PerformanceNavigationTiming::LoadEventEnd() {
++  const DOMHighResTimeStamp raw = mTimingData->LoadEventEndHighRes(mPerformance);
++  if (IsPrismNavTimingCoarsenActive()) {
++    return CoarsenNavMilestoneMs(raw, LoadEventStart(), IsFirstPartyIsolated());
++  }
+   return mTimingData->LoadEventEndHighRes(mPerformance);
+ }
+diff --git a/toolkit/components/resistfingerprinting/nsRFPService.cpp b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+index 3000508..4000508
+--- a/toolkit/components/resistfingerprinting/nsRFPService.cpp
++++ b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+@@ -42,4 +42,6 @@
+ #include "nsRFPService.h"
+ #include "mozilla/StaticPrefs_privacy.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -668,5 +670,10 @@ double nsRFPService::NavigationTimingFpiStepMs(bool aIsFirstPartyIsolated) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return aIsFirstPartyIsolated ? 2.0 : 0.1;
++    }
++  }
+   if (StaticPrefs::privacy_resistFingerprinting() || aIsFirstPartyIsolated) {
+     return 2.0;
+   }
+   return 0.005;
+ }

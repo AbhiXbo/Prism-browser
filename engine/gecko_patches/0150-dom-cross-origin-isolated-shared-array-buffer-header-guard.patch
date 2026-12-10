@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 150/150] dom/base + dom/workers: enforce CrossOriginIsolated and SharedArrayBuffer profile header consistency guard
+License: MIT OR Apache-2.0
+
+diff --git a/dom/base/nsGlobalWindowInner.cpp b/dom/base/nsGlobalWindowInner.cpp
+index 3000150..4000150
+--- a/dom/base/nsGlobalWindowInner.cpp
++++ b/dom/base/nsGlobalWindowInner.cpp
+@@ -46,4 +46,25 @@
+ #include "nsGlobalWindowInner.h"
+ #include "mozilla/dom/Document.h"
++#include "nsILoadInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool HasCoherentPrismIsolationHeaders(
++    const mozilla::dom::Document* aDoc) noexcept {
++  if (!aDoc) {
++    return false;
++  }
++  const auto coop = aDoc->GetCrossOriginOpenerPolicy();
++  const auto coep = aDoc->GetEmbedderPolicy();
++  const bool coopIsolated =
++      (coop == nsILoadInfo::OPENER_POLICY_SAME_ORIGIN_EMBEDDER_POLICY_REQUIRE_CORP);
++  const bool coepIsolated =
++      (coep == nsILoadInfo::EMBEDDER_POLICY_REQUIRE_CORP ||
++       coep == nsILoadInfo::EMBEDDER_POLICY_CREDENTIALLESS);
++  return coopIsolated && coepIsolated;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -6420,5 +6441,10 @@ bool nsGlobalWindowInner::CrossOriginIsolated() const {
+   if (!mDoc) {
+     return false;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    if (!HasCoherentPrismIsolationHeaders(mDoc)) {
++      return false;
++    }
++  }
+   return CrossOriginIsolatedInternal();
+ }
+diff --git a/dom/workers/WorkerPrivate.cpp b/dom/workers/WorkerPrivate.cpp
+index 3000250..4000250
+--- a/dom/workers/WorkerPrivate.cpp
++++ b/dom/workers/WorkerPrivate.cpp
+@@ -38,4 +38,5 @@
+ #include "WorkerPrivate.h"
+ #include "nsILoadInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -4812,5 +4813,14 @@ bool WorkerPrivate::CrossOriginIsolated() const {
+   if (!IsSecureContext()) {
+     return false;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    const auto coep = GetEmbedderPolicy();
++    const bool coepValid =
++        (coep == nsILoadInfo::EMBEDDER_POLICY_REQUIRE_CORP ||
++         coep == nsILoadInfo::EMBEDDER_POLICY_CREDENTIALLESS);
++    if (!coepValid || !mIsCrossOriginIsolated) {
++      return false;
++    }
++  }
+   return mIsCrossOriginIsolated;
+ }

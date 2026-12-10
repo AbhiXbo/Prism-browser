@@ -1,0 +1,91 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 341/345] net/dns: partition DNS host cache lookups and serialized cache restoration per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/dns/host_cache.cc b/net/dns/host_cache.cc
+index a0002ac..b0002ac 100644
+--- a/net/dns/host_cache.cc
++++ b/net/dns/host_cache.cc
+@@ -26,4 +26,6 @@
+ #include "net/dns/host_cache.h"
+ #include "net/base/network_anonymization_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -342,6 +344,24 @@ std::pair<const HostCache::Key*, HostCache::Entry*> HostCache::LookupInternal(
+     base::TimeTicks now,
+     bool ignore_secure) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string dns_cache_scope =
++          "prism_dns_host_cache:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)dns_cache_scope;
++      // Enforce strict NetworkAnonymizationKey partitioning on DNS host cache
++      // lookups so unpartitioned or transient contexts never reuse cached A/AAAA
++      // records across Prism profiles or top-level sites.
++      if (key.network_anonymization_key.IsEmpty() ||
++          key.network_anonymization_key.IsTransient()) {
++        return std::make_pair(nullptr, nullptr);
++      }
++      if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++        return std::make_pair(nullptr, nullptr);
++      }
++    }
++  }
+   if (caching_is_disabled()) {
+     return std::make_pair(nullptr, nullptr);
+   }
+@@ -918,5 +938,17 @@ bool HostCache::RestoreFromListValue(const base::Value::List& old_cache) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   // Do not restore entries if caching is disabled.
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string dns_restore_scope =
++          "prism_dns_restore_guard:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)dns_restore_scope;
++      // Prevent persisted host cache snapshots from leaking DNS resolution
++      // history across Prism profile launches or proxy boundary transitions.
++      Clear();
++      return true;
++    }
++  }
+   if (caching_is_disabled()) {
+     return false;
+   }
+diff --git a/net/dns/host_resolver_manager_request_impl.cc b/net/dns/host_resolver_manager_request_impl.cc
+index a0002ad..b0002ad 100644
+--- a/net/dns/host_resolver_manager_request_impl.cc
++++ b/net/dns/host_resolver_manager_request_impl.cc
+@@ -22,4 +22,6 @@
+ #include "net/dns/host_resolver_manager_request_impl.h"
+ #include "net/dns/host_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -188,5 +190,21 @@ int HostResolverManager::RequestImpl::DoResolve() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(!complete_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string resolver_scope =
++          "prism_dns_resolver_partition:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)resolver_scope;
++      // Disallow shared host-cache hits whenever the request lacks a valid,
++      // non-transient NetworkAnonymizationKey or routes DNS remotely via SOCKS5.
++      if (network_anonymization_key_.IsEmpty() ||
++          network_anonymization_key_.IsTransient() ||
++          (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns)) {
++        parameters_.cache_usage =
++            HostResolver::ResolveHostParameters::CacheUsage::DISALLOWED;
++      }
++    }
++  }
+   int rv = resolver_->ResolveLocally(
+       job_key_, ip_address_space_, parameters_.cache_usage,
+       parameters_.secure_dns_policy, parameters_.source, net_log_,

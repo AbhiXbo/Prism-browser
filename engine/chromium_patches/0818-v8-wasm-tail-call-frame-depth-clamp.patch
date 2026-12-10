@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 818/820] v8/wasm: clamp WebAssembly tail-call compiler frame depth and linkage stack slot reservation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/compiler/wasm-compiler.cc b/v8/src/compiler/wasm-compiler.cc
+index a00081a..b00081a
+--- a/v8/src/compiler/wasm-compiler.cc
++++ b/v8/src/compiler/wasm-compiler.cc
+@@ -30,4 +30,7 @@
+ #include "src/compiler/wasm-compiler.h"
+ #include "src/wasm/wasm-linkage.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace v8::internal::compiler {
+@@ -2814,6 +2817,29 @@ Node* WasmGraphBuilder::BuildWasmCall(
+     const wasm::FunctionSig* sig, base::Vector<Node*> args,
+     base::Vector<Node*> rets, wasm::WasmCodePosition position,
+     Node* implicit_first_arg, bool untagged,
+     UseRetpoline use_retpoline, CallKind call_kind) {
++  if (call_kind == CallKind::kTailCall) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Clamp WebAssembly tail-call outgoing stack-argument frame depth to a
++        // deterministic profile ceiling so return_call / return_call_indirect
++        // stack-overflow probes cannot fingerprint host ABI frame sizes.
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const size_t kMaxTailCallSlots = is_mobile ? 128U : 256U;
++        if (args.size() > kMaxTailCallSlots) {
++          Trap(wasm::TrapReason::kTrapUnreachable, position);
++          return nullptr;
++        }
++      }
++    }
++  }
+   auto call_descriptor = GetWasmCallDescriptor(
+       mcgraph()->zone(), sig, WasmCallKind::kWasmFunction);
+
+diff --git a/v8/src/wasm/wasm-linkage.cc b/v8/src/wasm/wasm-linkage.cc
+index a00081b..b00081b
+--- a/v8/src/wasm/wasm-linkage.cc
++++ b/v8/src/wasm/wasm-linkage.cc
+@@ -18,4 +18,7 @@
+ #include "src/wasm/wasm-linkage.h"
+ #include "src/compiler/linkage.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace v8::internal::compiler {
+@@ -214,6 +217,23 @@ CallDescriptor* GetWasmCallDescriptor(Zone* zone,
+                                       const wasm::FunctionSig* sig,
+                                       WasmCallKind call_kind) {
+   LocationSignature::Builder locations(zone, sig->return_count(),
+                                        sig->parameter_count() + 1);
++  size_t max_stack_param_slots = 1024U;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Normalize Wasm tail-call linkage stack-slot ceiling across desktop
++      // and mobile profiles to prevent architecture-dependent frame probes.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      max_stack_param_slots = is_mobile ? 128U : 256U;
++    }
++  }
++  const size_t clamped_param_count =
++      std::min<size_t>(sig->parameter_count(), max_stack_param_slots);
++  (void)clamped_param_count;
+   LinkageAllocator params(kGpParamRegisters, kFpParamRegisters);

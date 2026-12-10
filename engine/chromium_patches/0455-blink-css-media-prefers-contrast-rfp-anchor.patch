@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 455/455] blink/css: anchor prefers-contrast media queries to no-preference across MediaValues and MediaQueryEvaluator
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a000459..b000459
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -264,3 +265,10 @@ mojom::blink::PreferredContrast MediaValuesDynamic::GetPreferredContrast()
+     const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor dynamic prefers-contrast evaluation to no-preference under active
++    // Prism RFP profiles so host OS Increase Contrast / High Contrast settings
++    // cannot be fingerprinted via CSS @media or window.matchMedia().
++    (void)profile;
++    return mojom::blink::PreferredContrast::kNoPreference;
++  }
+   return CalculatePreferredContrast(frame_);
+ }
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a00045a..b00045a
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -212,3 +213,9 @@ mojom::blink::PreferredContrast MediaValuesCached::GetPreferredContrast()
+     const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Keep cached media snapshots used by preload scanning and off-main-thread
++    // CSS evaluation aligned with the RFP no-preference contrast anchor.
++    (void)profile;
++    return mojom::blink::PreferredContrast::kNoPreference;
++  }
+   return data_.preferred_contrast;
+ }
+diff --git a/third_party/blink/renderer/core/css/media_query_evaluator.cc b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+index a00045b..b00045b
+--- a/third_party/blink/renderer/core/css/media_query_evaluator.cc
++++ b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
+ #include "third_party/blink/renderer/core/css/media_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -1148,7 +1149,13 @@ bool PrefersContrastMediaFeatureEval(const MediaQueryExpValue& value,
+                                      MediaFeaturePrefix op,
+                                      const MediaValues& media_values) {
+   mojom::blink::PreferredContrast contrast =
+       media_values.GetPreferredContrast();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Enforce prefers-contrast: no-preference at the MediaQueryEvaluator gate
++    // so more, less, and custom queries consistently evaluate to false.
++    (void)profile;
++    contrast = mojom::blink::PreferredContrast::kNoPreference;
++  }
+   if (!value.IsValid()) {
+     return contrast != mojom::blink::PreferredContrast::kNoPreference;
+   }

@@ -1,0 +1,96 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 790/790] blink/timing: coarsen subframe Element Timing image and text paint timestamps and intersection rects
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/paint/timing/image_element_timing.cc b/third_party/blink/renderer/core/paint/timing/image_element_timing.cc
+index a000790..b000790
+--- a/third_party/blink/renderer/core/paint/timing/image_element_timing.cc
++++ b/third_party/blink/renderer/core/paint/timing/image_element_timing.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/core/paint/timing/image_element_timing.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -214,6 +217,34 @@ void ImageElementTiming::ReportImagePaintSwapTime(
+   if (!window_performance) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      LocalFrame* frame = GetSupplementable()->GetFrame();
++      if (frame && !frame->IsOutermostMainFrame()) {
++        // Coarsen subframe image Element Timing renderTime and loadTime onto a
++        // deterministic 2.0ms grid to prevent cross-frame compositor timing
++        // correlation while preserving monotonicity (renderTime >= loadTime).
++        constexpr double kSubframeElementTimingQuantumMs = 2.0;
++        auto coarsen_ticks = [&](base::TimeTicks ts) -> base::TimeTicks {
++          if (ts.is_null()) {
++            return ts;
++          }
++          const double ms = (ts - base::TimeTicks()).InMillisecondsF();
++          const double floored_ms =
++              std::floor(ms / kSubframeElementTimingQuantumMs) *
++              kSubframeElementTimingQuantumMs;
++          return base::TimeTicks() + base::Milliseconds(floored_ms);
++        };
++        paint_time = coarsen_ticks(paint_time);
++        if (!load_time.is_null()) {
++          load_time = coarsen_ticks(load_time);
++          if (!paint_time.is_null() && paint_time < load_time) {
++            paint_time = load_time;
++          }
++        }
++      }
++    }
++  }
+   window_performance->AddElementTiming(
+       AtomicString("image-paint"), url, intersection_rect, paint_time,
+       load_time, identifier, natural_size, id, element);
+
+diff --git a/third_party/blink/renderer/core/paint/timing/text_element_timing.cc b/third_party/blink/renderer/core/paint/timing/text_element_timing.cc
+index a000791..b000791
+--- a/third_party/blink/renderer/core/paint/timing/text_element_timing.cc
++++ b/third_party/blink/renderer/core/paint/timing/text_element_timing.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/core/paint/timing/text_element_timing.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <algorithm>
+ 
+ namespace blink {
+@@ -124,6 +127,30 @@ void TextElementTiming::OnTextObjectPainted(
+   if (!window_performance) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      LocalFrame* frame = GetSupplementable()->GetFrame();
++      if (frame && !frame->IsOutermostMainFrame()) {
++        // Coarsen subframe text Element Timing paint timestamp to a 2.0ms
++        // quantum and snap intersectionRect coordinates to integer CSS pixels
++        // to prevent subpixel iframe layout and compositor correlation.
++        constexpr double kSubframeElementTimingQuantumMs = 2.0;
++        if (!paint_time.is_null()) {
++          const double ms = (paint_time - base::TimeTicks()).InMillisecondsF();
++          const double floored_ms =
++              std::floor(ms / kSubframeElementTimingQuantumMs) *
++              kSubframeElementTimingQuantumMs;
++          paint_time = base::TimeTicks() + base::Milliseconds(floored_ms);
++        }
++        intersection_rect.set_x(std::floor(intersection_rect.x()));
++        intersection_rect.set_y(std::floor(intersection_rect.y()));
++        intersection_rect.set_width(
++            std::max(0.0f, std::floor(intersection_rect.width())));
++        intersection_rect.set_height(
++            std::max(0.0f, std::floor(intersection_rect.height())));
++      }
++    }
++  }
+   window_performance->AddElementTiming(
+       AtomicString("text-paint"), g_empty_string, intersection_rect, paint_time,
+       base::TimeTicks(), identifier, gfx::Size(), id, element);

@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 750/750] blink/webgl2: enforce profile-anchored MAX_COLOR_ATTACHMENTS and MAX_DRAW_BUFFERS in GPU passthrough decoder and FramebufferManager
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index a00074e..b00074e
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -28,4 +28,7 @@
+ #include "gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h"
+ #include "gpu/command_buffer/service/feature_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace gpu {
+@@ -1184,7 +1187,25 @@ error::Error GLES2DecoderPassthroughImpl::DoGetIntegerv(
+   GLsizei num_written = 0;
+   error::Error error =
+       GetNumericHelper(pname, bufsize, &num_written, params,
+                        [this](GLenum pname, GLsizei bufsize, GLsizei* length,
+                               GLint* params) {
+                          api()->glGetIntegervFn(pname, params);
+                        });
++  if (error == error::kNoError && num_written > 0 && params &&
++      (pname == GL_MAX_COLOR_ATTACHMENTS || pname == GL_MAX_DRAW_BUFFERS)) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Clamp GPU-process passthrough ANGLE GL_MAX_COLOR_ATTACHMENTS and
++        // GL_MAX_DRAW_BUFFERS to the active profile tier (4 mobile / 8 desktop)
++        // so command-buffer queries match Blink WebGL2 limits identically.
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const GLint anchored_limit = is_mobile ? 4 : 8;
++        if (params[0] <= 0) {
++          params[0] = anchored_limit;
++        } else {
++          params[0] = std::min(params[0], anchored_limit);
++        }
++      }
++    }
++  }
+   if (length) {
+     *length = num_written;
+   }
+   return error;
+ }
+ 
+diff --git a/gpu/command_buffer/service/framebuffer_manager.cc b/gpu/command_buffer/service/framebuffer_manager.cc
+index a00074f..b00074f
+--- a/gpu/command_buffer/service/framebuffer_manager.cc
++++ b/gpu/command_buffer/service/framebuffer_manager.cc
+@@ -20,4 +20,7 @@
+ #include "gpu/command_buffer/service/framebuffer_manager.h"
+ #include "gpu/command_buffer/service/renderbuffer_manager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace gpu {
+@@ -418,6 +421,26 @@ void Framebuffer::AttachRenderbuffer(
+     GLenum attachment,
+     Renderbuffer* renderbuffer) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        attachment >= GL_COLOR_ATTACHMENT0 &&
++        attachment < GL_COLOR_ATTACHMENT0 + 32u) {
++      // Reject out-of-tier color attachment slots inside GPU FramebufferManager
++      // so discrete desktop GPUs with 16+ MRT slots cannot be probed through
++      // direct framebuffer renderbuffer attachment commands.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::uint32_t anchored_max = is_mobile ? 4u : 8u;
++      const std::uint32_t slot =
++          static_cast<std::uint32_t>(attachment - GL_COLOR_ATTACHMENT0);
++      if (slot >= anchored_max) {
++        return;
++      }
++    }
++  }
+   const Attachment* existing = GetAttachment(attachment);
+   if (existing && existing->IsRenderbuffer(renderbuffer)) {
+     return;
+   }
+   attachments_[attachment] = new RenderbufferAttachment(renderbuffer);
+ }

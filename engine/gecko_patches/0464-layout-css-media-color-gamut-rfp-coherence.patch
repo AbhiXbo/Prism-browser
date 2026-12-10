@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 464/465] toolkit/resistfingerprinting + dom/base: align CSS color-gamut RFP evaluation and MediaQueryList updates with active Prism display profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/toolkit/components/resistfingerprinting/nsRFPService.cpp b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+index 3000464..4000464
+--- a/toolkit/components/resistfingerprinting/nsRFPService.cpp
++++ b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+@@ -38,4 +38,31 @@
+ #include "nsRFPService.h"
+ #include "mozilla/StaticPrefs_privacy.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++enum class PrismRfpColorGamutAnchor : std::uint8_t {
++  kSrgb = 0,
++  kP3 = 1,
++};
++
++[[nodiscard]] PrismRfpColorGamutAnchor ResolvePrismRfpColorGamut(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return (aProfile.dpr >= 2.0) ? PrismRfpColorGamutAnchor::kP3
++                                   : PrismRfpColorGamutAnchor::kSrgb;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kUnknown:
++    default:
++      return PrismRfpColorGamutAnchor::kSrgb;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1264,6 +1291,14 @@ StyleColorGamut nsRFPService::GetSpoofedColorGamut(
+     const dom::Document* aDocument) {
+   if (!aDocument) {
+     return StyleColorGamut::Srgb;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (aDocument->ShouldResistFingerprinting(RFPTarget::ColorGamut)) {
++      const auto anchor = ResolvePrismRfpColorGamut(*profile);
++      return (anchor == PrismRfpColorGamutAnchor::kP3)
++                 ? StyleColorGamut::P3
++                 : StyleColorGamut::Srgb;
++    }
++  }
+   return StyleColorGamut::Srgb;
+ }
+diff --git a/dom/base/MediaQueryList.cpp b/dom/base/MediaQueryList.cpp
+index 3000564..4000564
+--- a/dom/base/MediaQueryList.cpp
++++ b/dom/base/MediaQueryList.cpp
+@@ -24,4 +24,6 @@
+ #include "mozilla/dom/MediaQueryList.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -148,6 +150,18 @@ void MediaQueryList::RecomputeMatches() {
+   if (!mDocument || !mMediaList) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (mHasColorGamutFeature &&
++        mDocument->ShouldResistFingerprinting(RFPTarget::ColorGamut)) {
++      const bool allowWideP3 =
++          (profile->os_family_enum == prism::OsFamily::kMacOS ||
++           profile->os_family_enum == prism::OsFamily::kIOS) &&
++          profile->dpr >= 2.0;
++      mMatches = EvaluateColorGamutForProfile(mMediaList, allowWideP3);
++      mMatchesValid = true;
++      return;
++    }
++  }
+   mMatches = mMediaList->Matches(*mDocument);
+   mMatchesValid = true;
+ }

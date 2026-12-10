@@ -1,0 +1,59 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 278/280] storage/shared_worker: isolate SharedWorker host matching and instance scope per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/worker_host/shared_worker_service_impl.cc b/content/browser/worker_host/shared_worker_service_impl.cc
+index a000222..b000222 100644
+--- a/content/browser/worker_host/shared_worker_service_impl.cc
++++ b/content/browser/worker_host/shared_worker_service_impl.cc
+@@ -24,4 +24,5 @@
+ #include "content/browser/worker_host/shared_worker_service_impl.h"
+ #include "content/browser/worker_host/shared_worker_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace content {
+@@ -312,7 +313,17 @@ SharedWorkerHost* SharedWorkerServiceImpl::FindMatchingSharedWorkerHost(
+     const GURL& url,
+     const std::string& name,
+     const blink::StorageKey& storage_key,
+     const blink::mojom::SharedWorkerSameSiteCookies same_site_cookies) {
++  std::string active_profile_id;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    active_profile_id = profile->profile_id;
++  }
+   for (const auto& host : worker_hosts_) {
++    if (!active_profile_id.empty() &&
++        host->prism_profile_id() != active_profile_id) {
++      // Prevent SharedWorker host coalescing across distinct Prism profiles.
++      continue;
++    }
+     if (host->instance().Matches(url, name, storage_key, same_site_cookies)) {
+       return host.get();
+     }
+   }
+
+diff --git a/content/browser/worker_host/shared_worker_instance.cc b/content/browser/worker_host/shared_worker_instance.cc
+index a000223..b000223 100644
+--- a/content/browser/worker_host/shared_worker_instance.cc
++++ b/content/browser/worker_host/shared_worker_instance.cc
+@@ -16,4 +16,5 @@
+ #include "content/browser/worker_host/shared_worker_instance.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace content {
+@@ -84,6 +85,15 @@ bool SharedWorkerInstance::Matches(
+     const std::string& name,
+     const blink::StorageKey& storage_key,
+     const blink::mojom::SharedWorkerSameSiteCookies same_site_cookies) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        prism_profile_id_ != profile->profile_id) {
++      // Reject cross-profile SharedWorker instance reuse even on matching
++      // origin, script URL, and worker name.
++      return false;
++    }
++  }
+   if (storage_key_ != storage_key || name_ != name) {
+     return false;
+   }

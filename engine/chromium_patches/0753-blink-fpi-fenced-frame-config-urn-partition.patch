@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 753/755] blink/fpi: partition Fenced Frame config urn:uuid mapping resolution and browser frame navigation under Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/fenced_frame/fenced_frame_url_mapping.cc b/content/browser/fenced_frame/fenced_frame_url_mapping.cc
+index a000755..b000755
+--- a/content/browser/fenced_frame/fenced_frame_url_mapping.cc
++++ b/content/browser/fenced_frame/fenced_frame_url_mapping.cc
+@@ -22,4 +22,7 @@
+ #include "content/browser/fenced_frame/fenced_frame_url_mapping.h"
+ #include "third_party/blink/public/common/fenced_frame/fenced_frame_utils.h"
++#include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -318,7 +321,33 @@ std::optional<FencedFrameProperties>
+ FencedFrameURLMapping::ConvertFencedFrameURNToURL(
+     const GURL& urn_uuid,
+     MappingResultObserver* observer) {
+   DCHECK(blink::IsValidUrnUuidURL(urn_uuid));
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string urn_scope =
++          "prism_fpi_fenced_frame_urn_resolve:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)urn_scope;
++      // Enforce strict First-Party Isolation on FencedFrameURLMapping URN
++      // resolution: deny resolving opaque urn:uuid entries that carry
++      // cross-site auction/shared-storage payloads or pending mappings.
++      auto pending_it = pending_urn_uuid_to_url_map_.find(urn_uuid);
++      if (pending_it != pending_urn_uuid_to_url_map_.end()) {
++        return std::nullopt;
++      }
++      auto it = urn_uuid_to_url_map_.find(urn_uuid);
++      if (it == urn_uuid_to_url_map_.end() ||
++          !it->second.mapped_url().has_value()) {
++        return std::nullopt;
++      }
++      const GURL& resolved_url =
++          it->second.mapped_url()->GetValueIgnoringVisibility();
++      const net::SchemefulSite resolved_site(resolved_url);
++      if (resolved_site.opaque() || it->second.has_fenced_frame_reporting()) {
++        return std::nullopt;
++      }
++    }
++  }
+   auto pending_it = pending_urn_uuid_to_url_map_.find(urn_uuid);
+   if (pending_it != pending_urn_uuid_to_url_map_.end()) {
+     if (observer) {
+
+diff --git a/content/browser/fenced_frame/fenced_frame.cc b/content/browser/fenced_frame/fenced_frame.cc
+index a000756..b000756
+--- a/content/browser/fenced_frame/fenced_frame.cc
++++ b/content/browser/fenced_frame/fenced_frame.cc
+@@ -26,4 +26,7 @@
+ #include "content/browser/fenced_frame/fenced_frame.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
++#include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -164,7 +167,31 @@ void FencedFrame::Navigate(
+     const GURL& url,
+     base::TimeTicks navigation_start_time,
+     const std::optional<std::u16string>& embedder_shared_storage_context) {
+   GURL validated_fenced_frame_url = url;
++  std::optional<std::u16string> effective_shared_storage_context =
++      embedder_shared_storage_context;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string nav_scope =
++          "prism_fpi_fenced_frame_urn_nav:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)nav_scope;
++      // Partition FencedFrame::Navigate strictly to first-party non-opaque
++      // contexts under active Prism FPI: block opaque urn:uuid navigations
++      // and strip embedder Shared Storage context across frame boundaries.
++      effective_shared_storage_context = std::nullopt;
++      if (blink::IsValidUrnUuidURL(validated_fenced_frame_url)) {
++        return;
++      }
++      const net::SchemefulSite embedder_site(
++          owner_render_frame_host_->GetLastCommittedOrigin());
++      const net::SchemefulSite target_site(validated_fenced_frame_url);
++      if (embedder_site.opaque() || target_site.opaque() ||
++          embedder_site != target_site) {
++        return;
++      }
++    }
++  }
+   if (!blink::IsValidFencedFrameURL(validated_fenced_frame_url) &&
+       !blink::IsValidUrnUuidURL(validated_fenced_frame_url)) {
+     return;
+@@ -192,5 +218,5 @@ void FencedFrame::Navigate(
+   frame_tree_->controller().LoadURLWithParams(load_url_params);
+-  if (embedder_shared_storage_context.has_value()) {
++  if (effective_shared_storage_context.has_value()) {
+     frame_tree_->root()->SetFencedFrameSharedStorageContext(
+-        *embedder_shared_storage_context);
++        *effective_shared_storage_context);
+   }

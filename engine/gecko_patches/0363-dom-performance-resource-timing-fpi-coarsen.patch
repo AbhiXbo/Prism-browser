@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 363/365] dom/performance: coarsen PerformanceResourceTiming timestamps and zero cross-origin transfer sizes under FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceResourceTiming.cpp b/dom/performance/PerformanceResourceTiming.cpp
+index 3000363..4000363
+--- a/dom/performance/PerformanceResourceTiming.cpp
++++ b/dom/performance/PerformanceResourceTiming.cpp
+@@ -24,4 +24,23 @@
+ #include "PerformanceResourceTiming.h"
+ #include "mozilla/dom/PerformanceTiming.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++DOMHighResTimeStamp CoarsenPrismResourceTimingMs(
++    DOMHighResTimeStamp aRawMs,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  const double quantumMs = isMobile ? 1.0 : 0.1;
++  return std::floor(aRawMs / quantumMs) * quantumMs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -188,3 +207,8 @@ DOMHighResTimeStamp PerformanceResourceTiming::FetchStart() const {
+   const DOMHighResTimeStamp raw = mTimingData->FetchStartHighRes(mPerformance);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return CoarsenPrismResourceTimingMs(raw, *profile);
++    }
++  }
+   return raw;
+ }
+@@ -316,3 +340,8 @@ DOMHighResTimeStamp PerformanceResourceTiming::ResponseEnd() const {
+   const DOMHighResTimeStamp raw = mTimingData->ResponseEndHighRes(mPerformance);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return CoarsenPrismResourceTimingMs(raw, *profile);
++    }
++  }
+   return raw;
+ }
+@@ -382,5 +411,10 @@ uint64_t PerformanceResourceTiming::TransferSize() const {
+   if (!TimingAllowedForCaller()) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !mTimingData->IsSameOriginWithFirstParty()) {
++      return 0;
++    }
++  }
+   return mTimingData->TransferSize();
+ }
+diff --git a/dom/performance/PerformanceTiming.cpp b/dom/performance/PerformanceTiming.cpp
+index 3000463..4000463
+--- a/dom/performance/PerformanceTiming.cpp
++++ b/dom/performance/PerformanceTiming.cpp
+@@ -28,4 +28,6 @@
+ #include "PerformanceTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace mozilla::dom {
+@@ -412,4 +414,13 @@ DOMHighResTimeStamp PerformanceTiming::TimeStampToDOMHighRes(
+     TimeStamp aStamp) const {
+   const DOMHighResTimeStamp raw = TimeStampToDOMHighResInternal(aStamp);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && std::isfinite(raw) && raw > 0.0) {
++      const bool isMobile =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS);
++      const double quantumMs = isMobile ? 1.0 : 0.1;
++      return std::floor(raw / quantumMs) * quantumMs;
++    }
++  }
+   return raw;
+ }

@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 694/695] blink/fpi: enforce Reporting-Endpoints and NEL First-Party Isolation partition and cross-origin leak suppression
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/reporting/reporting_header_parser.cc b/net/reporting/reporting_header_parser.cc
+index a000697..b000697
+--- a/net/reporting/reporting_header_parser.cc
++++ b/net/reporting/reporting_header_parser.cc
+@@ -20,4 +20,7 @@
+ #include "net/reporting/reporting_header_parser.h"
+ #include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <vector>
+ 
+ namespace net {
+@@ -312,6 +315,31 @@ void ReportingHeaderParser::ProcessParsedReportingEndpointsHeader(
+     const NetworkAnonymizationKey& network_anonymization_key,
+     const url::Origin& origin,
+     std::map<std::string, std::string> parsed_header) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_reporting_endpoints:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Enforce strict First-Party Isolation on Reporting-Endpoints headers:
++      // reject transient/empty NAKs and strip any endpoint URL whose site
++      // differs from the active top-frame first-party site.
++      if (network_anonymization_key.IsEmpty() ||
++          network_anonymization_key.IsTransient() ||
++          !network_anonymization_key.GetTopFrameSite().has_value()) {
++        return;
++      }
++      const SchemefulSite& top_site =
++          network_anonymization_key.GetTopFrameSite().value();
++      if (SchemefulSite(origin) != top_site) {
++        return;
++      }
++      std::erase_if(parsed_header, [&](const auto& entry) {
++        const GURL endpoint_url(entry.second);
++        return !endpoint_url.is_valid() || SchemefulSite(endpoint_url) != top_site;
++      });
++    }
++  }
+   std::vector<ReportingEndpoint> parsed_endpoints;
+   for (const auto& [name, url_str] : parsed_header) {
+     GURL endpoint_url(url_str);
+
+diff --git a/net/network_error_logging/network_error_logging_service.cc b/net/network_error_logging/network_error_logging_service.cc
+index a000698..b000698
+--- a/net/network_error_logging/network_error_logging_service.cc
++++ b/net/network_error_logging/network_error_logging_service.cc
+@@ -24,4 +24,6 @@
+ #include "net/network_error_logging/network_error_logging_service.h"
+ #include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -218,7 +220,27 @@ void NetworkErrorLoggingServiceImpl::OnHeader(
+     const NetworkAnonymizationKey& network_anonymization_key,
+     const url::Origin& origin,
+     const IPAddress& received_ip_address,
+     const std::string& value) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string nel_scope =
++          "prism_fpi_nel_header_partition:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)nel_scope;
++      // Suppress cross-origin NEL policy registration leaks by requiring a
++      // non-transient NetworkAnonymizationKey whose top-frame first-party site
++      // strictly matches the responding origin.
++      if (network_anonymization_key.IsEmpty() ||
++          network_anonymization_key.IsTransient() ||
++          !network_anonymization_key.GetTopFrameSite().has_value()) {
++        return;
++      }
++      if (SchemefulSite(origin) !=
++          network_anonymization_key.GetTopFrameSite().value()) {
++        return;
++      }
++    }
++  }
+   if (!IsInitialized()) {
+     return;
+   }

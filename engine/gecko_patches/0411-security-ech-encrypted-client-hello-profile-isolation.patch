@@ -1,0 +1,125 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 411/415] security/manager/ssl + netwerk/protocol/http: enforce active Prism profile isolation for Encrypted Client Hello (ECH) retry state and TLS connection pooling
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/manager/ssl/nsNSSSocketInfo.cpp b/security/manager/ssl/nsNSSSocketInfo.cpp
+index 3000411..4000411
+--- a/security/manager/ssl/nsNSSSocketInfo.cpp
++++ b/security/manager/ssl/nsNSSSocketInfo.cpp
+@@ -28,4 +28,35 @@
+ #include "nsNSSSocketInfo.h"
+ #include "nsNSSIOLayer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismEchTlsScopeKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_ech_tls:");
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return key;
++}
++
++bool IsUnpartitionedRemoteDnsEchSocket(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++           aOriginAttributes.mPartitionKey.IsEmpty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -412,4 +443,20 @@ nsresult nsNSSSocketInfo::SetEchConfig(const nsACString& aEchConfig) {
+   MutexAutoLock lock(mMutex);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const OriginAttributes& oa = GetOriginAttributes();
++      if (IsUnpartitionedRemoteDnsEchSocket(*profile, oa)) {
++        mEchConfig.Truncate();
++        return NS_ERROR_ABORT;
++      }
++      const nsAutoCString expectedScope =
++          BuildPrismEchTlsScopeKey(*profile, oa);
++      if (!mPrismEchScopeKey.IsEmpty() && mPrismEchScopeKey != expectedScope) {
++        mEchConfig.Truncate();
++        return NS_ERROR_ABORT;
++      }
++      mPrismEchScopeKey.Assign(expectedScope);
++    }
++  }
+   mEchConfig.Assign(aEchConfig);
+   return NS_OK;
+ }
+@@ -436,4 +483,14 @@ nsresult nsNSSSocketInfo::GetEchRetryConfig(nsACString& aRetryConfig) {
+   MutexAutoLock lock(mMutex);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const nsAutoCString expectedScope =
++          BuildPrismEchTlsScopeKey(*profile, GetOriginAttributes());
++      if (mPrismEchScopeKey.IsEmpty() || mPrismEchScopeKey != expectedScope) {
++        aRetryConfig.Truncate();
++        return NS_ERROR_NOT_AVAILABLE;
++      }
++    }
++  }
+   aRetryConfig.Assign(mEchRetryConfig);
+   return NS_OK;
+ }
+diff --git a/netwerk/protocol/http/nsHttpConnectionInfo.cpp b/netwerk/protocol/http/nsHttpConnectionInfo.cpp
+index 3000511..4000511
+--- a/netwerk/protocol/http/nsHttpConnectionInfo.cpp
++++ b/netwerk/protocol/http/nsHttpConnectionInfo.cpp
+@@ -24,4 +24,25 @@
+ #include "nsHttpConnectionInfo.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismEchConnectionTag(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoCString tag;
++  tag.AssignLiteral("prism_ech_conn:");
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  tag.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return tag;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -292,5 +313,13 @@ void nsHttpConnectionInfo::BuildHashKey() {
+   if (!mEchConfig.IsEmpty()) {
+     mHashKey.AppendLiteral("~ECH");
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        const nsAutoCString echTag =
++            BuildPrismEchConnectionTag(*profile, mOriginAttributes);
++        mHashKey.Append('~');
++        mHashKey.Append(echTag);
++      }
++    }
+   }
+   mHashKey.Append(mOrigin);
+ }

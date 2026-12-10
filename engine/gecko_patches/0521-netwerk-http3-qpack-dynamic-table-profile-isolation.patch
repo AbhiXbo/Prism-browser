@@ -1,0 +1,131 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 521/525] netwerk/protocol/http: isolate HTTP/3 QPACK dynamic table per Prism profile and FPI partition
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000521..4000521
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -36,4 +36,44 @@
+ #include "Http3Session.h"
+ #include "Http3Stream.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismIsolatedQpackCapacityBytes = 0;
++constexpr uint64_t kPrismIsolatedQpackBlockedStreams = 0;
++
++nsAutoCString BuildPrismQpackPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_h3_qpack:");
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  return key;
++}
++
++[[nodiscard]] bool ShouldDisableQpackDynamicTable(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return true;
++  }
++  return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++         aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -268,6 +308,24 @@ nsresult Http3Session::Init(const nsHttpConnectionInfo* aConnInfo,
+   uint64_t qpackTableSize = StaticPrefs::network_http_http3_default_qpack_table_size();
+   uint64_t qpackBlockedStreams =
+       StaticPrefs::network_http_http3_default_max_blocked_streams();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const OriginAttributes& oa = aConnInfo->GetOriginAttributes();
++      const nsAutoCString partitionKey =
++          BuildPrismQpackPartitionKey(*profile, oa);
++      if (!mPrismQpackPartitionKey.IsEmpty() &&
++          mPrismQpackPartitionKey != partitionKey) {
++        ResetQpackDynamicTableState();
++      }
++      mPrismQpackPartitionKey.Assign(partitionKey);
++      if (ShouldDisableQpackDynamicTable(*profile, oa)) {
++        qpackTableSize = kPrismIsolatedQpackCapacityBytes;
++        qpackBlockedStreams = kPrismIsolatedQpackBlockedStreams;
++      } else {
++        qpackTableSize = std::min<uint64_t>(qpackTableSize, 4096u);
++      }
++    }
++  }
+   return InitializeNeqoQpackSession(aConnInfo, qpackTableSize,
+                                     qpackBlockedStreams);
+ }
+diff --git a/netwerk/protocol/http/Http3Stream.cpp b/netwerk/protocol/http/Http3Stream.cpp
+index 3000621..4000621
+--- a/netwerk/protocol/http/Http3Stream.cpp
++++ b/netwerk/protocol/http/Http3Stream.cpp
+@@ -24,4 +24,29 @@
+ #include "Http3Stream.h"
+ #include "Http3Session.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoCString BuildStreamQpackScopeKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_h3_qpack:");
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -184,5 +209,17 @@ nsresult Http3Stream::TryActivating() {
+   if (!mSession || !mTransaction) {
+     return NS_ERROR_UNEXPECTED;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const OriginAttributes& txOA =
++          mTransaction->ConnectionInfo()->GetOriginAttributes();
++      const nsAutoCString streamScope =
++          BuildStreamQpackScopeKey(*profile, txOA);
++      if (!mSession->MatchesQpackPartitionKey(streamScope)) {
++        mSession->ResetQpackDynamicTableState();
++        return NS_ERROR_NET_RESET;
++      }
++    }
++  }
+   return EncodeAndSendHeaders();
+ }

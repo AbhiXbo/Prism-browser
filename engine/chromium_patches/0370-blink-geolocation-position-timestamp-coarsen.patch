@@ -1,0 +1,66 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 370/370] blink/geolocation: coarsen GeolocationPosition timestamps to deterministic 1-second boundaries per active profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/geolocation/geo_notifier.cc b/third_party/blink/renderer/modules/geolocation/geo_notifier.cc
+index a0002d8..b0002d8
+--- a/third_party/blink/renderer/modules/geolocation/geo_notifier.cc
++++ b/third_party/blink/renderer/modules/geolocation/geo_notifier.cc
+@@ -14,4 +14,6 @@
+ #include "third_party/blink/renderer/modules/geolocation/geo_notifier.h"
+ #include "third_party/blink/renderer/modules/geolocation/geoposition.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -64,5 +66,20 @@ void GeoNotifier::RunSuccessCallback(Geoposition* position) {
+   if (!success_callback_ || !position) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      constexpr std::uint64_t kCoarsenStepMs = 1000ULL;
++      const std::uint64_t raw_ts =
++          static_cast<std::uint64_t>(position->timestamp());
++      const std::uint64_t coarsened_ts =
++          (raw_ts / kCoarsenStepMs) * kCoarsenStepMs;
++      // Deliver a Geoposition whose EpochTimeStamp is rounded down to a
++      // 1000 ms boundary to suppress high-resolution OS clock leakage.
++      auto* coarsened_position = MakeGarbageCollected<Geoposition>(
++          position->coords(), static_cast<EpochTimeStamp>(coarsened_ts));
++      success_callback_->InvokeAndReportException(nullptr, coarsened_position);
++      return;
++    }
++  }
+   success_callback_->InvokeAndReportException(nullptr, position);
+ }
+diff --git a/third_party/blink/renderer/modules/geolocation/geoposition.h b/third_party/blink/renderer/modules/geolocation/geoposition.h
+index a0002d9..b0002d9
+--- a/third_party/blink/renderer/modules/geolocation/geoposition.h
++++ b/third_party/blink/renderer/modules/geolocation/geoposition.h
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/modules/geolocation/geolocation_coordinates.h"
+ #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -42,4 +44,17 @@ class MODULES_EXPORT Geoposition final : public ScriptWrappable {
+   GeolocationCoordinates* coords() const { return coordinates_.Get(); }
+-  EpochTimeStamp timestamp() const { return timestamp_; }
++  EpochTimeStamp timestamp() const {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        constexpr std::uint64_t kCoarsenStepMs = 1000ULL;
++        const std::uint64_t raw_ts =
++            static_cast<std::uint64_t>(timestamp_);
++        // Keep direct GeolocationPosition.timestamp reads coarsened to
++        // 1000 ms boundaries across getCurrentPosition and watchPosition.
++        return static_cast<EpochTimeStamp>(
++            (raw_ts / kCoarsenStepMs) * kCoarsenStepMs);
++      }
++    }
++    return timestamp_;
++  }
+ 
+  private:

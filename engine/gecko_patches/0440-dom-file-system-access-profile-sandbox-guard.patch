@@ -1,0 +1,122 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 440/440] dom/fs: enforce active Prism profile sandbox boundary on File System Access writable and sync handles
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/fs/api/FileSystemFileHandle.cpp b/dom/fs/api/FileSystemFileHandle.cpp
+index 3000440..4000440
+--- a/dom/fs/api/FileSystemFileHandle.cpp
++++ b/dom/fs/api/FileSystemFileHandle.cpp
+@@ -22,4 +22,29 @@
+ #include "mozilla/dom/FileSystemFileHandle.h"
+ #include "mozilla/dom/Promise.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismFsSandboxGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsHandleBoundToActiveProfile(
++    std::string_view aHandleProfileId,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string_view activeId = !aProfile.profile_id.empty()
++                                        ? std::string_view(aProfile.profile_id)
++                                        : std::string_view(aProfile.anchor_id);
++  if (activeId.empty()) {
++    return true;
++  }
++  return !aHandleProfileId.empty() && aHandleProfileId == activeId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,6 +137,15 @@ already_AddRefed<Promise> FileSystemFileHandle::CreateWritable(
+   RefPtr<Promise> promise = Promise::Create(mOwner, aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (IsPrismFsSandboxGuardActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!IsHandleBoundToActiveProfile(mProfileSandboxId, *profile)) {
++        promise->MaybeRejectWithSecurityError(
++            "FileSystemFileHandle writable stream blocked outside active profile sandbox");
++        return promise.forget();
++      }
++    }
++  }
+   return CreateWritableInternal(promise, aOptions);
+ }
+@@ -168,6 +202,15 @@ already_AddRefed<Promise> FileSystemFileHandle::CreateSyncAccessHandle(
+   RefPtr<Promise> promise = Promise::Create(mOwner, aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (IsPrismFsSandboxGuardActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!IsHandleBoundToActiveProfile(mProfileSandboxId, *profile)) {
++        promise->MaybeRejectWithSecurityError(
++            "FileSystemFileHandle sync access blocked outside active profile sandbox");
++        return promise.forget();
++      }
++    }
++  }
+   return CreateSyncAccessHandleInternal(promise);
+ }
+diff --git a/dom/fs/parent/FileSystemManagerParent.cpp b/dom/fs/parent/FileSystemManagerParent.cpp
+index 3000540..4000540
+--- a/dom/fs/parent/FileSystemManagerParent.cpp
++++ b/dom/fs/parent/FileSystemManagerParent.cpp
+@@ -22,4 +22,27 @@
+ #include "mozilla/dom/FileSystemManagerParent.h"
+ #include "nsString.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool HasDisallowedSandboxPathToken(
++    std::string_view aRelativePath) noexcept {
++  if (aRelativePath.empty()) {
++    return false;
++  }
++  if (aRelativePath.front() == '/' || aRelativePath.front() == '\\') {
++    return true;
++  }
++  if (aRelativePath.find('\0') != std::string_view::npos) {
++    return true;
++  }
++  if (aRelativePath.find("..") != std::string_view::npos) {
++    return true;
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::fs {
+@@ -244,5 +267,18 @@ nsresult FileSystemManagerParent::ValidateProfileSandboxBoundary(
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (HasDisallowedSandboxPathToken(aRelativePathUtf8)) {
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      const std::string_view activeId = !profile->profile_id.empty()
++                                            ? std::string_view(profile->profile_id)
++                                            : std::string_view(profile->anchor_id);
++      if (!aOriginProfileId.empty() && aOriginProfileId != activeId) {
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++    }
++  }
+   if (aOriginKey.IsEmpty()) {
+     return NS_ERROR_INVALID_ARG;
+   }
+   return NS_OK;
+ }

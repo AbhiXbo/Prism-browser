@@ -1,0 +1,52 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 628/630] blink/css: anchor CSS prefers-reduced-motion media query evaluation to active OS profile baseline in MediaValues and MediaValuesDynamic
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index a00062a..b00062a
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -24,4 +24,5 @@
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -348,6 +349,14 @@ bool MediaValues::CalculatePrefersReducedMotion(LocalFrame* frame) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor static MediaValues prefers-reduced-motion resolution to the
++      // active OS profile baseline (no-preference / false) so host OS
++      // accessibility motion toggles cannot be probed via CSS media queries.
++      return false;
++    }
++  }
+   DCHECK(frame);
+   if (const Settings* settings = frame->GetSettings()) {
+     return settings->GetPrefersReducedMotion();
+   }
+   return false;
+ }
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a00062b..b00062b
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -16,4 +16,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -214,3 +215,10 @@ bool MediaValuesDynamic::PrefersReducedMotion() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp dynamic window.matchMedia("(prefers-reduced-motion: reduce)")
++      // evaluations to the active OS profile anchor (no-preference).
++      return false;
++    }
++  }
+   return CalculatePrefersReducedMotion(frame_);
+ }
+ 

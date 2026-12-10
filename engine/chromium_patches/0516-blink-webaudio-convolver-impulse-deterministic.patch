@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 516/520] blink/webaudio: enforce deterministic ConvolverNode FFT impulse normalization per Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/reverb.cc b/third_party/blink/renderer/platform/audio/reverb.cc
+index a000516..b000516
+--- a/third_party/blink/renderer/platform/audio/reverb.cc
++++ b/third_party/blink/renderer/platform/audio/reverb.cc
+@@ -26,4 +26,7 @@
+ #include "third_party/blink/renderer/platform/audio/reverb.h"
+ #include "third_party/blink/renderer/platform/audio/audio_bus.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -68,5 +71,32 @@ float CalculateNormalizationScale(AudioBus* response) {
+   // Scale the impulse response by the inverse RMS power so convolution
+   // maintains nominal unity loudness.
+   float scale = 1.0f / std::sqrt(power);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->audio_seed != 0) {
++      // Quantize ConvolverNode FFT impulse normalization scale onto a
++      // deterministic 1e-6 grid with a profile-seeded micro-offset to
++      // eliminate cross-CPU FMA/SIMD summation drift.
++      constexpr float kNormQuantum = 1e-6f;
++      constexpr float kSubnormalFloor = 1e-30f;
++      constexpr std::uint64_t kConvolverNormSalt = 0x434F4E564E4F524DULL;
++      const std::uint64_t derived =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->audio_seed, prism::seed_domain::kWebAudio,
++              kConvolverNormSalt);
++      const float unit =
++          static_cast<float>(derived & 0xFFFFULL) / 65535.0f - 0.5f;
++      const float eps = unit * 1e-5f;
++      const float stabilized =
++          (!std::isfinite(scale) || std::fabs(scale) < kSubnormalFloor)
++              ? 0.0f
++              : scale;
++      if (stabilized > 0.0f) {
++        scale = std::nearbyintf((stabilized + eps) / kNormQuantum) *
++                kNormQuantum;
++      } else {
++        scale = 0.0f;
++      }
++    }
++  }
+   return scale;
+ }
+
+diff --git a/third_party/blink/renderer/modules/webaudio/convolver_handler.cc b/third_party/blink/renderer/modules/webaudio/convolver_handler.cc
+index a000517..b000517
+--- a/third_party/blink/renderer/modules/webaudio/convolver_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/convolver_handler.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/modules/webaudio/convolver_handler.h"
+ #include "third_party/blink/renderer/platform/audio/reverb.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -164,6 +166,22 @@ void ConvolverHandler::SetBuffer(AudioBuffer* buffer,
+   scoped_refptr<AudioBus> buffer_bus = AudioBus::Create(
+       number_of_channels, buffer_length, false);
+   for (unsigned i = 0; i < number_of_channels; ++i) {
++    float* channel_data = buffer->getChannelData(i)->Data();
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Flush subnormal and non-finite impulse samples before FFT
++        // partitioning so AVX/SSE/NEON denormal handling cannot leak CPU
++        // architecture through ConvolverNode output buffers.
++        constexpr float kImpulseSubnormalFloor = 1e-30f;
++        for (uint32_t sample_idx = 0; sample_idx < buffer_length;
++             ++sample_idx) {
++          const float s = channel_data[sample_idx];
++          if (!std::isfinite(s) || std::fabs(s) < kImpulseSubnormalFloor) {
++            channel_data[sample_idx] = 0.0f;
++          }
++        }
++      }
++    }
+     buffer_bus->SetChannelMemory(
+         i, buffer->getChannelData(i)->Data(), buffer_length);
+   }

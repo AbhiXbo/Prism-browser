@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+# Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
+"""Prism Browser v0.1.0-alpha.88 — Native Gecko 159 Builder & Overlay Installer.
+
+Applies the 35-module C++20 `src_overlay/prism/` tree and the clean-room Gecko
+C++ unified-diff patch series, selects the matching `mozconfig.<target>`, and
+builds the verified Prism Gecko binary (Zero JS Injection).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+PRISM_VERSION = "0.1.0-alpha.88"
+ENGINE_DIR = Path(__file__).resolve().parent.parent
+BUILD_DIR = ENGINE_DIR / "build"
+PATCHES_DIR = ENGINE_DIR / "gecko_patches"
+OVERLAY_DIR = ENGINE_DIR / "src_overlay" / "prism"
+REQUIRED_DIFF_MARKERS = ("diff --git ", "--- a/", "+++ b/", "@@ ")
+
+
+def list_patch_series() -> list[Path]:
+    series_file = PATCHES_DIR / "series"
+    if not series_file.is_file():
+        raise FileNotFoundError(f"Missing Gecko patch series file: {series_file}")
+    patches: list[Path] = []
+    for raw in series_file.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        p = PATCHES_DIR / line
+        if not p.is_file():
+            raise FileNotFoundError(f"Missing patch in series: {p}")
+        patches.append(p)
+    return patches
+
+
+def validate_patch_format(patch: Path) -> None:
+    body = patch.read_text(encoding="utf-8", errors="ignore")
+    missing = [marker for marker in REQUIRED_DIFF_MARKERS if marker not in body]
+    if missing:
+        raise ValueError(f"Invalid unified diff in {patch.name}: missing {missing}")
+
+
+def install_overlay(gecko_src: Path, dry_run: bool = False) -> Path:
+    if not OVERLAY_DIR.is_dir():
+        raise FileNotFoundError(f"Missing Prism C++20 overlay directory: {OVERLAY_DIR}")
+    dest = gecko_src / "prism"
+    if dry_run:
+        return dest
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(OVERLAY_DIR, dest)
+    return dest
+
+
+def apply_patches(gecko_src: Path, dry_run: bool = False) -> list[str]:
+    applied: list[str] = []
+    for patch in list_patch_series():
+        validate_patch_format(patch)
+        if dry_run:
+            applied.append(patch.name)
+            continue
+        cmd = ["git", "-C", str(gecko_src), "apply", "--3way", str(patch)]
+        subprocess.run(cmd, check=True)
+        applied.append(patch.name)
+    return applied
+
+
+def select_mozconfig(gecko_src: Path, target: str, dry_run: bool = False) -> tuple[Path, Path]:
+    mozconfig_src = BUILD_DIR / f"mozconfig.{target}"
+    if not mozconfig_src.is_file():
+        raise FileNotFoundError(f"Unsupported target '{target}' (expected {mozconfig_src})")
+    mozconfig_dest = gecko_src / "mozconfig"
+    if dry_run:
+        return mozconfig_src, mozconfig_dest
+    gecko_src.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(mozconfig_src, mozconfig_dest)
+    return mozconfig_src, mozconfig_dest
+
+
+def resolve_built_binary(obj_dir: Path, target: str) -> Path:
+    if target == "windows-x64":
+        return obj_dir / "dist" / "bin" / "firefox.exe"
+    if target == "macos-arm64":
+        bundle_bin = obj_dir / "dist" / "Prism.app" / "Contents" / "MacOS" / "firefox"
+        if bundle_bin.is_file():
+            return bundle_bin
+    return obj_dir / "dist" / "bin" / "firefox"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build Prism-patched Gecko 159")
+    parser.add_argument("--gecko-src", type=Path, required=True, help="Path to Gecko mozilla-central checkout")
+    parser.add_argument("--target", choices=["linux-x64", "macos-arm64", "windows-x64"], default="linux-x64")
+    parser.add_argument("--out-dir", default=None, help="Optional Gecko objdir name (defaults to obj-prism-<target>)")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate overlay, patches, and mozconfig without building",
+    )
+    args = parser.parse_args()
+
+    out_dir_name = args.out_dir or f"obj-prism-{args.target}"
+    obj_dir = args.gecko_src / out_dir_name
+
+    patches = list_patch_series()
+    dest = install_overlay(args.gecko_src, dry_run=args.dry_run)
+    applied = apply_patches(args.gecko_src, dry_run=args.dry_run)
+    mozconfig_src, mozconfig_dest = select_mozconfig(args.gecko_src, args.target, dry_run=args.dry_run)
+
+    summary = {
+        "version": PRISM_VERSION,
+        "engine": "gecko",
+        "target": args.target,
+        "overlay_dest": str(dest),
+        "patches_count": len(patches),
+        "applied_patches": applied,
+        "mozconfig_source": str(mozconfig_src),
+        "mozconfig_dest": str(mozconfig_dest),
+        "obj_dir": str(obj_dir),
+        "dry_run": args.dry_run,
+    }
+    if not args.dry_run:
+        env = os.environ.copy()
+        env["MOZCONFIG"] = str(mozconfig_dest)
+        subprocess.run(["./mach", "build"], cwd=args.gecko_src, env=env, check=True)
+        binary = resolve_built_binary(obj_dir, args.target)
+        if binary.is_file():
+            summary["binary"] = str(binary)
+            summary["sha256"] = sha256_file(binary)
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

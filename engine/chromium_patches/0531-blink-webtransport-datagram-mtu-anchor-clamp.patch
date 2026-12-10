@@ -1,0 +1,78 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 531/535] blink/webtransport: clamp datagrams.maxDatagramSize MTU to active Prism device anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webtransport/datagram_duplex_stream.cc b/third_party/blink/renderer/modules/webtransport/datagram_duplex_stream.cc
+index a000531..b000531
+--- a/third_party/blink/renderer/modules/webtransport/datagram_duplex_stream.cc
++++ b/third_party/blink/renderer/modules/webtransport/datagram_duplex_stream.cc
+@@ -12,4 +12,7 @@
+ #include "third_party/blink/renderer/modules/webtransport/datagram_duplex_stream.h"
+ #include "third_party/blink/renderer/modules/webtransport/web_transport.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -42,5 +45,24 @@ uint32_t DatagramDuplexStream::maxDatagramSize() const {
+   if (!web_transport_) {
+     return 0;
+   }
++  const uint32_t raw_max_size = web_transport_->GetMaxDatagramSize();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (raw_max_size == 0) {
++        return 0;
++      }
++      // Clamp WebTransport datagrams.maxDatagramSize to a canonical RFC 9000
++      // real-device anchor so host NIC MTU, PPPoE, or VPN tunnel overhead
++      // cannot fingerprint the underlying network path.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      constexpr uint32_t kDesktopAnchorMtu = 1200;
++      constexpr uint32_t kMobileAnchorMtu = 1152;
++      const uint32_t anchor_mtu =
++          is_mobile ? kMobileAnchorMtu : kDesktopAnchorMtu;
++      return std::min(raw_max_size, anchor_mtu);
++    }
++  }
+   return web_transport_->GetMaxDatagramSize();
+ }
+
+diff --git a/third_party/blink/renderer/modules/webtransport/web_transport.cc b/third_party/blink/renderer/modules/webtransport/web_transport.cc
+index a000532..b000532
+--- a/third_party/blink/renderer/modules/webtransport/web_transport.cc
++++ b/third_party/blink/renderer/modules/webtransport/web_transport.cc
+@@ -34,4 +34,7 @@
+ #include "third_party/blink/renderer/modules/webtransport/web_transport.h"
+ #include "third_party/blink/renderer/modules/webtransport/datagram_duplex_stream.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -1124,5 +1127,22 @@ uint32_t WebTransport::GetMaxDatagramSize() const {
+   if (!transport_remote_.is_bound()) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (max_datagram_size_ == 0) {
++        return 0;
++      }
++      // Enforce the same real-device MTU anchor on WebTransport's cached
++      // QUIC datagram limit so PMTU discovery probes never expose path MTU.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      constexpr uint32_t kDesktopAnchorMtu = 1200;
++      constexpr uint32_t kMobileAnchorMtu = 1152;
++      const uint32_t anchor_mtu =
++          is_mobile ? kMobileAnchorMtu : kDesktopAnchorMtu;
++      return std::min(max_datagram_size_, anchor_mtu);
++    }
++  }
+   return max_datagram_size_;
+ }

@@ -1,0 +1,56 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 77/80] blink/canvas: apply deterministic CanvasFarbler noise on OffscreenCanvas and async toBlob encoding paths
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+index a000088..b000088 100644
+--- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+@@ -26,5 +26,8 @@
+ #include "third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/skia/include/core/SkPixmap.h"
+ 
+ namespace blink {
+ 
+@@ -214,6 +217,38 @@ void CanvasAsyncBlobCreator::InitiateEncoding(double quality,
+   if (!src_data_.addr()) {
+     SignalAlternativeCodePath();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (src_data_.colorType() == kRGBA_8888_SkColorType &&
++        src_data_.width() > 0 && src_data_.height() > 0 &&
++        src_data_.writable_addr() != nullptr) {
++      const std::uint64_t seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, prism::seed_domain::kCanvas2D);
++      const std::size_t byte_len =
++          src_data_.rowBytes() * static_cast<std::size_t>(src_data_.height());
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(
++              static_cast<std::uint8_t*>(src_data_.writable_addr()), byte_len),
++          static_cast<std::uint32_t>(src_data_.width()),
++          static_cast<std::uint32_t>(src_data_.height()),
++          src_data_.rowBytes()};
++      std::string origin_str = "null";
++      prism::canvas::CanvasSurface surface =
++          prism::canvas::CanvasSurface::kOffscreenCanvas;
++      if (context_) {
++        if (context_->GetSecurityOrigin()) {
++          origin_str = context_->GetSecurityOrigin()->ToString().Utf8();
++        }
++        if (context_->IsWorkerGlobalScope()) {
++          surface = prism::canvas::CanvasSurface::kWebWorker;
++        } else if (function_type_ == kHTMLCanvasToBlobCallback) {
++          surface = prism::canvas::CanvasSurface::kMainThreadCanvas;
++        }
++      }
++      prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(view, seed, origin_str, surface);
++    }
++  }
+   if (static_task_runner_for_testing_) {
+     EncodeImageForConvertToBlobTest();

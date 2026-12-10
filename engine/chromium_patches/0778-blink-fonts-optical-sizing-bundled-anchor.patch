@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 778/780] blink/fonts: anchor OpenType opsz variation coordinates and FontBuilder optical sizing to bundled OS font registry
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_custom_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_custom_platform_data.cc
+index a000780..b000780
+--- a/third_party/blink/renderer/platform/fonts/font_custom_platform_data.cc
++++ b/third_party/blink/renderer/platform/fonts/font_custom_platform_data.cc
+@@ -28,4 +28,10 @@
+ #include "third_party/blink/renderer/platform/fonts/font_custom_platform_data.h"
+ #include "third_party/blink/renderer/platform/fonts/opentype/font_settings.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -162,12 +167,52 @@ const FontPlatformData* FontCustomPlatformData::GetFontPlatformData(
+     const FontVariationSettings* variation_settings,
+     const FontPalette* palette,
+     OpticalSizing optical_sizing) {
+   Vector<SkFontArguments::VariationPosition::Coordinate, 0> variation;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor OpenType 'opsz' (0x6F70737A) optical-sizing variation
++      // coordinates onto a canonical bundled OS step ladder so variable font
++      // glyph outlines and advance widths do not diverge across host
++      // FreeType, DirectWrite, and CoreText interpolation tables.
++      constexpr SkFourByteTag kOpszTag = SkSetFourByteTag('o', 'p', 's', 'z');
++      constexpr std::array<float, 9> kCanonicalOpszSteps = {
++          8.0f, 10.0f, 12.0f, 14.0f, 18.0f, 24.0f, 36.0f, 48.0f, 72.0f};
++      auto snap_opsz_step = [&](float raw_size) -> float {
++        const float clamped = std::isfinite(raw_size)
++                                  ? std::clamp(raw_size, 8.0f, 72.0f)
++                                  : 14.0f;
++        float nearest = kCanonicalOpszSteps[0];
++        float best_delta = std::fabs(clamped - nearest);
++        for (float step : kCanonicalOpszSteps) {
++          const float delta = std::fabs(clamped - step);
++          if (delta < best_delta) {
++            best_delta = delta;
++            nearest = step;
++          }
++        }
++        return nearest;
++      };
++      const float anchored_opsz = snap_opsz_step(size);
++      bool explicit_opsz_present = false;
++      if (variation_settings) {
++        for (const auto& setting : *variation_settings) {
++          if (setting.Tag() == kOpszTag) {
++            explicit_opsz_present = true;
++            variation.push_back(
++                {kOpszTag, snap_opsz_step(setting.Value())});
++          }
++        }
++      }
++      if (!explicit_opsz_present && optical_sizing == kAutoOpticalSizing) {
++        variation.push_back({kOpszTag, anchored_opsz});
++      }
++    }
++  }
+   SkFontArguments::VariationPosition variation_design_position{
+       variation.data(), static_cast<int>(variation.size())};
+   sk_sp<SkTypeface> return_typeface =
+       base_typeface_->makeClone(
+           SkFontArguments().setVariationDesignPosition(
+               variation_design_position));
+   return FontPlatformData::Create(return_typeface, size, bold, italic);
+ }
+
+diff --git a/third_party/blink/renderer/core/css/resolver/font_builder.cc b/third_party/blink/renderer/core/css/resolver/font_builder.cc
+index a000781..b000781
+--- a/third_party/blink/renderer/core/css/resolver/font_builder.cc
++++ b/third_party/blink/renderer/core/css/resolver/font_builder.cc
+@@ -26,4 +26,7 @@
+ #include "third_party/blink/renderer/core/css/resolver/font_builder.h"
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -342,5 +345,21 @@ void FontBuilder::UpdateFontOpticalSizing(FontDescription& description) {
+   if (!IsSet(PropertySetFlag::kFontOpticalSizing)) {
+     return;
+   }
++  OpticalSizing resolved_sizing = font_description_.FontOpticalSizing();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        resolved_sizing == kAutoOpticalSizing) {
++      // Restrict automatic optical sizing during CSS style resolution to
++      // bundled OS font registry families so unbundled host system fonts
++      // cannot expose local optical-size tables through layout metrics.
++      const std::string primary_family =
++          description.Family().FamilyName().Utf8();
++      if (!prism::fonts::IsBundledFontAllowedForOs(profile->os_family,
++                                                   primary_family) &&
++          !prism::fonts::IsGenericFontFamily(primary_family)) {
++        resolved_sizing = kNoneOpticalSizing;
++      }
++    }
++  }
+-  description.SetFontOpticalSizing(font_description_.FontOpticalSizing());
++  description.SetFontOpticalSizing(resolved_sizing);
+ }

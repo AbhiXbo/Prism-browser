@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 292/295] dom/webgpu: enforce GPUAdapter texture and compute workgroup limits profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/Adapter.cpp b/dom/webgpu/Adapter.cpp
+index 3000292..4000292
+--- a/dom/webgpu/Adapter.cpp
++++ b/dom/webgpu/Adapter.cpp
+@@ -26,4 +26,45 @@
+ #include "Adapter.h"
+ #include "SupportedLimits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++struct PrismWebGpuAdapterLimits {
++  uint32_t max_texture_dimension_1d;
++  uint32_t max_texture_dimension_2d;
++  uint32_t max_texture_dimension_3d;
++  uint32_t max_texture_array_layers;
++  uint32_t max_compute_workgroup_storage_size;
++  uint32_t max_compute_invocations_per_workgroup;
++};
++
++PrismWebGpuAdapterLimits ResolvePrismWebGpuAdapterLimits(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  if (isMobile) {
++    return PrismWebGpuAdapterLimits{
++        8192u,
++        8192u,
++        2048u,
++        256u,
++        16384u,
++        256u,
++    };
++  }
++  const uint32_t maxTex2D = (aProfile.device_memory_gb >= 8.0) ? 16384u : 8192u;
++  return PrismWebGpuAdapterLimits{
++      maxTex2D,
++      maxTex2D,
++      2048u,
++      2048u,
++      32768u,
++      1024u,
++  };
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -212,5 +253,19 @@ already_AddRefed<SupportedLimits> Adapter::BuildCoherentLimits() const {
+   if (!mParent) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismWebGpuAdapterLimits anchored =
++        ResolvePrismWebGpuAdapterLimits(*profile);
++    RefPtr<SupportedLimits> limits = new SupportedLimits(mParent);
++    limits->SetMaxTextureDimension1D(anchored.max_texture_dimension_1d);
++    limits->SetMaxTextureDimension2D(anchored.max_texture_dimension_2d);
++    limits->SetMaxTextureDimension3D(anchored.max_texture_dimension_3d);
++    limits->SetMaxTextureArrayLayers(anchored.max_texture_array_layers);
++    limits->SetMaxComputeWorkgroupStorageSize(
++        anchored.max_compute_workgroup_storage_size);
++    limits->SetMaxComputeInvocationsPerWorkgroup(
++        anchored.max_compute_invocations_per_workgroup);
++    return limits.forget();
++  }
+   return do_AddRef(mLimits);
+ }
+diff --git a/dom/webgpu/SupportedLimits.cpp b/dom/webgpu/SupportedLimits.cpp
+index 3000392..4000392
+--- a/dom/webgpu/SupportedLimits.cpp
++++ b/dom/webgpu/SupportedLimits.cpp
+@@ -20,4 +20,6 @@
+ #include "SupportedLimits.h"
+ #include "mozilla/dom/WebGPUBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::webgpu {
+@@ -132,2 +134,31 @@ uint32_t SupportedLimits::MaxTextureDimension2D() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    if (isMobile) {
++      return 8192u;
++    }
++    return (profile->device_memory_gb >= 8.0) ? 16384u : 8192u;
++  }
+   return mMaxTextureDimension2D;
+ }
++
++uint32_t SupportedLimits::MaxTextureArrayLayers() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    return isMobile ? 256u : 2048u;
++  }
++  return mMaxTextureArrayLayers;
++}
++
++uint32_t SupportedLimits::MaxComputeInvocationsPerWorkgroup() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    return isMobile ? 256u : 1024u;
++  }
++  return mMaxComputeInvocationsPerWorkgroup;
++}

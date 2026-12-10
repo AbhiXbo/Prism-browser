@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 53/56] dom/security + netwerk/protocol/http: enforce coherent Sec-Fetch-* metadata headers across navigations and redirects
+License: MIT OR Apache-2.0
+
+diff --git a/dom/security/SecFetch.cpp b/dom/security/SecFetch.cpp
+index 3000053..4000053 100644
+--- a/dom/security/SecFetch.cpp
++++ b/dom/security/SecFetch.cpp
+@@ -22,6 +22,8 @@
+ #include "SecFetch.h"
+ #include "nsIHttpChannel.h"
+ #include "nsILoadInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
+ 
+ namespace mozilla::dom {
+ 
+@@ -214,6 +216,32 @@ void SecFetch::AddSecFetchHeader(nsIHttpChannel* aHTTPChannel) {
+   if (!IsPotentiallyTrustworthy(aHTTPChannel)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsCOMPtr<nsILoadInfo> loadInfo = aHTTPChannel->LoadInfo();
++    if (loadInfo) {
++      const bool isTopLevelNav =
++          loadInfo->GetExternalContentPolicyType() ==
++          ExtContentPolicy::TYPE_DOCUMENT;
++      if (!isTopLevelNav) {
++        // Never emit Sec-Fetch-User on subresource, iframe, or worker requests.
++        (void)aHTTPChannel->SetRequestHeader("Sec-Fetch-User"_ns, ""_ns, false);
++      }
++      nsAutoCString existingMode;
++      if (NS_FAILED(aHTTPChannel->GetRequestHeader("Sec-Fetch-Mode"_ns,
++                                                   existingMode)) ||
++          existingMode.IsEmpty()) {
++        const nsLiteralCString canonicalMode =
++            isTopLevelNav ? "navigate"_ns : "cors"_ns;
++        (void)aHTTPChannel->SetRequestHeader("Sec-Fetch-Mode"_ns, canonicalMode,
++                                             false);
++      }
++      nsAutoCString existingDest;
++      if (NS_FAILED(aHTTPChannel->GetRequestHeader("Sec-Fetch-Dest"_ns,
++                                                   existingDest)) ||
++          existingDest.IsEmpty()) {
++        const nsLiteralCString canonicalDest =
++            isTopLevelNav ? "document"_ns : "empty"_ns;
++        (void)aHTTPChannel->SetRequestHeader("Sec-Fetch-Dest"_ns, canonicalDest,
++                                             false);
++      }
++    }
++  }
+   AddSecFetchDest(aHTTPChannel);
+   AddSecFetchMode(aHTTPChannel);
+   AddSecFetchSite(aHTTPChannel);
+   AddSecFetchUser(aHTTPChannel);
+ }
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000153..4000153 100644
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -7412,5 +7412,26 @@ nsresult nsHttpChannel::SetupReplacementChannel(nsIURI* aNewURI,
+                                                 uint32_t aRedirectFlags) {
+   nsresult rv = SetupReplacementChannelInternal(aNewURI, aNewChannel,
+                                                 aPreserveMethod, aRedirectFlags);
+   if (NS_FAILED(rv)) {
+     return rv;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    nsCOMPtr<nsIHttpChannel> newHttpChannel = do_QueryInterface(aNewChannel);
++    if (newHttpChannel && mURI && aNewURI) {
++      bool sameOrigin = false;
++      if (NS_SUCCEEDED(mURI->EqualsExceptRef(aNewURI, &sameOrigin)) &&
++          !sameOrigin) {
++        nsAutoCString prevHost;
++        nsAutoCString nextHost;
++        (void)mURI->GetAsciiHost(prevHost);
++        (void)aNewURI->GetAsciiHost(nextHost);
++        const nsLiteralCString updatedSite =
++            prevHost.EqualsIgnoreCase(nextHost) ? "same-site"_ns
++                                                : "cross-site"_ns;
++        (void)newHttpChannel->SetRequestHeader("Sec-Fetch-Site"_ns, updatedSite,
++                                               false);
++      }
++    }
++  }
+   return NS_OK;
+ }

@@ -1,0 +1,128 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 614/615] dom/credentialmanagement: enforce strict First-Party Isolation and cross-site mediation gating for FedCM navigator.credentials.get identity requests
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/credentialmanagement/CredentialsContainer.cpp b/dom/credentialmanagement/CredentialsContainer.cpp
+index 3000614..4000614
+--- a/dom/credentialmanagement/CredentialsContainer.cpp
++++ b/dom/credentialmanagement/CredentialsContainer.cpp
+@@ -24,4 +24,38 @@
+ #include "mozilla/dom/CredentialsContainer.h"
+ #include "mozilla/dom/Document.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismFedCmFpiGateActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsFedCmIdentityRequestAllowedUnderFpi(
++    mozilla::dom::Document* aDoc,
++    mozilla::dom::CredentialMediationRequirement aMediation) noexcept {
++  if (!aDoc || !aDoc->IsSecureContext() || aDoc->Hidden()) {
++    return false;
++  }
++  const mozilla::OriginAttributes& oa = aDoc->NodePrincipal()->OriginAttributesRef();
++  const bool hasFpiPartition = !oa.mFirstPartyDomain.IsEmpty() ||
++                               !oa.mPartitionKey.IsEmpty();
++  if (!hasFpiPartition) {
++    return false;
++  }
++  // Reject silent mediation under strict FPI to prevent covert cross-site IdP probing.
++  if (aMediation == mozilla::dom::CredentialMediationRequirement::Silent) {
++    return false;
++  }
++  // Require top-level same-site context unless explicit user-mediated prompt is active.
++  return aDoc->IsTopLevelContentDocument() ||
++         aMediation == mozilla::dom::CredentialMediationRequirement::Required;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -178,7 +212,15 @@ already_AddRefed<Promise> CredentialsContainer::Get(
+     const CredentialRequestOptions& aOptions, ErrorResult& aRv) {
+   RefPtr<Promise> promise = Promise::Create(GetParentObject(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (aOptions.mIdentity.WasPassed() && IsPrismFedCmFpiGateActive()) {
++    Document* doc = GetParentDocument();
++    if (!IsFedCmIdentityRequestAllowedUnderFpi(doc, aOptions.mMediation)) {
++      promise->MaybeRejectWithNotAllowedError(
++          "FedCM identity request blocked by strict First-Party Isolation");
++      return promise.forget();
++    }
++  }
+   return DispatchGetCredentialInternal(aOptions, promise.forget(), aRv);
+ }
+diff --git a/dom/credentialmanagement/identity/IdentityProvider.cpp b/dom/credentialmanagement/identity/IdentityProvider.cpp
+index 3000714..4000714
+--- a/dom/credentialmanagement/identity/IdentityProvider.cpp
++++ b/dom/credentialmanagement/identity/IdentityProvider.cpp
+@@ -20,4 +20,41 @@
+ #include "mozilla/dom/IdentityProvider.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsStrictFedCmProviderPartitionValid(
++    const mozilla::OriginAttributes& aRelyingPartyOA,
++    const nsACString& aIdpOrigin,
++    bool aIsCrossSiteSubframe) noexcept {
++  if (aIsCrossSiteSubframe || aIdpOrigin.IsEmpty()) {
++    return false;
++  }
++  return !aRelyingPartyOA.mFirstPartyDomain.IsEmpty() ||
++         !aRelyingPartyOA.mPartitionKey.IsEmpty();
++}
++
++nsAutoCString BuildFedCmProviderSessionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aRelyingPartyOA,
++    const nsACString& aIdpOrigin) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_fedcm_idp:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aRelyingPartyOA.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aRelyingPartyOA.mPartitionKey));
++  key.Append('|');
++  key.Append(aIdpOrigin);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -148,6 +185,17 @@ nsresult IdentityProvider::ValidateCrossSiteMediation(
+     const OriginAttributes& aRelyingPartyOA,
+     const nsACString& aIdpOrigin,
+     bool aIsCrossSiteSubframe) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!IsStrictFedCmProviderPartitionValid(aRelyingPartyOA, aIdpOrigin,
++                                               aIsCrossSiteSubframe)) {
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      const nsAutoCString sessionKey =
++          BuildFedCmProviderSessionKey(*profile, aRelyingPartyOA, aIdpOrigin);
++      SetPartitionedProviderSessionKey(sessionKey);
++    }
++  }
+   return ValidateMediationPolicyInternal(aRelyingPartyOA, aIdpOrigin,
+                                          aIsCrossSiteSubframe);
+ }

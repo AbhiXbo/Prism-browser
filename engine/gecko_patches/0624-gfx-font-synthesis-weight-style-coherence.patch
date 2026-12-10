@@ -1,0 +1,124 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 624/625] gfx/thebes: clamp CSS font-synthesis weight and style metrics to bundled OS font registry in gfxFontEntry and gfxPlatformFontList
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxFontEntry.cpp b/gfx/thebes/gfxFontEntry.cpp
+index 3000624..4000624
+--- a/gfx/thebes/gfxFontEntry.cpp
++++ b/gfx/thebes/gfxFontEntry.cpp
+@@ -28,4 +28,48 @@
+ #include "gfxFontEntry.h"
+ #include "gfxFontUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++struct PrismBundledSynthesisBounds {
++  float max_bold_expansion_em;
++  float oblique_slant_deg;
++};
++
++[[nodiscard]] bool ResolvePrismBundledSynthesisBounds(
++    PrismBundledSynthesisBounds& aOut) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      switch (profile->os_family_enum) {
++        case prism::OsFamily::kMacOS:
++        case prism::OsFamily::kIOS:
++          aOut = {0.045f, 14.0f};
++          return true;
++        case prism::OsFamily::kWindows:
++          aOut = {0.050f, 14.0f};
++          return true;
++        case prism::OsFamily::kLinux:
++        case prism::OsFamily::kAndroid:
++        case prism::OsFamily::kUnknown:
++        default:
++          aOut = {0.048f, 14.0f};
++          return true;
++      }
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] float ClampSynthesisMetric(float aValue, float aMax) noexcept {
++  if (!std::isfinite(aValue) || aValue <= 0.0f) {
++    return 0.0f;
++  }
++  return std::min(aValue, aMax);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1024,7 +1068,18 @@ void gfxFontEntry::ComputeSyntheticMetricsForStyle(
+     const gfxFontStyle* aStyle, float& aInOutBoldExpansionEm,
+     float& aInOutObliqueSlantDeg) const {
+   if (!aStyle) {
+     return;
+   }
++  PrismBundledSynthesisBounds bounds{};
++  if (ResolvePrismBundledSynthesisBounds(bounds)) {
++    if (aStyle->AllowSyntheticWeight()) {
++      aInOutBoldExpansionEm =
++          ClampSynthesisMetric(aInOutBoldExpansionEm, bounds.max_bold_expansion_em);
++    }
++    if (aStyle->AllowSyntheticStyle()) {
++      aInOutObliqueSlantDeg =
++          ClampSynthesisMetric(aInOutObliqueSlantDeg, bounds.oblique_slant_deg);
++    }
++  }
+   FinalizeSyntheticMetrics(aStyle, aInOutBoldExpansionEm, aInOutObliqueSlantDeg);
+ }
+diff --git a/gfx/thebes/gfxPlatformFontList.cpp b/gfx/thebes/gfxPlatformFontList.cpp
+index 3000724..4000724
+--- a/gfx/thebes/gfxPlatformFontList.cpp
++++ b/gfx/thebes/gfxPlatformFontList.cpp
+@@ -34,4 +34,29 @@
+ #include "gfxPlatformFontList.h"
+ #include "gfxFontEntry.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint8_t kPrismSynthesisWeightBit = 0x01u;
++constexpr uint8_t kPrismSynthesisStyleBit = 0x02u;
++
++[[nodiscard]] bool IsPrismBundledRegistrySynthesisGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint8_t ClampSynthesisFlagsToBundledRegistry(
++    uint8_t aFlags, bool aIsBundledFace) noexcept {
++  if (!aIsBundledFace) {
++    return aFlags & static_cast<uint8_t>(~(kPrismSynthesisWeightBit |
++                                           kPrismSynthesisStyleBit));
++  }
++  return aFlags;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1648,7 +1673,12 @@ void gfxPlatformFontList::ResolveFontSynthesisPolicy(
+     const gfxFontEntry* aEntry, const gfxFontStyle* aStyle,
+     uint8_t& aInOutSynthesisFlags) const {
+   if (!aEntry || !aStyle) {
+     return;
+   }
++  if (IsPrismBundledRegistrySynthesisGuardActive()) {
++    const bool isBundled = IsBundledOsFontEntry(aEntry);
++    aInOutSynthesisFlags =
++        ClampSynthesisFlagsToBundledRegistry(aInOutSynthesisFlags, isBundled);
++  }
+   ApplyDefaultFontSynthesisPolicy(aEntry, aStyle, aInOutSynthesisFlags);
+ }

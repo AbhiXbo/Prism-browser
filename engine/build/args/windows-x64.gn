@@ -1,0 +1,5 @@
+import("//prism/build/args/common.gni")
+target_os = "win"
+target_cpu = "x64"
+is_clang = true
+use_lld = true

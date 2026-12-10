@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 342/345] net/http: enforce double-key first-party isolation on HTTP cache key generation and transaction entry reuse
+License: MIT OR Apache-2.0
+
+diff --git a/net/http/http_cache.cc b/net/http/http_cache.cc
+index a0002ae..b0002ae 100644
+--- a/net/http/http_cache.cc
++++ b/net/http/http_cache.cc
+@@ -34,4 +34,6 @@
+ #include "net/http/http_cache.h"
+ #include "net/base/network_isolation_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -684,6 +686,23 @@ std::optional<std::string> HttpCache::GenerateCacheKey(
+     const std::optional<url::Origin>& initiator,
+     bool is_subframe_document_resource,
+     bool is_shared_resource) {
++  std::string prism_fpi_prefix;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Require a populated, non-transient NetworkIsolationKey so HTTP cache
++      // entries remain strictly double-keyed by top-frame site and Prism profile.
++      if (!network_isolation_key.IsFullyPopulated() ||
++          network_isolation_key.IsTransient()) {
++        return std::nullopt;
++      }
++      if (is_shared_resource) {
++        return std::nullopt;
++      }
++      prism_fpi_prefix =
++          "prism_http_fpi:" + profile->profile_id + "|" + profile->anchor_id +
++          "|";
++    }
++  }
+   if (!url.is_valid()) {
+     return std::nullopt;
+   }
+@@ -706,6 +725,9 @@ std::optional<std::string> HttpCache::GenerateCacheKey(
+   if (!network_isolation_key_string.has_value()) {
+     return std::nullopt;
+   }
++  if (!prism_fpi_prefix.empty()) {
++    return prism_fpi_prefix + *network_isolation_key_string + " " + url.spec();
++  }
+   return *network_isolation_key_string + " " + url.spec();
+ }
+ 
+diff --git a/net/http/http_cache_transaction.cc b/net/http/http_cache_transaction.cc
+index a0002af..b0002af 100644
+--- a/net/http/http_cache_transaction.cc
++++ b/net/http/http_cache_transaction.cc
+@@ -28,4 +28,6 @@
+ #include "net/http/http_cache_transaction.h"
+ #include "net/base/load_flags.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -1192,5 +1194,22 @@ int HttpCache::Transaction::DoInitEntry() {
+   TRACE_EVENT0("net", "HttpCacheTransaction::DoInitEntry");
+   DCHECK(!new_entry_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_tx_scope =
++          "prism_http_tx_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_tx_scope;
++      // Bypass HTTP cache read/write when the request lacks a fully populated
++      // double-key NetworkIsolationKey, blocking cross-site cache probing.
++      if (!request_ ||
++          !request_->network_isolation_key.IsFullyPopulated() ||
++          request_->network_isolation_key.IsTransient()) {
++        mode_ = NONE;
++        TransitionToState(STATE_SEND_REQUEST);
++        return OK;
++      }
++    }
++  }
+   if (!cache_) {
+     return ERR_UNEXPECTED;
+   }

@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 460/460] blink/clipboard: enforce active Prism profile isolation on async ClipboardPromise::HandleReadText, SystemClipboard::ReadPlainText, and ClipboardItem::getType
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc b/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc
+index a000468..b000468
+--- a/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc
++++ b/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc
+@@ -24,4 +24,6 @@
+ #include "third_party/blink/renderer/modules/clipboard/clipboard_promise.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/page/focus_controller.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -244,6 +246,21 @@ void ClipboardPromise::HandleReadText() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   if (!GetLocalFrame()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      LocalFrame* frame = GetLocalFrame();
++      const bool is_focused =
++          frame->GetPage() && frame->GetPage()->GetFocusController().IsFocused();
++      if (!is_focused || !LocalFrame::HasTransientUserActivation(frame)) {
++        // Block unfocused async clipboard text reads under active Prism
++        // profiles to isolate host clipboard contents across profiles.
++        script_promise_resolver_->RejectWithDOMException(
++            DOMExceptionCode::kNotAllowedError,
++            "Async clipboard read requires focused user activation in this profile.");
++        return;
++      }
++    }
++  }
+   GetLocalFrame()->GetSystemClipboard()->ReadPlainText(
+       mojom::blink::ClipboardBuffer::kStandard,
+diff --git a/third_party/blink/renderer/core/clipboard/system_clipboard.cc b/third_party/blink/renderer/core/clipboard/system_clipboard.cc
+index a000469..b000469
+--- a/third_party/blink/renderer/core/clipboard/system_clipboard.cc
++++ b/third_party/blink/renderer/core/clipboard/system_clipboard.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/core/clipboard/system_clipboard.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <utility>
+ 
+ namespace blink {
+@@ -226,8 +228,18 @@ void SystemClipboard::ReadPlainText(
+     mojom::blink::ClipboardBuffer buffer,
+     ReadPlainTextCallback callback) {
+   if (!IsValidBufferType(buffer)) {
+     std::move(callback).Run(String());
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (!frame_ || !LocalFrame::HasTransientUserActivation(frame_.Get())) {
++        // Isolate system clipboard plain-text reads to actively gesturing
++        // frames inside the current Prism profile boundary.
++        std::move(callback).Run(String());
++        return;
++      }
++    }
++  }
+   clipboard_->ReadText(buffer, std::move(callback));
+ }
+diff --git a/third_party/blink/renderer/modules/clipboard/clipboard_item.cc b/third_party/blink/renderer/modules/clipboard/clipboard_item.cc
+index a00046a..b00046a
+--- a/third_party/blink/renderer/modules/clipboard/clipboard_item.cc
++++ b/third_party/blink/renderer/modules/clipboard/clipboard_item.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/clipboard/clipboard_item.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -94,5 +96,18 @@ ScriptPromise<Blob> ClipboardItem::getType(
+     ScriptState* script_state,
+     const String& type,
+     ExceptionState& exception_state) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      ExecutionContext* context = ExecutionContext::From(script_state);
++      if (!context || !context->IsWindow() || !context->IsSecureContext()) {
++        // Reject deferred ClipboardItem::getType() payload reads outside
++        // a secure window context bound to the active Prism profile.
++        exception_state.ThrowDOMException(
++            DOMExceptionCode::kNotAllowedError,
++            "ClipboardItem access is restricted for isolated profiles.");
++        return EmptyPromise();
++      }
++    }
++  }
+   for (const auto& item : representations_) {
+     if (item.first == type) {

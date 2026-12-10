@@ -1,0 +1,125 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 188/190] blink/locks+content: enforce Web Locks manager profile-partitioned lock scope
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/locks/lock_manager.cc b/third_party/blink/renderer/modules/locks/lock_manager.cc
+index a00016c..b00016c 100644
+--- a/third_party/blink/renderer/modules/locks/lock_manager.cc
++++ b/third_party/blink/renderer/modules/locks/lock_manager.cc
+@@ -24,5 +24,10 @@
+ #include "third_party/blink/renderer/modules/locks/lock_manager.h"
+ #include "third_party/blink/renderer/modules/locks/lock.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <cstdio>
++#include <functional>
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -216,10 +221,49 @@ ScriptPromise<IDLAny> LockManager::RequestImpl(
+     ScriptState* script_state,
+     const String& name,
+     const LockOptions* options,
+     V8LockGrantedCallback* callback,
+     ExceptionState& exception_state) {
++  String scoped_name = name;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string& raw_scope = !profile->profile_id.empty()
++                                       ? profile->profile_id
++                                       : profile->anchor_id;
++    std::string safe_id;
++    safe_id.reserve(raw_scope.size());
++    for (const unsigned char ch : raw_scope) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    std::string origin_utf8 = safe_id;
++    if (auto* ctx = GetExecutionContext(); ctx && ctx->GetSecurityOrigin()) {
++      origin_utf8 = ctx->GetSecurityOrigin()->ToString().Utf8();
++    }
++    const std::uint64_t scope_hash = static_cast<std::uint64_t>(
++        std::hash<std::string>{}(safe_id + "|" + origin_utf8));
++    const std::uint64_t partition_tag =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->canvas_seed, 0x574C4F434B534350ULL, scope_hash);
++    char prefix_buf[36];
++    std::snprintf(prefix_buf, sizeof(prefix_buf), "prism_wl:%016llx:",
++                  static_cast<unsigned long long>(partition_tag));
++    const String prefix = String::FromUTF8(prefix_buf);
++    if (!active_lock_scope_prefix_.empty() &&
++        active_lock_scope_prefix_ != prefix) {
++      exception_state.ThrowSecurityError(
++          "Web Locks request violates active profile lock scope partition");
++      return EmptyPromise();
++    }
++    active_lock_scope_prefix_ = prefix;
++    if (!scoped_name.StartsWith(prefix)) {
++      scoped_name = prefix + scoped_name;
++    }
++  }
+   if (!CheckStorageAccessAllowed(GetExecutionContext(), exception_state)) {
+     return EmptyPromise();
+   }
+-  return EnqueueLockRequest(script_state, name, options, callback);
++  return EnqueueLockRequest(script_state, scoped_name, options, callback);
+ }
+diff --git a/content/browser/locks/lock_manager.cc b/content/browser/locks/lock_manager.cc
+index a00016d..b00016d 100644
+--- a/content/browser/locks/lock_manager.cc
++++ b/content/browser/locks/lock_manager.cc
+@@ -20,5 +20,10 @@
+ #include "content/browser/locks/lock_manager.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <cstdio>
++#include <functional>
++#include <string>
+ 
+ namespace content {
+ 
+@@ -324,6 +329,39 @@ void LockManager::QueryState(QueryStateCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   const auto& context = receivers_.current_context();
+   auto snapshot = GetBucketState(context.bucket_id)->Snapshot();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string& raw_scope = !profile->profile_id.empty()
++                                       ? profile->profile_id
++                                       : profile->anchor_id;
++    std::string safe_id;
++    safe_id.reserve(raw_scope.size());
++    for (const unsigned char ch : raw_scope) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    const std::uint64_t scope_hash = static_cast<std::uint64_t>(
++        std::hash<std::string>{}(
++            context.storage_key.Serialize() + "|" + safe_id));
++    const std::uint64_t partition_tag =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->canvas_seed, 0x574C4F434B534350ULL, scope_hash);
++    char prefix_buf[40];
++    std::snprintf(prefix_buf, sizeof(prefix_buf), "prism_sk_wl:%016llx:",
++                  static_cast<unsigned long long>(partition_tag));
++    const std::string active_prefix(prefix_buf);
++    auto filter_scope = [&](auto& entries) {
++      std::erase_if(entries, [&](const auto& entry) {
++        return entry->name.rfind("prism_sk_wl:", 0) == 0 &&
++               entry->name.rfind(active_prefix, 0) != 0;
++      });
++    };
++    filter_scope(snapshot.first);
++    filter_scope(snapshot.second);
++  }
+   std::move(callback).Run(std::move(snapshot.first),
+                           std::move(snapshot.second));
+ }

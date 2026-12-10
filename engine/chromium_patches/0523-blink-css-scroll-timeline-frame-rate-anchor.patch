@@ -1,0 +1,75 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 523/525] blink/animation: clamp CSS Scroll-Driven Animations ScrollTimeline and ViewTimeline to 60 Hz RFP frame-rate anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/animation/scroll_timeline.cc b/third_party/blink/renderer/core/animation/scroll_timeline.cc
+index a000525..b000525
+--- a/third_party/blink/renderer/core/animation/scroll_timeline.cc
++++ b/third_party/blink/renderer/core/animation/scroll_timeline.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/core/animation/scroll_timeline.h"
+ #include "third_party/blink/renderer/core/animation/animation_utils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -284,6 +287,24 @@ std::optional<ScrollSnapshotTimeline::TimelineState>
+ ScrollTimeline::ComputeTimelineState() const {
+   std::optional<TimelineState> state =
+       ScrollSnapshotTimeline::ComputeTimelineState();
++  if (state.has_value() && state->current_time.has_value()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Clamp CSS ScrollTimeline currentTime progression onto a 60 Hz RFP
++        // frame-rate anchor (16.6667 ms buckets) so high-refresh display
++        // cadences (90/120/144/240 Hz) cannot be fingerprinted via scroll
++        // animation frame sampling.
++        constexpr double kRfpFrameQuantumMs = 1000.0 / 60.0;
++        const double raw_ms = state->current_time->InMillisecondsF();
++        if (std::isfinite(raw_ms) && raw_ms >= 0.0) {
++          const double quantized_ms =
++              std::floor(raw_ms / kRfpFrameQuantumMs) * kRfpFrameQuantumMs;
++          state->current_time =
++              ANIMATION_TIME_DELTA_FROM_MILLISECONDS(std::max(0.0, quantized_ms));
++        }
++      }
++    }
++  }
+   return state;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/animation/view_timeline.cc b/third_party/blink/renderer/core/animation/view_timeline.cc
+index a000526..b000526
+--- a/third_party/blink/renderer/core/animation/view_timeline.cc
++++ b/third_party/blink/renderer/core/animation/view_timeline.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/core/animation/view_timeline.h"
+ #include "third_party/blink/renderer/core/layout/layout_box.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -196,6 +199,20 @@ std::optional<ScrollSnapshotTimeline::ScrollOffsets>
+ ViewTimeline::CalculateOffsets(PaintLayerScrollableArea* scrollable_area,
+                                ScrollOrientation physical_orientation) const {
+   std::optional<ScrollOffsets> offsets =
+       CalculateOffsetsInternal(scrollable_area, physical_orientation);
++  if (offsets.has_value()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Snap ViewTimeline start/end scroll offsets to integer CSS pixels and
++        // align range steps to the 60 Hz frame-rate anchor so subpixel layout
++        // rounding and ProMotion scroll ticks cannot leak host DPI or refresh.
++        const double clamped_start = std::floor(offsets->start);
++        const double clamped_end =
++            std::max(clamped_start, std::floor(offsets->end));
++        offsets->start = clamped_start;
++        offsets->end = clamped_end;
++      }
++    }
++  }
+   return offsets;
+ }

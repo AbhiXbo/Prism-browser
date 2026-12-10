@@ -1,0 +1,57 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 237/240] layout/style + layout/base: enforce CSS forced-colors media query profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/MediaFeatures.cpp b/layout/style/MediaFeatures.cpp
+index 3000237..4000237
+--- a/layout/style/MediaFeatures.cpp
++++ b/layout/style/MediaFeatures.cpp
+@@ -32,4 +32,22 @@
+ #include "mozilla/MediaFeatures.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++mozilla::StyleForcedColors ResolvePrismForcedColorsMediaQuery(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++    default:
++      return mozilla::StyleForcedColors::None;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -564,4 +582,7 @@ StyleForcedColors Gecko_MediaFeatures_ForcedColors(
+     const Document* aDocument) {
+   MOZ_ASSERT(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismForcedColorsMediaQuery(*profile);
++  }
+   return GetForcedColorsMediaInternal(aDocument);
+ }
+diff --git a/layout/base/nsPresContext.cpp b/layout/base/nsPresContext.cpp
+index 3000337..4000337
+--- a/layout/base/nsPresContext.cpp
++++ b/layout/base/nsPresContext.cpp
+@@ -42,4 +42,5 @@
+ #include "nsPresContext.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+@@ -1718,4 +1719,7 @@ bool nsPresContext::ForcingColors() const {
+   MOZ_ASSERT(mDocument);
++  if (prism::PrismProfileLoader::GetActive()) {
++    return false;
++  }
+   return ForcingColorsInternal();
+ }

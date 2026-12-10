@@ -1,0 +1,114 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 795/795] blink/webgl2+gpu: anchor WebGL2 MaxDrawBuffers, drawBuffers validation, and GLES2 decoder DoDrawBuffersEXT ceiling to active GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000795..b000795
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -22,4 +22,9 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_framebuffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstdint>
++#include <string>
+ 
+ namespace blink {
+@@ -178,6 +183,26 @@ GLint WebGL2RenderingContextBase::MaxDrawBuffers() {
+   if (max_draw_buffers_ == 0) {
+     ContextGL()->GetIntegerv(GL_MAX_DRAW_BUFFERS, &max_draw_buffers_);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool is_mobile =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS);
++      std::string renderer_lower = profile->webgl_renderer;
++      std::transform(renderer_lower.begin(), renderer_lower.end(),
++                     renderer_lower.begin(), [](unsigned char c) {
++                       return static_cast<char>(std::tolower(c));
++                     });
++      const bool is_software =
++          (renderer_lower.find("swiftshader") != std::string::npos ||
++           renderer_lower.find("llvmpipe") != std::string::npos);
++      // Anchor WebGL2 MaxDrawBuffers() to the active OS/GPU tier (4 on mobile
++      // or software renderers, 8 on desktop profiles) so discrete 16-MRT host
++      // GPUs cannot leak through drawBuffers() slot probing.
++      const GLint tier_cap = (is_mobile || is_software) ? 4 : 8;
++      return std::min(max_draw_buffers_, tier_cap);
++    }
++  }
+   return max_draw_buffers_;
+ }
+ 
+@@ -1120,6 +1145,24 @@ void WebGL2RenderingContextBase::drawBuffers(const Vector<GLenum>& buffers) {
+   if (isContextLost()) {
+     return;
+   }
++  const GLint anchored_max = MaxDrawBuffers();
++  if (static_cast<GLsizei>(buffers.size()) > anchored_max) {
++    SynthesizeGLError(GL_INVALID_VALUE, "drawBuffers",
++                      "more than MAX_DRAW_BUFFERS values");
++    return;
++  }
++  for (wtf_size_t i = 0; i < buffers.size(); ++i) {
++    const GLenum buf = buffers[i];
++    if (buf != GL_NONE && buf != GL_BACK) {
++      const GLint attachment_index =
++          static_cast<GLint>(buf) - static_cast<GLint>(GL_COLOR_ATTACHMENT0);
++      if (attachment_index < 0 || attachment_index >= anchored_max) {
++        SynthesizeGLError(GL_INVALID_OPERATION, "drawBuffers",
++                          "color attachment exceeds anchored MAX_DRAW_BUFFERS");
++        return;
++      }
++    }
++  }
+   GLsizei n = buffers.size();
+   const GLenum* bufs = buffers.data();
+   if (!framebuffer_binding_) {
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder.cc b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+index a000795..b000795
+--- a/gpu/command_buffer/service/gles2_cmd_decoder.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+@@ -42,4 +42,8 @@
+ #include "gpu/command_buffer/service/gles2_cmd_decoder.h"
+ #include "gpu/command_buffer/service/feature_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <string>
+ 
+ namespace gpu {
+@@ -16240,7 +16244,28 @@ void GLES2DecoderImpl::DoDrawBuffersEXT(GLsizei count,
+   if (count < 0) {
+     LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glDrawBuffers", "count < 0");
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool is_mobile =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS);
++      std::string renderer_lower = profile->webgl_renderer;
++      std::transform(renderer_lower.begin(), renderer_lower.end(),
++                     renderer_lower.begin(), [](unsigned char c) {
++                       return static_cast<char>(std::tolower(c));
++                     });
++      const bool is_software =
++          (renderer_lower.find("swiftshader") != std::string::npos ||
++           renderer_lower.find("llvmpipe") != std::string::npos);
++      const GLsizei anchored_cap = (is_mobile || is_software) ? 4 : 8;
++      if (count > anchored_cap) {
++        LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glDrawBuffers",
++                           "count exceeds profile MAX_DRAW_BUFFERS");
++        return;
++      }
++    }
++  }
+   if (static_cast<uint32_t>(count) > group_->max_draw_buffers()) {
+     LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glDrawBuffers",
+                        "count > max draw buffers");

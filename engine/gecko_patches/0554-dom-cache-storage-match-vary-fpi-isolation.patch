@@ -1,0 +1,111 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 554/555] dom/cache: enforce CacheStorage match and matchAll Vary header FPI isolation in Gecko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/cache/DBSchema.cpp b/dom/cache/DBSchema.cpp
+index 3000554..4000554
+--- a/dom/cache/DBSchema.cpp
++++ b/dom/cache/DBSchema.cpp
+@@ -26,4 +26,37 @@
+ #include "mozilla/dom/cache/DBSchema.h"
+ #include "mozIStorageConnection.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++[[nodiscard]] nsAutoCString BuildPrismVaryPartitionToken(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs) {
++  nsAutoCString token;
++  token.AssignLiteral("prism_vary_fpi:");
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  token.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  token.Append('|');
++  token.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  token.Append('|');
++  token.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  token.Append('|');
++  token.AppendInt(aOriginAttrs.mPrivateBrowsingId);
++  return token;
++}
++
++[[nodiscard]] bool IsVaryPartitionMatchAllowed(
++    const nsACString& aEntryPartitionToken,
++    const nsACString& aCallerPartitionToken) noexcept {
++  if (aEntryPartitionToken.IsEmpty() || aCallerPartitionToken.IsEmpty()) {
++    return false;
++  }
++  return aEntryPartitionToken.Equals(aCallerPartitionToken);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::cache {
+@@ -1148,8 +1181,18 @@ nsresult MatchByVaryHeader(mozIStorageConnection* aConn,
+                            const CacheQueryParams& aParams,
+                            const OriginAttributes& aCallerAttrs,
+                            const nsACString& aEntryPartitionToken,
+                            bool* aMatchedOut) {
+   MOZ_ASSERT(aMatchedOut);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const nsAutoCString callerToken =
++          BuildPrismVaryPartitionToken(*profile, aCallerAttrs);
++      if (!IsVaryPartitionMatchAllowed(aEntryPartitionToken, callerToken)) {
++        *aMatchedOut = false;
++        return NS_OK;
++      }
++    }
++  }
+   if (aParams.ignoreVary()) {
+     *aMatchedOut = true;
+     return NS_OK;
+diff --git a/dom/cache/CacheStorage.cpp b/dom/cache/CacheStorage.cpp
+index 3000654..4000654
+--- a/dom/cache/CacheStorage.cpp
++++ b/dom/cache/CacheStorage.cpp
+@@ -24,4 +24,20 @@
+ #include "mozilla/dom/cache/CacheStorage.h"
+ #include "mozilla/dom/cache/Cache.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool HasValidCacheMatchFpiPartition(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile || (profile->profile_id.empty() && profile->anchor_id.empty())) {
++    return true;
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::cache {
+@@ -312,9 +328,18 @@ already_AddRefed<Promise> CacheStorage::Match(
+     const RequestOrUTF8String& aRequest, const MultiCacheQueryOptions& aOptions,
+     ErrorResult& aRv) {
+   RefPtr<Promise> promise = Promise::Create(mGlobal, aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (!HasValidCacheMatchFpiPartition(mOriginAttributes)) {
++    promise->MaybeResolveWithUndefined();
++    return promise.forget();
++  }
++  MultiCacheQueryOptions effectiveOptions = aOptions;
++  if (effectiveOptions.mIgnoreVary &&
++      mOriginAttributes.mPartitionKey.IsEmpty()) {
++    effectiveOptions.mIgnoreVary = false;
++  }
+-  DispatchCacheMatch(promise, aRequest, aOptions);
++  DispatchCacheMatch(promise, aRequest, effectiveOptions);
+   return promise.forget();
+ }

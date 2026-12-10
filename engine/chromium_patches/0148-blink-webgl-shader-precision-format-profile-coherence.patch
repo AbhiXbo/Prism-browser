@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 148/150] blink/webgl+gpu: enforce WebGLRenderingContext::getShaderPrecisionFormat profile-anchored range and precision
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a00011c..b00011c 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -42,6 +42,8 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_shader_precision_format.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
+ 
+ namespace blink {
+ 
+@@ -3914,6 +3916,25 @@ WebGLShaderPrecisionFormat* WebGLRenderingContextBase::getShaderPrecisionFormat(
+     GLenum precisiontype) {
+   if (isContextLost()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto gpu_profile =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::webgl2::GpuProfile::kAmdRadvLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++            : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++    prism::webgl2::WebGL2ShaderPrecision precision_table(gpu_profile);
++    if (auto fmt = precision_table.GetShaderPrecisionFormat(
++            static_cast<std::uint32_t>(shadertype),
++            static_cast<std::uint32_t>(precisiontype))) {
++      return MakeGarbageCollected<WebGLShaderPrecisionFormat>(
++          static_cast<GLint>(fmt->range_min),
++          static_cast<GLint>(fmt->range_max),
++          static_cast<GLint>(fmt->precision));
++    }
++  }
+   GLint range[2] = {0, 0};
+   GLint precision = 0;
+   ContextGL()->GetShaderPrecisionFormat(shadertype, precisiontype, range,
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index a00011d..b00011d 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -28,6 +28,8 @@
+ #include "gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h"
+ #include "ui/gl/gl_bindings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
+ 
+ namespace gpu {
+ 
+@@ -1740,6 +1742,27 @@ error::Error GLES2DecoderPassthroughImpl::DoGetShaderPrecisionFormat(
+     GLenum precisiontype,
+     GLint* range,
+     GLint* precision) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto gpu_profile =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::webgl2::GpuProfile::kAmdRadvLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++            : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++    prism::webgl2::WebGL2ShaderPrecision precision_table(gpu_profile);
++    if (auto fmt = precision_table.GetShaderPrecisionFormat(
++            static_cast<std::uint32_t>(shadertype),
++            static_cast<std::uint32_t>(precisiontype))) {
++      if (range != nullptr) {
++        range[0] = static_cast<GLint>(fmt->range_min);
++        range[1] = static_cast<GLint>(fmt->range_max);
++      }
++      if (precision != nullptr) {
++        *precision = static_cast<GLint>(fmt->precision);
++      }
++      return error::kNoError;
++    }
++  }
+   api()->glGetShaderPrecisionFormatFn(shadertype, precisiontype, range,
+                                       precision);
+   return error::kNoError;

@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 390/390] content/browser/client_hints: enforce deterministic GREASE brand coherence across navigation headers and Critical-CH restarts
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
+index a00038e..b00038e 100644
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -44,4 +44,7 @@
+ #include "content/browser/client_hints/client_hints.h"
+ #include "net/http/http_request_headers.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
++#include <string>
+ 
+ namespace content {
+@@ -612,4 +615,27 @@ void UpdateNavigationRequestClientUaHeadersImpl(
+     net::HttpRequestHeaders* headers) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::ua::PrismProfileConfig cfg;
++    cfg.platform = profile->platform.empty() ? "Windows" : profile->platform;
++    cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                  profile->os_family_enum == prism::OsFamily::kIOS);
++    const auto prism_meta = prism::ua::BuildUserAgentMetadata(cfg);
++    const std::string grease_ua =
++        prism::ua::SerializeBrandVersionList(prism_meta.brands);
++    const std::string grease_full =
++        prism::ua::SerializeBrandVersionList(prism_meta.full_version_list);
++    // Guarantee deterministic GREASE brand permutation on every navigation
++    // request so Sec-CH-UA and Sec-CH-UA-Full-Version-List stay coherent.
++    if (!grease_ua.empty()) {
++      headers->SetHeader("Sec-CH-UA", grease_ua);
++    }
++    if (!grease_full.empty() &&
++        headers->HasHeader("Sec-CH-UA-Full-Version-List")) {
++      headers->SetHeader("Sec-CH-UA-Full-Version-List", grease_full);
++    }
++    headers->SetHeader("Sec-CH-UA-Mobile", prism_meta.mobile ? "?1" : "?0");
++    headers->SetHeader("Sec-CH-UA-Platform", "\"" + prism_meta.platform + "\"");
++    return;
++  }
+   if (!ua_metadata.has_value()) {
+     return;
+   }
+diff --git a/content/browser/client_hints/critical_client_hints_throttle.cc b/content/browser/client_hints/critical_client_hints_throttle.cc
+index a00038f..b00038f 100644
+--- a/content/browser/client_hints/critical_client_hints_throttle.cc
++++ b/content/browser/client_hints/critical_client_hints_throttle.cc
+@@ -22,4 +22,6 @@
+ #include "content/browser/client_hints/critical_client_hints_throttle.h"
+ #include "services/network/public/mojom/parsed_headers.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
+ 
+ namespace content {
+@@ -134,6 +136,24 @@ void CriticalClientHintsThrottle::BeforeWillProcessResponse(
+   if (!ShouldRestartWithHints(response_url, hints, modified_headers)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::ua::PrismProfileConfig cfg;
++    cfg.platform = profile->platform.empty() ? "Windows" : profile->platform;
++    cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                  profile->os_family_enum == prism::OsFamily::kIOS);
++    const auto prism_meta = prism::ua::BuildUserAgentMetadata(cfg);
++    const std::string grease_ua =
++        prism::ua::SerializeBrandVersionList(prism_meta.brands);
++    const std::string grease_full =
++        prism::ua::SerializeBrandVersionList(prism_meta.full_version_list);
++    // Preserve identical GREASE brand ordering across Critical-CH restarts.
++    if (!grease_ua.empty()) {
++      modified_headers.SetHeader("Sec-CH-UA", grease_ua);
++    }
++    if (!grease_full.empty()) {
++      modified_headers.SetHeader("Sec-CH-UA-Full-Version-List", grease_full);
++    }
++  }
+   delegate_->RestartWithURLResetAndFlags(/*additional_load_flags=*/0);
+ }
+ 

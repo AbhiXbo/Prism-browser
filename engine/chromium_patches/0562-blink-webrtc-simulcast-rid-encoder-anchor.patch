@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 562/565] blink/peerconnection: enforce WebRTC simulcast RID layer and maxBitrate hardware encoder anchor coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
+index a000563..b000563
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
+@@ -24,4 +24,8 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -642,4 +646,36 @@ ScriptPromise<IDLUndefined> RTCRtpSender::setParameters(
+   webrtc::RtpParameters new_parameters = last_returned_parameters_.value();
+   new_parameters.encodings = ToRtpEncodingParameters(parameters->encodings());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++        for (auto& enc : new_parameters.encodings) {
++          enc.active = false;
++          enc.max_bitrate_bps = 0;
++        }
++      } else {
++        // Anchor simulcast RID layer count and maxBitrate ceilings to the active
++        // Prism profile hardware tier so WebRTC simulcast probing cannot reveal
++        // underlying physical GPU/hardware video encoder capabilities.
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const size_t max_layers = (is_mobile || profile->cpu_cores <= 4) ? 2u : 3u;
++        const int max_bitrate_ceiling = is_mobile ? 2500000 : 4000000;
++        constexpr int kBitrateQuantumBps = 50000;
++        if (new_parameters.encodings.size() > max_layers) {
++          new_parameters.encodings.resize(max_layers);
++        }
++        for (auto& enc : new_parameters.encodings) {
++          if (enc.max_bitrate_bps.has_value()) {
++            const int clamped =
++                std::clamp(*enc.max_bitrate_bps, kBitrateQuantumBps,
++                           max_bitrate_ceiling);
++            enc.max_bitrate_bps =
++                (clamped / kBitrateQuantumBps) * kBitrateQuantumBps;
++          }
++        }
++      }
++    }
++  }
+   return SetParametersInternal(script_state, new_parameters);
+ }
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.cc
+index a000564..b000564
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.cc
+@@ -20,4 +20,8 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -188,5 +192,33 @@ webrtc::RtpTransceiverInit ToRtpTransceiverInit(
+   for (const auto& encoding : init->sendEncodings()) {
+     webrtc_init.send_encodings.push_back(ToRtpEncodingParameters(encoding));
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Normalize initial simulcast RID sendEncodings and scaleResolutionDownBy
++      // factors against the active Prism profile encoder anchor.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const size_t max_layers = (is_mobile || profile->cpu_cores <= 4) ? 2u : 3u;
++      const int max_bitrate_ceiling = is_mobile ? 2500000 : 4000000;
++      constexpr int kBitrateQuantumBps = 50000;
++      if (webrtc_init.send_encodings.size() > max_layers) {
++        webrtc_init.send_encodings.resize(max_layers);
++      }
++      for (auto& enc : webrtc_init.send_encodings) {
++        if (enc.max_bitrate_bps.has_value()) {
++          const int clamped = std::clamp(*enc.max_bitrate_bps,
++                                         kBitrateQuantumBps, max_bitrate_ceiling);
++          enc.max_bitrate_bps =
++              (clamped / kBitrateQuantumBps) * kBitrateQuantumBps;
++        }
++        if (enc.scale_resolution_down_by.has_value()) {
++          const double clamped_scale =
++              std::clamp(*enc.scale_resolution_down_by, 1.0, 4.0);
++          enc.scale_resolution_down_by = std::round(clamped_scale * 2.0) / 2.0;
++        }
++      }
++    }
++  }
+   return webrtc_init;
+ }

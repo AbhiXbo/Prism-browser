@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 783/785] blink/fpi: enforce First-Party Isolation Service Worker registration scope containment and cross-site Service-Worker-Allowed restriction
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_container.cc b/third_party/blink/renderer/modules/service_worker/service_worker_container.cc
+index a000785..b000785
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_container.cc
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_container.cc
+@@ -36,4 +36,6 @@
+ #include "third_party/blink/renderer/modules/service_worker/service_worker_container.h"
+ #include "third_party/blink/renderer/modules/service_worker/service_worker_registration.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -512,7 +514,36 @@ ScriptPromise<IDLNullable<ServiceWorkerRegistration>>
+ ServiceWorkerContainer::getRegistration(ScriptState* script_state,
+                                         const String& document_url,
+                                         ExceptionState& exception_state) {
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_sw_scope =
++          "prism_fpi_sw_registration_scope:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_sw_scope;
++      // Under Prism FPI, restrict getRegistration() lookups in opaque or
++      // third-party cross-site frames to same-origin path prefixes within the
++      // active partitioned StorageKey, preventing cross-partition probing.
++      if (!execution_context || !execution_context->GetSecurityOrigin() ||
++          execution_context->GetSecurityOrigin()->IsOpaque()) {
++        return ToResolvedPromise<IDLNullable<ServiceWorkerRegistration>>(
++            script_state, nullptr);
++      }
++      const blink::StorageKey& storage_key = execution_context->GetStorageKey();
++      if (!storage_key.IsFirstPartyContext()) {
++        const KURL completed_url = execution_context->CompleteURL(document_url);
++        const KURL base_url = execution_context->Url();
++        if (!completed_url.IsValid() ||
++            !execution_context->GetSecurityOrigin()->CanAccess(
++                SecurityOrigin::Create(completed_url).get()) ||
++            completed_url.GetPath().ToString().Find(
++                base_url.GetPath().ToString()) != 0) {
++          return ToResolvedPromise<IDLNullable<ServiceWorkerRegistration>>(
++              script_state, nullptr);
++        }
++      }
++    }
++  }
+   if (!execution_context) {
+     return EmptyPromise();
+   }
+
+diff --git a/content/browser/service_worker/service_worker_register_job.cc b/content/browser/service_worker/service_worker_register_job.cc
+index a000786..b000786
+--- a/content/browser/service_worker/service_worker_register_job.cc
++++ b/content/browser/service_worker/service_worker_register_job.cc
+@@ -30,4 +30,7 @@
+ #include "content/browser/service_worker/service_worker_register_job.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
+ 
+ namespace content {
+@@ -214,5 +217,37 @@ void ServiceWorkerRegisterJob::Start() {
+   BrowserThread::PostAfterStartupTask(
+       FROM_HERE, base::SequencedTaskRunner::GetCurrentDefault(),
+       base::BindOnce(&ServiceWorkerRegisterJob::StartImpl,
+                      weak_factory_.GetWeakPtr()));
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string reg_scope_tag =
++          "prism_fpi_sw_register_job_scope:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)reg_scope_tag;
++      // Enforce strict FPI scope containment on ServiceWorkerRegisterJob:
++      // reject opaque StorageKeys and disallow Service-Worker-Allowed scope
++      // widening above the script's directory in cross-site third-party
++      // partitions.
++      if (key_.origin().opaque()) {
++        Complete(blink::ServiceWorkerStatusCode::kErrorDisallowed,
++                 "ServiceWorker registration disallowed for opaque FPI origin.");
++        return;
++      }
++      if (!key_.IsFirstPartyContext()) {
++        const std::string script_path = script_url_.path();
++        const size_t last_slash = script_path.rfind('/');
++        const std::string_view script_dir =
++            (last_slash == std::string::npos)
++                ? std::string_view("/")
++                : std::string_view(script_path.data(), last_slash + 1);
++        const std::string scope_path = scope_url_.path();
++        if (scope_path.rfind(script_dir, 0) != 0) {
++          Complete(
++              blink::ServiceWorkerStatusCode::kErrorSecurity,
++              "Cross-site ServiceWorker scope cannot widen above script directory under FPI.");
++          return;
++        }
++      }
++    }
++  }
+ }

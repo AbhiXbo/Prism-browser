@@ -1,0 +1,84 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 140/140] blink/offscreencanvas: enforce OffscreenCanvas.convertToBlob deterministic native pixel parity with main-thread Canvas
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+index a00010b..b00010b 100644
+--- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/skia/include/core/SkPixmap.h"
+ 
+ namespace blink {
+@@ -608,6 +611,36 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
+   scoped_refptr<StaticBitmapImage> snapshot =
+       context_->GetImage(FlushReason::kToBlob);
+   if (snapshot) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      SkPixmap pixmap;
++      if (snapshot->PaintImageForCurrentFrame().GetSwSkImage() &&
++          snapshot->PaintImageForCurrentFrame()
++              .GetSwSkImage()
++              ->peekPixels(&pixmap) &&
++          pixmap.colorType() == kRGBA_8888_SkColorType &&
++          pixmap.writable_addr() != nullptr && pixmap.width() > 0 &&
++          pixmap.height() > 0) {
++        const std::uint64_t seed =
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->canvas_seed, prism::seed_domain::kCanvas2D);
++        const std::size_t byte_len =
++            pixmap.rowBytes() * static_cast<std::size_t>(pixmap.height());
++        prism::canvas::MutablePixelBufferView view{
++            std::span<std::uint8_t>(
++                static_cast<std::uint8_t*>(pixmap.writable_addr()), byte_len),
++            static_cast<std::uint32_t>(pixmap.width()),
++            static_cast<std::uint32_t>(pixmap.height()), pixmap.rowBytes()};
++        std::string origin_str = "null";
++        if (execution_context_ && execution_context_->GetSecurityOrigin()) {
++          origin_str =
++              execution_context_->GetSecurityOrigin()->ToString().Utf8();
++        }
++        prism::canvas::CanvasFarbler farbler;
++        (void)farbler.FarbleInPlace(
++            view, seed, origin_str,
++            prism::canvas::CanvasSurface::kMainThreadCanvas);
++      }
++    }
+     auto* async_creator = MakeGarbageCollected<CanvasAsyncBlobCreator>(
+         snapshot, options,
+         CanvasAsyncBlobCreator::kOffscreenCanvasConvertToBlobPromise,
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.cc b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.cc
+index a00010c..b00010c 100644
+--- a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -312,6 +314,19 @@ bool CanvasRenderingContextHost::ShouldApplyNativePixelParity(
+     const ExecutionContext* context) const {
+   if (!context) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::uint64_t key_seed =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->canvas_seed, prism::seed_domain::kCanvas2D);
++    const auto parity_key = prism::canvas::CanvasFarbler::DeriveKey(
++        key_seed,
++        context->GetSecurityOrigin()
++            ? context->GetSecurityOrigin()->ToString().Utf8()
++            : "null",
++        static_cast<std::uint32_t>(Size().width()),
++        static_cast<std::uint32_t>(Size().height()));
++    return parity_key.k0 != 0ULL || parity_key.k1 != 0ULL;
++  }
+   return false;
+ }

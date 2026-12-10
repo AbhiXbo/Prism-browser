@@ -1,0 +1,64 @@
+{
+  "anchor_id": "windows-11-rtx5090",
+  "os_family": "windows",
+  "os_version": "15.0.0",
+  "platform": "Win32",
+  "architecture": "x86",
+  "bitness": "64",
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+  "sec_ch_ua": "\"Chromium\";v=\"159\", \"Google Chrome\";v=\"159\", \"Not_A Brand\";v=\"24\"",
+  "sec_ch_ua_platform": "\"Windows\"",
+  "sec_ch_ua_platform_version": "\"15.0.0\"",
+  "webgl_vendor": "Google Inc. (NVIDIA)",
+  "webgl_renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5090 (0x00002B85) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "graphics_backend": "d3d11",
+  "cpu_cores": 32,
+  "device_memory_gb": 64,
+  "screen_width": 3840,
+  "screen_height": 2160,
+  "dpr": 1.5,
+  "audio_sample_rate": 48000,
+  "max_touch_points": 0,
+  "languages": [
+    "en-US",
+    "en"
+  ],
+  "locale": "en-US",
+  "timezone": "America/New_York",
+  "webrtc_policy": "disable_non_proxied_udp",
+  "canvas_seed": 2634495154300303959,
+  "audio_seed": 10449703470720353195,
+  "rects_seed": 3433782642065609496,
+  "fonts": [
+    "Segoe UI",
+    "Calibri",
+    "Consolas",
+    "Arial",
+    "Times New Roman",
+    "Tahoma",
+    "Verdana"
+  ],
+  "native_cpp_enforcement": true,
+  "label": "Windows 11 \u00b7 NVIDIA RTX 5090 (D3D11)",
+  "corpus_schema_version": "0.0.1-alpha-b12",
+  "tls_ja4_profile": "t13d1516h2_windows_x86",
+  "webgpu_adapter": {
+    "backend": "d3d11",
+    "vendor": "Google Inc. (NVIDIA)",
+    "architecture": "x86",
+    "max_texture_dimension_2d": 16384
+  },
+  "audio_fingerprint": {
+    "sample_rate": 48000,
+    "max_channel_count": 2,
+    "base_latency": 0.01
+  },
+  "client_hints": {
+    "sec_ch_ua": "\"Chromium\";v=\"159\", \"Google Chrome\";v=\"159\", \"Not_A Brand\";v=\"24\"",
+    "sec_ch_ua_platform": "\"Windows\"",
+    "sec_ch_ua_platform_version": "\"15.0.0\"",
+    "sec_ch_ua_arch": "\"x86\"",
+    "sec_ch_ua_bitness": "\"64\"",
+    "sec_ch_ua_mobile": "?0"
+  }
+}

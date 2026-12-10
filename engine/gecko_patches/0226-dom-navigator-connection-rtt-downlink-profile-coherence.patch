@@ -1,0 +1,110 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 226/230] dom/network: enforce navigator.connection rtt and downlink profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/network/Connection.cpp b/dom/network/Connection.cpp
+index 3000226..4000226
+--- a/dom/network/Connection.cpp
++++ b/dom/network/Connection.cpp
+@@ -20,4 +20,38 @@
+ #include "mozilla/dom/Connection.h"
+ #include "mozilla/dom/NetworkInformationBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++struct PrismConnectionTimingMetrics {
++  uint32_t rtt_ms;
++  double downlink_mbps;
++};
++
++PrismConnectionTimingMetrics DerivePrismConnectionRttDownlink(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const uint64_t baseSeed =
++      aProfile.canvas_seed != 0 ? aProfile.canvas_seed : 0x505249534D323236ULL;
++  const uint64_t bucket = prism::PrismProfileLoader::DeriveSubsystemSeed(
++                              baseSeed, prism::seed_domain::kClientRects, 226u) &
++                          0x3ULL;
++  const bool isMobile = (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                         aProfile.os_family_enum == prism::OsFamily::kIOS);
++  if (isMobile) {
++    const uint32_t rttMs = 50u + static_cast<uint32_t>(bucket) * 25u;
++    const double rawDownlink = 5.0 + static_cast<double>(bucket) * 1.25;
++    const double quantizedDownlink =
++        std::round(std::clamp(rawDownlink, 0.05, 10.0) * 20.0) / 20.0;
++    return {rttMs, quantizedDownlink};
++  }
++  const uint32_t rttMs = 50u;
++  const double rawDownlink = 10.0 - static_cast<double>(bucket & 0x1ULL) * 0.5;
++  const double quantizedDownlink =
++      std::round(std::clamp(rawDownlink, 0.05, 10.0) * 20.0) / 20.0;
++  return {rttMs, quantizedDownlink};
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -168,5 +202,19 @@ uint32_t Connection::Rtt() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return DerivePrismConnectionRttDownlink(*profile).rtt_ms;
++  }
+   return mRtt;
+ }
++
++double Connection::Downlink() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return DerivePrismConnectionRttDownlink(*profile).downlink_mbps;
++  }
++  return mDownlink;
++}
+diff --git a/dom/network/ConnectionWorker.cpp b/dom/network/ConnectionWorker.cpp
+index 3000326..4000326
+--- a/dom/network/ConnectionWorker.cpp
++++ b/dom/network/ConnectionWorker.cpp
+@@ -18,4 +18,8 @@
+ #include "ConnectionWorker.h"
+ #include "mozilla/dom/WorkerPrivate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace mozilla::dom::network {
+@@ -92,5 +96,29 @@ uint32_t ConnectionWorker::Rtt() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t baseSeed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D323236ULL;
++    const uint64_t bucket =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            baseSeed, prism::seed_domain::kClientRects, 226u) &
++        0x3ULL;
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    return isMobile ? (50u + static_cast<uint32_t>(bucket) * 25u) : 50u;
++  }
+   return mRtt;
+ }
++
++double ConnectionWorker::Downlink() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t baseSeed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D323236ULL;
++    const uint64_t bucket =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            baseSeed, prism::seed_domain::kClientRects, 226u) &
++        0x3ULL;
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    const double rawDownlink =
++        isMobile ? (5.0 + static_cast<double>(bucket) * 1.25)
++                 : (10.0 - static_cast<double>(bucket & 0x1ULL) * 0.5);
++    return std::round(std::clamp(rawDownlink, 0.05, 10.0) * 20.0) / 20.0;
++  }
++  return mDownlink;
++}

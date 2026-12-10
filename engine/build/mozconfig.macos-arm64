@@ -1,0 +1,21 @@
+# Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
+# Prism Browser v0.1.0-alpha.88 — Gecko 159 macOS arm64 mozconfig (Zero JS Injection)
+
+ac_add_options --enable-application=browser
+ac_add_options --target=aarch64-apple-darwin
+ac_add_options --enable-release
+ac_add_options --enable-optimize="-O2"
+ac_add_options --disable-debug
+ac_add_options --disable-tests
+ac_add_options --disable-crashreporter
+ac_add_options --disable-updater
+ac_add_options --disable-telemetry
+ac_add_options --disable-eme
+ac_add_options --without-wasm-sandboxed-libraries
+ac_add_options --with-branding=browser/branding/unofficial
+
+# Prism native C++20 profile loader & Juggler BiDi bridge flags
+export MOZ_PRISM_NATIVE_PROFILE_LOADER=1
+export MOZ_PRISM_ZERO_JS_INJECTION=1
+export MOZ_PRISM_VERSION="0.1.0-alpha.88"
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-prism-macos-arm64

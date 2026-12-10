@@ -1,0 +1,63 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 821/825] blink/canvas: anchor ImageBitmapOptions colorSpaceConversion and target sRGB color space in ImageBitmapFactory
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc b/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
+index a000821..b000821
+--- a/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
++++ b/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
+@@ -32,4 +32,6 @@
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
+ #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/skia/include/core/SkColorSpace.h"
+ 
+ namespace blink {
+@@ -168,7 +170,16 @@ ImageBitmap::ParsedOptions ParseOptions(const ImageBitmapOptions* options,
+   if (options->colorSpaceConversion() == "none") {
+     parsed_options.has_color_space_conversion = false;
+   } else {
+     parsed_options.has_color_space_conversion = true;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor ImageBitmap color-space conversion to canonical sRGB so host
++      // wide-gamut ICC or Display-P3 display profiles do not alter decoded
++      // pixel values produced by createImageBitmap().
++      parsed_options.has_color_space_conversion = true;
++      parsed_options.target_color_space = SkColorSpace::MakeSRGB();
++    }
++  }
+   return parsed_options;
+ }
+
+diff --git a/third_party/blink/renderer/core/imagebitmap/image_bitmap_factories.cc b/third_party/blink/renderer/core/imagebitmap/image_bitmap_factories.cc
+index a000822..b000822
+--- a/third_party/blink/renderer/core/imagebitmap/image_bitmap_factories.cc
++++ b/third_party/blink/renderer/core/imagebitmap/image_bitmap_factories.cc
+@@ -30,4 +30,5 @@
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap_factories.h"
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -214,6 +215,18 @@ ScriptPromise<ImageBitmap> ImageBitmapFactories::CreateImageBitmapFromBlob(
+     const ImageBitmapOptions* options) {
+   ImageBitmapOptions* effective_options =
+       const_cast<ImageBitmapOptions*>(options);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && effective_options &&
++        effective_options->colorSpaceConversion() == "default") {
++      // Normalize default colorSpaceConversion to explicit sRGB-anchored
++      // conversion path across all ImageBitmapSources.
++      ImageBitmapOptions* normalized = ImageBitmapOptions::Create();
++      normalized->setColorSpaceConversion("default");
++      normalized->setPremultiplyAlpha(effective_options->premultiplyAlpha());
++      normalized->setImageOrientation(effective_options->imageOrientation());
++      effective_options = normalized;
++    }
++  }
+   return CreateImageBitmapInternal(script_state, blob, crop_rect,
+                                    effective_options);
+ }

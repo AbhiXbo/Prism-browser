@@ -1,0 +1,91 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 763/765] blink/fonts: anchor FontSelectionValue stretch stops and optical-sizing vertical metrics in FontDescription and SimpleFontData
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_description.cc b/third_party/blink/renderer/platform/fonts/font_description.cc
+index a000765..b000765
+--- a/third_party/blink/renderer/platform/fonts/font_description.cc
++++ b/third_party/blink/renderer/platform/fonts/font_description.cc
+@@ -26,4 +26,8 @@
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
+ #include "third_party/blink/renderer/platform/fonts/opentype/font_settings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <cmath>
+ 
+ namespace blink {
+@@ -312,5 +316,28 @@ void FontDescription::SetStretch(FontSelectionValue stretch) {
++  FontSelectionValue resolved = stretch;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Snap arbitrary percentage font-stretch inputs onto the 9 canonical CSS
++      // Fonts Level 4 keyword stops (50%..200%) so fractional wdth probing
++      // cannot differentiate host OS font-matching interpolation tables.
++      constexpr std::array<float, 9> kCanonicalStretchStops = {
++          50.0f, 62.5f, 75.0f, 87.5f, 100.0f, 112.5f, 125.0f, 150.0f, 200.0f};
++      const float raw = static_cast<float>(stretch);
++      const float clamped =
++          std::isfinite(raw) ? std::clamp(raw, 50.0f, 200.0f) : 100.0f;
++      float nearest = 100.0f;
++      float best_delta = std::fabs(clamped - nearest);
++      for (float stop : kCanonicalStretchStops) {
++        const float delta = std::fabs(clamped - stop);
++        if (delta < best_delta) {
++          best_delta = delta;
++          nearest = stop;
++        }
++      }
++      resolved = FontSelectionValue(nearest);
++    }
++  }
+-  font_selection_request_.width = stretch;
++  font_selection_request_.width = resolved;
+   UpdateTypesettingFeatures();
+ }
+
+diff --git a/third_party/blink/renderer/platform/fonts/simple_font_data.cc b/third_party/blink/renderer/platform/fonts/simple_font_data.cc
+index a000766..b000766
+--- a/third_party/blink/renderer/platform/fonts/simple_font_data.cc
++++ b/third_party/blink/renderer/platform/fonts/simple_font_data.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
+ #include "third_party/blink/renderer/platform/fonts/font_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -188,6 +191,31 @@ void SimpleFontData::PlatformInit(bool subpixel_ascent_descent,
+   font_metrics_.SetAscent(ascent);
+   font_metrics_.SetDescent(descent);
+   font_metrics_.SetLineGap(line_gap);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize stretch/optical-sizing derived vertical font metrics onto a
++      // 1/16-px fixed-point lattice so FreeType, DirectWrite, and CoreText
++      // hinting deltas cannot leak through DOM layout or TextMetrics bounds.
++      constexpr float kMetricLattice = 16.0f;
++      auto snap_metric = [](float value) -> float {
++        if (!std::isfinite(value)) {
++          return 0.0f;
++        }
++        const float snapped =
++            std::nearbyintf(value * kMetricLattice) / kMetricLattice;
++        return (snapped == 0.0f) ? 0.0f : snapped;
++      };
++      font_metrics_.SetAscent(snap_metric(font_metrics_.FloatAscent()));
++      font_metrics_.SetDescent(snap_metric(font_metrics_.FloatDescent()));
++      font_metrics_.SetLineGap(snap_metric(font_metrics_.FloatLineGap()));
++      if (font_metrics_.HasXHeight()) {
++        font_metrics_.SetXHeight(snap_metric(font_metrics_.XHeight()));
++      }
++      if (font_metrics_.HasCapHeight()) {
++        font_metrics_.SetCapHeight(snap_metric(font_metrics_.CapHeight()));
++      }
++    }
++  }
+   font_metrics_.SetUnitsPerEm(units_per_em);
+ }
+ 

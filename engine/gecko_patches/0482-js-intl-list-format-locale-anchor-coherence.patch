@@ -1,0 +1,113 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 482/485] js/src/builtin/intl: anchor Intl.ListFormat supportedLocalesOf and formatToParts locale resolution to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/ListFormat.cpp b/js/src/builtin/intl/ListFormat.cpp
+index 3000482..4000482
+--- a/js/src/builtin/intl/ListFormat.cpp
++++ b/js/src/builtin/intl/ListFormat.cpp
+@@ -24,4 +24,41 @@
+ #include "builtin/intl/ListFormat.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string CanonicalizePrismListFormatTag(std::string_view raw) {
++  std::string tag(raw);
++  std::replace(tag.begin(), tag.end(), '_', '-');
++  const auto sep = tag.find('-');
++  for (std::size_t i = 0; i < tag.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(tag[i]);
++    if (sep == std::string::npos || i < sep) {
++      tag[i] = static_cast<char>(std::tolower(ch));
++    } else if (i > sep && tag.size() - sep - 1 == 2) {
++      tag[i] = static_cast<char>(std::toupper(ch));
++    }
++  }
++  return tag;
++}
++
++[[nodiscard]] std::string ResolvePrismListFormatAnchorLocale() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      return CanonicalizePrismListFormatTag(profile->locale);
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      return "en-US";
++    }
++  }
++  return {};
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -174,4 +211,20 @@ bool js::intl_ListFormat_supportedLocalesOf(JSContext* cx, unsigned argc,
+   CallArgs args = CallArgsFromVp(argc, vp);
+   RootedValue locales(cx, args.get(0));
++  const std::string anchorLocale = ResolvePrismListFormatAnchorLocale();
++  if (!anchorLocale.empty() && locales.isUndefined()) {
++    RootedString localeStr(
++        cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(), anchorLocale.size()));
++    if (!localeStr) {
++      return false;
++    }
++    RootedObject result(cx, NewDenseFullyAllocatedArray(cx, 1));
++    if (!result) {
++      return false;
++    }
++    result->setDenseInitializedLength(1);
++    result->initDenseElement(0, StringValue(localeStr));
++    args.rval().setObject(*result);
++    return true;
++  }
+   return CanonicalizeLocaleList(cx, locales, args.rval());
+ }
+@@ -342,6 +395,15 @@ bool js::intl_FormatListToParts(JSContext* cx, unsigned argc, Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<ListFormatObject*> listFormat(
+       cx, &args[0].toObject().as<ListFormatObject>());
++  const std::string anchorLocale = ResolvePrismListFormatAnchorLocale();
++  if (!anchorLocale.empty() && listFormat->usesDefaultSystemLocale()) {
++    RootedString anchorStr(
++        cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(), anchorLocale.size()));
++    if (!anchorStr) {
++      return false;
++    }
++    listFormat->setLocaleAnchor(anchorStr);
++  }
+   RootedObject list(cx, &args[1].toObject());
+   return FormatListToPartsImpl(cx, listFormat, list, args.rval());
+ }
+diff --git a/js/src/builtin/intl/CommonFunctions.cpp b/js/src/builtin/intl/CommonFunctions.cpp
+index 3000582..4000582
+--- a/js/src/builtin/intl/CommonFunctions.cpp
++++ b/js/src/builtin/intl/CommonFunctions.cpp
+@@ -20,4 +20,6 @@
+ #include "builtin/intl/CommonFunctions.h"
+ #include "js/LocaleSensitive.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace js::intl {
+@@ -228,3 +230,13 @@ bool js::intl::ResolveListFormatAnchorLocale(std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      aOutLocale = profile->locale;
++      return true;
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      aOutLocale = "en-US";
++      return true;
++    }
++  }
+   aOutLocale.clear();
+   return false;
+ }

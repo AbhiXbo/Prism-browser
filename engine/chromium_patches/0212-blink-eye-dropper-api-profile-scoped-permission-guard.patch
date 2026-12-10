@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 212/215] blink/eyedropper+content: enforce EyeDropper API profile-scoped permission guard
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc b/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
+index a00019c..b00019c 100644
+--- a/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
++++ b/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/eyedropper/eye_dropper.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace blink {
+@@ -92,6 +95,23 @@ ScriptPromise<ColorSelectionResult> EyeDropper::open(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors) {
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<ColorSelectionResult>>(
++              script_state);
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          "EyeDropper API is isolated by the active Prism profile permission guard."));
++      return resolver->Promise();
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<ColorSelectionResult>>(
+           script_state);
+diff --git a/content/browser/eye_dropper_chooser_impl.cc b/content/browser/eye_dropper_chooser_impl.cc
+index a00019d..b00019d 100644
+--- a/content/browser/eye_dropper_chooser_impl.cc
++++ b/content/browser/eye_dropper_chooser_impl.cc
+@@ -14,4 +14,7 @@
+ #include "content/browser/eye_dropper_chooser_impl.h"
+ #include "content/public/browser/web_contents.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace content {
+@@ -42,5 +45,17 @@ void EyeDropperChooserImpl::Choose(ChooseCallback callback) {
+   if (!callback) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors) {
++      std::move(callback).Run(/*success=*/false, /*color=*/0);
++      return;
++    }
++  }
+   callback_ = std::move(callback);
+ }

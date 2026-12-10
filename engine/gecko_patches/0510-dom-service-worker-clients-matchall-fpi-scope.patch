@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 510/510] dom/clients + dom/serviceworkers: enforce strict top-level FPI scope filter in ServiceWorker clients.matchAll
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/clients/manager/ClientManagerService.cpp b/dom/clients/manager/ClientManagerService.cpp
+index 3000510..4000510
+--- a/dom/clients/manager/ClientManagerService.cpp
++++ b/dom/clients/manager/ClientManagerService.cpp
+@@ -24,4 +24,39 @@
+ #include "ClientManagerService.h"
+ #include "ClientSourceParent.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismClientsMatchAllFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool MatchesTopLevelFpiClientScope(
++    const mozilla::OriginAttributes& aServiceWorkerAttrs,
++    const mozilla::OriginAttributes& aCandidateClientAttrs) noexcept {
++  if (aServiceWorkerAttrs.mFirstPartyDomain.IsEmpty() &&
++      aServiceWorkerAttrs.mPartitionKey.IsEmpty()) {
++    return false;
++  }
++  return aServiceWorkerAttrs.mFirstPartyDomain ==
++             aCandidateClientAttrs.mFirstPartyDomain &&
++         aServiceWorkerAttrs.mPartitionKey ==
++             aCandidateClientAttrs.mPartitionKey &&
++         aServiceWorkerAttrs.mPrivateBrowsingId ==
++             aCandidateClientAttrs.mPrivateBrowsingId;
++}
++
++[[nodiscard]] std::string_view ResolveActivePrismClientScopeId(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() ? std::string_view(aProfile.profile_id)
++                                      : std::string_view(aProfile.anchor_id);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -418,8 +453,18 @@ bool ClientManagerService::ShouldIncludeClientInMatchAll(
+     const ClientSourceParent* aCandidate,
+     const OriginAttributes& aCallerOriginAttrs, bool aIncludeUncontrolled) {
+   if (!aCandidate) {
+     return false;
+   }
++  if (IsPrismClientsMatchAllFpiActive()) {
++    auto profile = prism::PrismProfileLoader::GetActive();
++    if (!profile || ResolveActivePrismClientScopeId(*profile).empty()) {
++      return false;
++    }
++    const OriginAttributes candidateAttrs = aCandidate->GetOriginAttributes();
++    if (!MatchesTopLevelFpiClientScope(aCallerOriginAttrs, candidateAttrs)) {
++      return false;
++    }
++  }
+   return ShouldIncludeClientInMatchAllInternal(aCandidate, aCallerOriginAttrs,
+                                                aIncludeUncontrolled);
+ }
+diff --git a/dom/serviceworkers/ServiceWorkerClients.cpp b/dom/serviceworkers/ServiceWorkerClients.cpp
+index 3000510..4000510
+--- a/dom/serviceworkers/ServiceWorkerClients.cpp
++++ b/dom/serviceworkers/ServiceWorkerClients.cpp
+@@ -22,4 +22,19 @@
+ #include "ServiceWorkerClients.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool HasValidServiceWorkerFpiScope(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile || (profile->profile_id.empty() && profile->anchor_id.empty())) {
++    return true;
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -196,8 +211,13 @@ already_AddRefed<Promise> ServiceWorkerClients::MatchAll(
+     const ClientQueryOptions& aOptions, ErrorResult& aRv) {
+   RefPtr<Promise> promise = Promise::Create(mWorkerScope, aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (!HasValidServiceWorkerFpiScope(mWorkerScope->GetOriginAttributes())) {
++    nsTArray<RefPtr<Client>> emptyClients;
++    promise->MaybeResolve(emptyClients);
++    return promise.forget();
++  }
+   DispatchMatchAllOperation(promise, aOptions);
+   return promise.forget();
+ }

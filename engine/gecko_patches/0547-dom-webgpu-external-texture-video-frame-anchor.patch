@@ -1,0 +1,120 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 547/550] dom/webgpu: enforce video-frame color-space and dimension anchor coherence in WebGPU importExternalTexture in Gecko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/ExternalTexture.cpp b/dom/webgpu/ExternalTexture.cpp
+index 3000547..4000547
+--- a/dom/webgpu/ExternalTexture.cpp
++++ b/dom/webgpu/ExternalTexture.cpp
+@@ -18,4 +18,57 @@
+ #include "ExternalTexture.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismExternalTextureAnchor {
++  uint32_t max_width;
++  uint32_t max_height;
++  uint32_t dim_align;
++  bool allow_display_p3;
++};
++
++[[nodiscard]] PrismExternalTextureAnchor ResolveExternalTextureAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile =
++      aProfile.os_family_enum == prism::OsFamily::kIOS ||
++      aProfile.os_family_enum == prism::OsFamily::kAndroid;
++  const bool allowP3 =
++      (aProfile.os_family_enum == prism::OsFamily::kMacOS ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS) &&
++      aProfile.dpr >= 2.0;
++  const uint32_t profileMaxW =
++      aProfile.screen_width > 0u
++          ? std::clamp(aProfile.screen_width * 2u, 1920u, isMobile ? 3840u : 7680u)
++          : (isMobile ? 3840u : 4096u);
++  const uint32_t profileMaxH =
++      aProfile.screen_height > 0u
++          ? std::clamp(aProfile.screen_height * 2u, 1080u, isMobile ? 2160u : 4320u)
++          : (isMobile ? 2160u : 2160u);
++  return {profileMaxW, profileMaxH, 2u, allowP3};
++}
++
++[[nodiscard]] uint32_t ClampAndAlignVideoDim(uint32_t aDim, uint32_t aMaxDim,
++                                             uint32_t aAlign) noexcept {
++  if (aDim == 0u) {
++    return 0u;
++  }
++  const uint32_t bounded = std::clamp(aDim, aAlign, aMaxDim);
++  return (bounded / aAlign) * aAlign;
++}
++
++[[nodiscard]] mozilla::dom::PredefinedColorSpace NormalizeAnchoredColorSpace(
++    mozilla::dom::PredefinedColorSpace aRequested,
++    const PrismExternalTextureAnchor& aAnchor) noexcept {
++  if (!aAnchor.allow_display_p3 &&
++      aRequested == mozilla::dom::PredefinedColorSpace::Display_p3) {
++    return mozilla::dom::PredefinedColorSpace::Srgb;
++  }
++  return aRequested;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -94,6 +147,19 @@ already_AddRefed<ExternalTexture> ExternalTexture::Create(
+     const dom::GPUExternalTextureDescriptor& aDesc,
+     const gfx::IntSize& aSourceSize) {
+   gfx::IntSize resolvedSize = aSourceSize;
+   dom::PredefinedColorSpace resolvedColorSpace = aDesc.mColorSpace;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const auto anchor = ResolveExternalTextureAnchor(*profile);
++      resolvedSize.width = static_cast<int32_t>(ClampAndAlignVideoDim(
++          static_cast<uint32_t>(std::max<int32_t>(0, resolvedSize.width)),
++          anchor.max_width, anchor.dim_align));
++      resolvedSize.height = static_cast<int32_t>(ClampAndAlignVideoDim(
++          static_cast<uint32_t>(std::max<int32_t>(0, resolvedSize.height)),
++          anchor.max_height, anchor.dim_align));
++      resolvedColorSpace =
++          NormalizeAnchoredColorSpace(resolvedColorSpace, anchor);
++    }
++  }
+   return MakeAndAddRef<ExternalTexture>(aDevice, resolvedSize, resolvedColorSpace);
+ }
+diff --git a/dom/webgpu/Device.cpp b/dom/webgpu/Device.cpp
+index 3000647..4000647
+--- a/dom/webgpu/Device.cpp
++++ b/dom/webgpu/Device.cpp
+@@ -26,4 +26,7 @@
+ #include "Device.h"
+ #include "ExternalTexture.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla::webgpu {
+@@ -448,4 +451,20 @@ already_AddRefed<ExternalTexture> Device::ImportExternalTexture(
+     const dom::GPUExternalTextureDescriptor& aDesc, ErrorResult& aRv) {
+   gfx::IntSize frameSize = ExtractExternalVideoFrameSize(aDesc.mSource);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kIOS ||
++          profile->os_family_enum == prism::OsFamily::kAndroid;
++      const int32_t maxW = isMobile ? 3840 : 7680;
++      const int32_t maxH = isMobile ? 2160 : 4320;
++      if (frameSize.width <= 0 || frameSize.height <= 0 ||
++          frameSize.width > maxW || frameSize.height > maxH) {
++        aRv.ThrowOperationError(
++            "GPUExternalTexture video frame dimensions exceed anchored "
++            "profile bounds.");
++        return nullptr;
++      }
++    }
++  }
+   return ExternalTexture::Create(this, aDesc, frameSize);
+ }

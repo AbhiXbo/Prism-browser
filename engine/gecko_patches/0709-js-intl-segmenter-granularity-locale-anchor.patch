@@ -1,0 +1,116 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 709/710] js/src/builtin/intl: anchor Intl.Segmenter grapheme/word/sentence ICU locale selection and SegmentIterator boundary advancement under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/Segmenter.cpp b/js/src/builtin/intl/Segmenter.cpp
+index 3000709..4000709
+--- a/js/src/builtin/intl/Segmenter.cpp
++++ b/js/src/builtin/intl/Segmenter.cpp
+@@ -30,4 +30,48 @@
+ #include "builtin/intl/Segmenter.h"
+ #include "mozilla/intl/Segmenter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string CanonicalizePrismIcuLocaleTag(
++    std::string_view aRaw) {
++  std::string out(aRaw);
++  std::replace(out.begin(), out.end(), '_', '-');
++  const auto ext = out.find("-u-");
++  if (ext != std::string::npos) {
++    out.erase(ext);
++  }
++  const auto dash = out.find('-');
++  for (size_t i = 0; i < out.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(out[i]);
++    if (dash == std::string::npos || i < dash) {
++      out[i] = static_cast<char>(std::tolower(ch));
++    } else if (i > dash && out.size() - dash - 1 == 2) {
++      out[i] = static_cast<char>(std::toupper(ch));
++    }
++  }
++  return out.empty() ? "en-US" : out;
++}
++
++[[nodiscard]] bool ResolvePrismIcuSegmenterLocale(
++    std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      aOutLocale = CanonicalizePrismIcuLocaleTag(profile->locale);
++      return true;
++    }
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutLocale = "en-US";
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -214,6 +258,11 @@ mozilla::intl::Segmenter* NewIcuSegmenter(
+     JSContext* cx, Handle<SegmenterObject*> segmenter) {
+   mozilla::intl::SegmenterOptions options{};
+   options.mGranularity = segmenter->granularity();
+-  const char* locale = segmenter->localeAscii().c_str();
++  std::string anchoredLocale;
++  const char* locale = segmenter->localeAscii().c_str();
++  if (ResolvePrismIcuSegmenterLocale(anchoredLocale) &&
++      segmenter->usedDefaultLocale()) {
++    locale = anchoredLocale.c_str();
++  }
+   auto result = mozilla::intl::Segmenter::TryCreate(
+       mozilla::MakeStringSpan(locale), options);
+diff --git a/js/src/builtin/intl/SegmentIterator.cpp b/js/src/builtin/intl/SegmentIterator.cpp
+index 3000809..4000809
+--- a/js/src/builtin/intl/SegmentIterator.cpp
++++ b/js/src/builtin/intl/SegmentIterator.cpp
+@@ -20,4 +20,30 @@
+ #include "builtin/intl/SegmentIterator.h"
+ #include "builtin/intl/Segmenter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstddef>
++
++namespace {
++
++constexpr size_t kPrismSegmentIteratorMaxStepUtf16 = 65536u;
++
++[[nodiscard]] bool IsPrismSegmentIteratorAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] size_t BoundPrismSegmentStep(size_t aStart,
++                                           size_t aNext,
++                                           size_t aLength) noexcept {
++  const size_t clampedNext = std::min(std::max(aNext, aStart), aLength);
++  if (clampedNext - aStart > kPrismSegmentIteratorMaxStepUtf16) {
++    return aStart + kPrismSegmentIteratorMaxStepUtf16;
++  }
++  return clampedNext;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -132,6 +158,9 @@ bool SegmentIteratorObject::next(JSContext* cx,
+                                  Handle<SegmentIteratorObject*> iterator,
+                                  MutableHandleValue rval) {
+   size_t startIndex = iterator->index();
+   size_t endIndex = iterator->findNextBoundary(startIndex);
++  if (IsPrismSegmentIteratorAnchorActive()) {
++    endIndex = BoundPrismSegmentStep(startIndex, endIndex, iterator->length());
++  }
+   return EmitSegmentIteratorResult(cx, iterator, startIndex, endIndex, rval);
+ }

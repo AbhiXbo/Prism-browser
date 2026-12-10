@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 412/415] security/certverifier + security/manager/ssl: partition Certificate Transparency SCT verification cache entries per active Prism profile and FPI scope
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/certverifier/CertVerifier.cpp b/security/certverifier/CertVerifier.cpp
+index 3000412..4000412
+--- a/security/certverifier/CertVerifier.cpp
++++ b/security/certverifier/CertVerifier.cpp
+@@ -30,4 +30,35 @@
+ #include "CertVerifier.h"
+ #include "CTPolicyEnforcer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismCtCachePartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_ct_cache:");
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return key;
++}
++
++bool IsUnpartitionedRemoteDnsCtLookup(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++           aOriginAttributes.mPartitionKey.IsEmpty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -784,6 +815,18 @@ Result CertVerifier::VerifySSLServerCert(
+   if (mCTMode != CTMode::TelemetryOnly && ctInfo) {
+     nsAutoCString ctCacheKey(hostname);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        if (IsUnpartitionedRemoteDnsCtLookup(*profile, originAttributes)) {
++          ctInfo->mBypassVerificationCache = true;
++        } else {
++          const nsAutoCString partitionKey =
++              BuildPrismCtCachePartitionKey(*profile, originAttributes);
++          ctCacheKey.Append('|');
++          ctCacheKey.Append(partitionKey);
++        }
++      }
++    }
+     ctInfo->mVerificationCacheKey.Assign(ctCacheKey);
+   }
+   return rv;
+ }
+diff --git a/security/manager/ssl/SSLServerCertVerification.cpp b/security/manager/ssl/SSLServerCertVerification.cpp
+index 3000512..4000512
+--- a/security/manager/ssl/SSLServerCertVerification.cpp
++++ b/security/manager/ssl/SSLServerCertVerification.cpp
+@@ -34,4 +34,25 @@
+ #include "SSLServerCertVerification.h"
+ #include "CertVerifier.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismSctJobScopeTag(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoCString tag;
++  tag.AssignLiteral("prism_sct_job:");
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  tag.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return tag;
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -1192,5 +1213,17 @@ NS_IMETHODIMP SSLServerCertVerificationJob::Run() {
+   CTVerifyResult ctResult;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const nsAutoCString scopeTag =
++          BuildPrismSctJobScopeTag(*profile, mOriginAttributes);
++      ctResult.mPartitionScope.Assign(scopeTag);
++      if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns &&
++          mOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++          mOriginAttributes.mPartitionKey.IsEmpty()) {
++        ctResult.mAllowCacheReuse = false;
++      }
++    }
++  }
+   Result rv = mCertVerifier->VerifySSLServerCert(
+       mCertList, mHostName, mTime, mOriginAttributes, &ctResult);
+   return DispatchResult(rv, ctResult);
+ }

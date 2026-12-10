@@ -1,0 +1,60 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 104/105] netwerk/protocol/http + dom/base: enforce coherent Sec-CH-Prefers-Color-Scheme HTTP header and CSS prefers-color-scheme media query per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000104..4000104 100644
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -54,4 +54,15 @@
+ #include "nsHttpChannel.h"
+ #include "nsHttp.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++bool IsPrismDarkColorScheme(const prism::PrismRuntimeProfile& aProfile) {
++  const uint64_t mix = aProfile.canvas_seed ^ 0x517CC1B727220A95ULL;
++  return (mix & 0x3ULL) == 0x3ULL;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -4092,5 +4103,14 @@ nsresult nsHttpChannel::SetClientHintHeaders() {
+   if (!gHttpHandler) {
+     return NS_OK;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const nsHttpAtom colorSchemeAtom =
++        nsHttp::ResolveAtom("Sec-CH-Prefers-Color-Scheme");
++    if (mRequestHead.HasHeader(colorSchemeAtom)) {
++      const nsLiteralCString token =
++          IsPrismDarkColorScheme(*profile) ? "\"dark\""_ns : "\"light\""_ns;
++      (void)mRequestHead.SetHeader(colorSchemeAtom, token);
++    }
++  }
+   return SetClientHintHeadersInternal();
+ }
+diff --git a/dom/base/Document.cpp b/dom/base/Document.cpp
+index 3000204..4000204 100644
+--- a/dom/base/Document.cpp
++++ b/dom/base/Document.cpp
+@@ -68,4 +68,6 @@
+ #include "mozilla/dom/Document.h"
+ #include "mozilla/PreferenceSheet.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -18420,5 +18422,9 @@ ColorScheme Document::PreferredColorScheme(IgnoreRFP aIgnoreRFP) const {
+   if (ShouldResistFingerprinting(RFPTarget::CSSPrefersColorScheme)) {
+     return ColorScheme::Light;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t mix = profile->canvas_seed ^ 0x517CC1B727220A95ULL;
++    return (mix & 0x3ULL) == 0x3ULL ? ColorScheme::Dark : ColorScheme::Light;
++  }
+   return PreferredColorSchemeInternal(aIgnoreRFP);
+ }

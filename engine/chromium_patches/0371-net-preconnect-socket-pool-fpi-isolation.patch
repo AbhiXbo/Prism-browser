@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 371/375] net/http: enforce first-party isolation and profile boundary guards on preconnect socket pool allocation
+License: MIT OR Apache-2.0
+
+diff --git a/net/http/http_stream_factory.cc b/net/http/http_stream_factory.cc
+index a000371..b000371 100644
+--- a/net/http/http_stream_factory.cc
++++ b/net/http/http_stream_factory.cc
+@@ -24,4 +24,7 @@
+ #include "net/http/http_stream_factory.h"
+ #include "net/base/network_anonymization_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
+ 
+ namespace net {
+@@ -264,6 +267,27 @@ void HttpStreamFactory::PreconnectStreams(
+     int num_streams,
+     HttpRequestInfo& request_info,
+     base::OnceCallback<void(int)> callback) {
++  int effective_num_streams = num_streams;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string preconnect_scope =
++          "prism_preconnect_stream_factory:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)preconnect_scope;
++      // Reject unpartitioned or transient preconnect requests so speculative
++      // TCP/TLS handshakes never bridge top-level sites or Prism profiles.
++      if (request_info.network_anonymization_key.IsEmpty() ||
++          request_info.network_anonymization_key.IsTransient()) {
++        if (callback) {
++          std::move(callback).Run(ERR_ABORTED);
++        }
++        return;
++      }
++      if (profile->socks5_auth.enabled) {
++        effective_num_streams = std::min(effective_num_streams, 2);
++      }
++    }
++  }
+   DCHECK(request_info.url.is_valid());
+-  if (num_streams <= 0) {
++  if (effective_num_streams <= 0) {
+     if (callback) {
+diff --git a/net/socket/transport_client_socket_pool.cc b/net/socket/transport_client_socket_pool.cc
+index a000372..b000372 100644
+--- a/net/socket/transport_client_socket_pool.cc
++++ b/net/socket/transport_client_socket_pool.cc
+@@ -30,4 +30,7 @@
+ #include "net/socket/transport_client_socket_pool.h"
+ #include "net/base/net_errors.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -312,8 +315,35 @@ int TransportClientSocketPool::RequestSockets(
+     const GroupId& group_id,
+     scoped_refptr<SocketParams> params,
+     const std::optional<NetworkTrafficAnnotationTag>& proxy_annotation_tag,
+     int num_sockets,
+     CompletionOnceCallback callback,
+     const NetLogWithSource& net_log) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_preconnect_pool_mu;
++      static std::string g_last_preconnect_pool_scope;
++      const std::string pool_scope =
++          "prism_preconnect_socket_pool:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool scope_changed = false;
++      {
++        std::lock_guard<std::mutex> lock(g_preconnect_pool_mu);
++        if (!g_last_preconnect_pool_scope.empty() &&
++            g_last_preconnect_pool_scope != pool_scope) {
++          scope_changed = true;
++        }
++        g_last_preconnect_pool_scope = pool_scope;
++      }
++      // Flush idle preconnected sockets across Prism profile transitions and
++      // disallow preconnect socket pooling without a valid FPI partition key.
++      if (scope_changed) {
++        CloseIdleSockets("Prism profile boundary change");
++      }
++      if (group_id.network_anonymization_key().IsEmpty() ||
++          group_id.network_anonymization_key().IsTransient()) {
++        return ERR_ABORTED;
++      }
++    }
++  }
+   CHECK(!callback.is_null());
+   CHECK(params);

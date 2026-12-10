@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 96/100] blink/webgl2: align WebGL2 sampler LOD bias, MAX_TEXTURE_LOD_BIAS, and texture image unit limits with active Prism GPU profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a0000b3..b0000b3 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -39,4 +39,5 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++#include <algorithm>
+ #include "prism/profile_loader/prism_profile_loader.h"
+ 
+@@ -1978,10 +1979,23 @@ ScriptValue WebGL2RenderingContextBase::getParameter(ScriptState* script_state,
+       case GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS: {
+         const GLint vertex_vectors = is_mobile ? 256 : (is_macos ? 1024 : 4096);
+         const GLint blocks = is_mobile ? 12 : (is_macos ? 14 : 15);
+         return WebGLAny(script_state,
+                         static_cast<GLint64>(blocks) * 16384LL +
+                             static_cast<GLint64>(vertex_vectors) * 4LL);
+       }
++      case GL_MAX_TEXTURE_LOD_BIAS: {
++        const GLfloat max_lod_bias =
++            (is_mobile || is_macos) ? 2.0f : 15.0f;
++        return WebGLAny(script_state, max_lod_bias);
++      }
++      case GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS: {
++        const GLint units = (is_mobile || is_macos) ? 32 : 64;
++        return WebGLAny(script_state, units);
++      }
++      case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS: {
++        const GLint units = (is_mobile || is_macos) ? 16 : 32;
++        return WebGLAny(script_state, units);
++      }
+       default:
+         break;
+     }
+@@ -2612,5 +2626,21 @@ void WebGL2RenderingContextBase::samplerParameterf(WebGLSampler* sampler,
+   if (isContextLost() || !ValidateWebGLObject("samplerParameterf", sampler)) {
+     return;
+   }
++  GLfloat effective_param = param;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (pname == GL_TEXTURE_MIN_LOD || pname == GL_TEXTURE_MAX_LOD) {
++      const bool is_apple_or_mobile =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS ||
++           profile->os_family_enum == prism::OsFamily::kMacOS);
++      const GLfloat bound = is_apple_or_mobile ? 1000.0f : 1000.0f;
++      const GLfloat lod_cap = is_apple_or_mobile ? 2.0f : 15.0f;
++      effective_param = std::clamp(effective_param, -bound, bound);
++      if (pname == GL_TEXTURE_MAX_LOD && effective_param > lod_cap &&
++          effective_param < bound) {
++        effective_param = lod_cap;
++      }
++    }
++  }
+-  ContextGL()->SamplerParameterf(sampler->Object(), pname, param);
++  ContextGL()->SamplerParameterf(sampler->Object(), pname, effective_param);
+ }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a0000b4..b0000b4 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -5412,9 +5412,23 @@ void WebGLRenderingContextBase::TexParameter(GLenum target,
+   if (isContextLost()) {
+     return;
+   }
++  GLfloat effective_paramf = paramf;
++  if (!is_int && (pname == GL_TEXTURE_MIN_LOD || pname == GL_TEXTURE_MAX_LOD)) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const bool is_apple_or_mobile =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS ||
++           profile->os_family_enum == prism::OsFamily::kMacOS);
++      const GLfloat lod_cap = is_apple_or_mobile ? 2.0f : 15.0f;
++      if (pname == GL_TEXTURE_MAX_LOD && effective_paramf > lod_cap &&
++          effective_paramf < 1000.0f) {
++        effective_paramf = lod_cap;
++      }
++    }
++  }
+   if (is_int) {
+     ContextGL()->TexParameteri(target, pname, parami);
+   } else {
+-    ContextGL()->TexParameterf(target, pname, paramf);
++    ContextGL()->TexParameterf(target, pname, effective_paramf);
+   }
+ }

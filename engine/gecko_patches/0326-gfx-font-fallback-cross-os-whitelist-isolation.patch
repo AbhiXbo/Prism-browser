@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 326/330] gfx/thebes: enforce cross-OS font fallback allowlist isolation per profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxTextRun.cpp b/gfx/thebes/gfxTextRun.cpp
+index 3000326..4000326
+--- a/gfx/thebes/gfxTextRun.cpp
++++ b/gfx/thebes/gfxTextRun.cpp
+@@ -32,4 +32,46 @@
+ #include "gfxTextRun.h"
+ #include "gfxPlatformFontList.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <span>
++#include <string>
++#include <string_view>
++
++namespace {
++
++prism::fonts::TargetOS MapProfileOsToFallbackCatalog(
++    prism::OsFamily aFamily) noexcept {
++  switch (aFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return prism::fonts::TargetOS::kMacOS15Sequoia;
++    case prism::OsFamily::kLinux:
++      return prism::fonts::TargetOS::kUbuntuLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::fonts::TargetOS::kAndroid15;
++    case prism::OsFamily::kWindows:
++    default:
++      return prism::fonts::TargetOS::kWindows11;
++  }
++}
++
++bool IsFallbackFamilyWhitelistedForProfile(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aFamilyName) noexcept {
++  const prism::fonts::TargetOS targetOs =
++      MapProfileOsToFallbackCatalog(aProfile.os_family_enum);
++  return prism::fonts::IsFontAllowed(targetOs, aFamilyName, false);
++}
++
++std::string_view SelectPrimaryWhitelistedFallback(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const prism::fonts::TargetOS targetOs =
++      MapProfileOsToFallbackCatalog(aProfile.os_family_enum);
++  const std::span<const std::string_view> catalog =
++      prism::fonts::GetSystemFontCatalog(targetOs);
++  return catalog.empty() ? std::string_view("sans-serif") : catalog.front();
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -2840,6 +2882,23 @@ already_AddRefed<gfxFont> gfxFontGroup::FindFontForChar(
+     uint32_t aCh, uint32_t aPrevCh, uint32_t aNextCh, Script aRunScript,
+     gfxFont* aPrevMatchedFont, FontMatchType* aMatchType) {
+   RefPtr<gfxFont> font = FindFontForCharInternal(
+       aCh, aPrevCh, aNextCh, aRunScript, aPrevMatchedFont, aMatchType);
++  if (auto profile = prism::PrismProfileLoader::GetActive(); font && profile) {
++    const nsCString& familyName = font->GetFontEntry()->FamilyName();
++    const std::string_view familyView(familyName.BeginReading(),
++                                      familyName.Length());
++    if (!IsFallbackFamilyWhitelistedForProfile(*profile, familyView)) {
++      const std::string_view replacement =
++          SelectPrimaryWhitelistedFallback(*profile);
++      nsAutoCString fallbackName(replacement.data(), replacement.size());
++      if (RefPtr<gfxFont> whitelisted =
++              FindWhitelistedFallbackFont(fallbackName, aCh, aRunScript)) {
++        if (aMatchType) {
++          *aMatchType = FontMatchType::Kind::kFontGroup;
++        }
++        return whitelisted.forget();
++      }
++    }
++  }
+   return font.forget();
+ }
+diff --git a/gfx/thebes/gfxFontGroup.cpp b/gfx/thebes/gfxFontGroup.cpp
+index 3000426..4000426
+--- a/gfx/thebes/gfxFontGroup.cpp
++++ b/gfx/thebes/gfxFontGroup.cpp
+@@ -22,4 +22,7 @@
+ #include "gfxFontGroup.h"
+ #include "gfxPlatformFontList.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
+ 
+ using namespace mozilla;
+@@ -914,2 +917,13 @@ void gfxFontGroup::BuildFallbackSearchScope(nsACString& aOutScope) const {
+   aOutScope.AssignLiteral("default-fallback");
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      std::string scope("prism_font_fallback:");
++      scope.append(profile->profile_id);
++      scope.push_back('|');
++      scope.append(profile->os_family);
++      scope.push_back('|');
++      scope.append(profile->anchor_id);
++      aOutScope.Assign(scope.data(), scope.size());
++    }
++  }
+ }

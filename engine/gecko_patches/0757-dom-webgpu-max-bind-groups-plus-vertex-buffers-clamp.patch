@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 757/760] dom/webgpu: clamp maxBindGroupsPlusVertexBuffers and PipelineLayout combined slot budget to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/SupportedLimits.cpp b/dom/webgpu/SupportedLimits.cpp
+index 3000757..4000757
+--- a/dom/webgpu/SupportedLimits.cpp
++++ b/dom/webgpu/SupportedLimits.cpp
+@@ -22,4 +22,38 @@
+ #include "SupportedLimits.h"
+ #include "mozilla/dom/WebGPUBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismCanonicalMaxBindGroupsPlusVertexBuffers = 24u;
++constexpr uint32_t kPrismMinSpecBindGroupsPlusVertexBuffers = 24u;
++
++[[nodiscard]] bool IsPrismWebGpuCombinedSlotClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ClampPrismMaxBindGroupsPlusVertexBuffers(
++    uint32_t aReportedLimit,
++    uint32_t aClampedBindGroups,
++    uint32_t aClampedVertexBuffers) noexcept {
++  const uint32_t safeReported =
++      std::max(aReportedLimit, kPrismMinSpecBindGroupsPlusVertexBuffers);
++  if (!IsPrismWebGpuCombinedSlotClampActive()) {
++    return safeReported;
++  }
++  const uint32_t stageFloor = aClampedBindGroups + aClampedVertexBuffers;
++  const uint32_t boundedCap =
++      std::max(kPrismCanonicalMaxBindGroupsPlusVertexBuffers, stageFloor);
++  return std::min(safeReported,
++                  std::min(boundedCap,
++                           kPrismCanonicalMaxBindGroupsPlusVertexBuffers));
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -248,2 +282,5 @@ uint32_t SupportedLimits::MaxBindGroupsPlusVertexBuffers() const {
+-  return mLimits.max_bind_groups_plus_vertex_buffers;
++  return ClampPrismMaxBindGroupsPlusVertexBuffers(
++      mLimits.max_bind_groups_plus_vertex_buffers,
++      MaxBindGroups(),
++      MaxVertexBuffers());
+ }
+diff --git a/dom/webgpu/PipelineLayout.cpp b/dom/webgpu/PipelineLayout.cpp
+index 3000857..4000857
+--- a/dom/webgpu/PipelineLayout.cpp
++++ b/dom/webgpu/PipelineLayout.cpp
+@@ -18,4 +18,35 @@
+ #include "PipelineLayout.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismPipelineMaxCombinedBindAndVertexSlots = 24ULL;
++
++[[nodiscard]] bool IsPrismPipelineCombinedSlotClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool ValidatePrismCombinedBindAndVertexSlots(
++    uint32_t aBindGroupCount,
++    uint32_t aVertexBufferSlotCount,
++    uint32_t aReportedCombinedLimit) noexcept {
++  const uint64_t totalSlots =
++      static_cast<uint64_t>(aBindGroupCount) +
++      static_cast<uint64_t>(aVertexBufferSlotCount);
++  const uint64_t effectiveLimit =
++      IsPrismPipelineCombinedSlotClampActive()
++          ? std::min<uint64_t>(aReportedCombinedLimit,
++                               kPrismPipelineMaxCombinedBindAndVertexSlots)
++          : static_cast<uint64_t>(aReportedCombinedLimit);
++  return totalSlots <= effectiveLimit;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -112,7 +143,10 @@ bool PipelineLayout::ValidateCombinedBindGroupsAndVertexBuffers(
+     uint32_t aBindGroupCount,
+     uint32_t aVertexBufferSlotCount,
+     uint32_t aMaxBindGroupsPlusVertexBuffers) const {
+-  return (static_cast<uint64_t>(aBindGroupCount) +
+-          static_cast<uint64_t>(aVertexBufferSlotCount)) <=
+-         static_cast<uint64_t>(aMaxBindGroupsPlusVertexBuffers);
++  if (!ValidatePrismCombinedBindAndVertexSlots(
++          aBindGroupCount, aVertexBufferSlotCount,
++          aMaxBindGroupsPlusVertexBuffers)) {
++    return false;
++  }
++  return true;
+ }

@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 360/360] net/http: partition HTTP authentication cache lookups, entries, and token reuse per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/http/http_auth_cache.cc b/net/http/http_auth_cache.cc
+index a00035e..b00035e 100644
+--- a/net/http/http_auth_cache.cc
++++ b/net/http/http_auth_cache.cc
+@@ -18,4 +18,7 @@
+ #include "net/http/http_auth_cache.h"
+ #include "net/base/network_anonymization_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -164,6 +167,35 @@ HttpAuthCache::Entry* HttpAuthCache::Lookup(
+     HttpAuth::Scheme scheme,
+     const NetworkAnonymizationKey& network_anonymization_key) {
+   DCHECK(scheme_host_port.IsValid());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_http_auth_scope_mu;
++      static std::string g_last_http_auth_scope;
++      const std::string auth_lookup_scope =
++          "prism_http_auth_cache:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool scope_changed = false;
++      {
++        std::lock_guard<std::mutex> lock(g_http_auth_scope_mu);
++        if (!g_last_http_auth_scope.empty() &&
++            g_last_http_auth_scope != auth_lookup_scope) {
++          scope_changed = true;
++        }
++        g_last_http_auth_scope = auth_lookup_scope;
++      }
++      // Enforce strict NetworkAnonymizationKey partitioning and purge stale
++      // HTTP auth credentials on Prism profile switches.
++      if (scope_changed) {
++        entries_.clear();
++        return nullptr;
++      }
++      if (key_server_entries_by_network_anonymization_key_ &&
++          (network_anonymization_key.IsEmpty() ||
++           network_anonymization_key.IsTransient())) {
++        return nullptr;
++      }
++    }
++  }
+   auto range = entries_.equal_range(
+       EntryMapKey(scheme_host_port, target, network_anonymization_key,
+                   key_server_entries_by_network_anonymization_key_));
+@@ -232,5 +264,19 @@ HttpAuthCache::Entry* HttpAuthCache::Add(
+     const std::string& path) {
+   DCHECK(scheme_host_port.IsValid());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string auth_store_scope =
++          "prism_http_auth_store:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)auth_store_scope;
++      // Do not persist HTTP auth cache entries for empty or transient
++      // NetworkAnonymizationKeys under an active Prism profile.
++      if (network_anonymization_key.IsEmpty() ||
++          network_anonymization_key.IsTransient()) {
++        return nullptr;
++      }
++    }
++  }
+   base::TimeTicks ticks_now = tick_clock_->NowTicks();
+   HttpAuthCache::Entry* entry = Lookup(scheme_host_port, target, realm, scheme,
+                                        network_anonymization_key);
+diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
+index a00035f..b00035f 100644
+--- a/net/http/http_auth_controller.cc
++++ b/net/http/http_auth_controller.cc
+@@ -24,4 +24,6 @@
+ #include "net/http/http_auth_controller.h"
+ #include "net/http/http_auth_cache.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -194,7 +196,21 @@ int HttpAuthController::MaybeGenerateAuthToken(
+     const HttpRequestInfo* request,
+     CompletionOnceCallback callback,
+     const NetLogWithSource& net_log) {
+   DCHECK(request);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string auth_token_scope =
++          "prism_http_auth_token:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)auth_token_scope;
++      // Block automatic HTTP auth token replay across unpartitioned or
++      // transient NetworkAnonymizationKey contexts.
++      if (network_anonymization_key_.IsEmpty() ||
++          network_anonymization_key_.IsTransient()) {
++        return OK;
++      }
++    }
++  }
+   if (!HaveAuth())
+     return OK;
+   return handler_->GenerateAuthToken(

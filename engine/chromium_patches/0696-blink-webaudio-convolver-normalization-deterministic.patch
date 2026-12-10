@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 696/700] blink/webaudio: enforce deterministic float32 precision for ConvolverNode impulse-response RMS normalization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/reverb_convolver.cc b/third_party/blink/renderer/platform/audio/reverb_convolver.cc
+index a000696..b000696
+--- a/third_party/blink/renderer/platform/audio/reverb_convolver.cc
++++ b/third_party/blink/renderer/platform/audio/reverb_convolver.cc
+@@ -22,4 +22,9 @@
+ #include "third_party/blink/renderer/platform/audio/reverb_convolver.h"
+ #include "third_party/blink/renderer/platform/audio/reverb_convolver_stage.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <vector>
+ 
+ namespace blink {
+@@ -92,6 +97,48 @@ ReverbConvolver::ReverbConvolver(AudioChannel* impulse_response,
+   const float* response = impulse_response->Data();
+   size_t total_response_length = impulse_response->length();
+   size_t fft_size = 2 * min_fft_size;
++  std::vector<float> deterministic_response;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && total_response_length > 0) {
++      // Compute impulse-response RMS normalization in strict IEEE-754 double
++      // precision using compensated summation, then quantize to deterministic
++      // float32 with subnormal flushing so FMA/SIMD differences across host
++      // CPUs cannot leak through ConvolverNode output buffers.
++      constexpr double kRmsFloor = 1e-12;
++      constexpr float kSubnormalFloor = 1e-30f;
++      constexpr float kFloat32Quantum = 1e-6f;
++      double sum_sq = 0.0;
++      double comp = 0.0;
++      for (size_t i = 0; i < total_response_length; ++i) {
++        const float raw = response[i];
++        const double sample =
++            (std::isfinite(raw) && std::fabs(raw) >= kSubnormalFloor)
++                ? static_cast<double>(raw)
++                : 0.0;
++        const double term = (sample * sample) - comp;
++        const double next = sum_sq + term;
++        comp = (next - sum_sq) - term;
++        sum_sq = next;
++      }
++      const double mean_sq =
++          sum_sq / static_cast<double>(total_response_length);
++      const double rms = std::sqrt(std::max(mean_sq, kRmsFloor));
++      const double inv_rms = (rms > kRmsFloor) ? (1.0 / rms) : 1.0;
++      deterministic_response.resize(total_response_length);
++      for (size_t i = 0; i < total_response_length; ++i) {
++        const float raw = response[i];
++        if (!std::isfinite(raw) || std::fabs(raw) < kSubnormalFloor) {
++          deterministic_response[i] = 0.0f;
++        } else {
++          const float scaled =
++              static_cast<float>(static_cast<double>(raw) * inv_rms);
++          deterministic_response[i] =
++              std::nearbyintf(scaled / kFloat32Quantum) * kFloat32Quantum;
++        }
++      }
++      response = deterministic_response.data();
++    }
++  }
+   size_t stage_offset = 0;
+   while (stage_offset < total_response_length) {
+     size_t stage_size = fft_size / 2;
+
+diff --git a/third_party/blink/renderer/modules/webaudio/convolver_node.cc b/third_party/blink/renderer/modules/webaudio/convolver_node.cc
+index a000697..b000697
+--- a/third_party/blink/renderer/modules/webaudio/convolver_node.cc
++++ b/third_party/blink/renderer/modules/webaudio/convolver_node.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/convolver_node.h"
+ #include "third_party/blink/renderer/modules/webaudio/convolver_handler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -118,5 +121,22 @@ void ConvolverNode::setNormalize(bool normalize) {
+   DCHECK(IsMainThread());
+   GetConvolverHandler().SetNormalize(normalize);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && buffer_.Get() != nullptr) {
++      // Re-apply deterministic float32 subnormal flush on the bound impulse
++      // buffer whenever normalization mode toggles under an active profile.
++      constexpr float kImpulseSubnormalFloor = 1e-30f;
++      const unsigned channels = buffer_->numberOfChannels();
++      const uint32_t frames = buffer_->length();
++      for (unsigned ch = 0; ch < channels; ++ch) {
++        float* data = buffer_->getChannelData(ch)->Data();
++        for (uint32_t i = 0; i < frames; ++i) {
++          if (!std::isfinite(data[i]) || std::fabs(data[i]) < kImpulseSubnormalFloor) {
++            data[i] = 0.0f;
++          }
++        }
++      }
++    }
++  }
+ }
+ 
+ }  // namespace blink

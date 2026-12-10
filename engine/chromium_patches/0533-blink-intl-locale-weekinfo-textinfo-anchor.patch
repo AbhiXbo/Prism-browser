@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 533/535] v8/intl: anchor ECMA-402 Intl.Locale getWeekInfo and getTextInfo to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-locale.cc b/v8/src/objects/js-locale.cc
+index a000535..b000535
+--- a/v8/src/objects/js-locale.cc
++++ b/v8/src/objects/js-locale.cc
+@@ -22,4 +22,7 @@
+ #include "src/objects/js-locale.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstring>
++#include <string>
+ 
+ namespace v8 {
+@@ -478,6 +481,26 @@ DirectHandle<JSObject> JSLocale::GetTextInfo(Isolate* isolate,
+                                              DirectHandle<JSLocale> locale) {
+   Factory* factory = isolate->factory();
+   const icu::Locale* icu_locale = locale->icu_locale()->raw();
++  icu::Locale effective_locale(*icu_locale);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // When the Intl.Locale instance carries no explicit script subtag and
++      // shares the active Prism profile's primary language, anchor text
++      // direction lookup to the profile locale so host ICU overrides do not
++      // leak through getTextInfo().
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale anchored =
++          icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++      if (U_SUCCESS(status) && !anchored.isBogus()) {
++        const char* req_script = effective_locale.getScript();
++        if ((req_script == nullptr || req_script[0] == '\0') &&
++            std::strcmp(effective_locale.getLanguage(),
++                        anchored.getLanguage()) == 0) {
++          effective_locale = anchored;
++        }
++      }
++    }
++  }
+   DirectHandle<JSObject> info = factory->NewJSObject(isolate->object_function());
+-  const bool is_rtl = uloc_isRightToLeft(icu_locale->getName());
++  const bool is_rtl = uloc_isRightToLeft(effective_locale.getName());
+   DirectHandle<String> direction =
+@@ -512,7 +535,31 @@ DirectHandle<JSObject> JSLocale::GetWeekInfo(Isolate* isolate,
+                                              DirectHandle<JSLocale> locale) {
+   Factory* factory = isolate->factory();
+   const icu::Locale* icu_locale = locale->icu_locale()->raw();
++  icu::Locale effective_locale(*icu_locale);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor getWeekInfo() firstDay, weekend, and minimalDays to the active
++      // Prism profile locale whenever the caller did not pin an explicit
++      // region subtag or -u-fw- first-day-of-week Unicode extension keyword.
++      char explicit_fw[ULOC_KEYWORD_AND_VALUES_CAPACITY] = {};
++      UErrorCode kw_status = U_ZERO_ERROR;
++      const int32_t fw_len = effective_locale.getKeywordValue(
++          "fw", explicit_fw, sizeof(explicit_fw), kw_status);
++      const char* req_country = effective_locale.getCountry();
++      if ((U_FAILURE(kw_status) || fw_len <= 0) &&
++          (req_country == nullptr || req_country[0] == '\0')) {
++        UErrorCode anchor_status = U_ZERO_ERROR;
++        icu::Locale anchored = icu::Locale::forLanguageTag(
++            profile->locale.c_str(), anchor_status);
++        if (U_SUCCESS(anchor_status) && !anchored.isBogus() &&
++            std::strcmp(effective_locale.getLanguage(),
++                        anchored.getLanguage()) == 0) {
++          effective_locale = anchored;
++        }
++      }
++    }
++  }
+   UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::Calendar> calendar(
+-      icu::Calendar::createInstance(*icu_locale, status));
++  std::unique_ptr<icu::Calendar> calendar(
++      icu::Calendar::createInstance(effective_locale, status));
+   DCHECK(U_SUCCESS(status));

@@ -1,0 +1,96 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 595/595] dom/svg + layout/svg: quantize SVGTextContentElement.getComputedTextLength subpixel metrics under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/svg/SVGTextContentElement.cpp b/dom/svg/SVGTextContentElement.cpp
+index 3000595..4000595
+--- a/dom/svg/SVGTextContentElement.cpp
++++ b/dom/svg/SVGTextContentElement.cpp
+@@ -22,4 +22,36 @@
+ #include "mozilla/dom/SVGTextContentElement.h"
+ #include "SVGTextFrame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/rects/prism_client_rects.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismSvgComputedTextLengthQuantum = 64.0;
++constexpr double kPrismSvgComputedTextLengthMaxDeltaPx = 0.0025;
++
++[[nodiscard]] float QuantizePrismComputedTextLength(
++    float aRawLength, uint32_t aCharCount,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (!std::isfinite(aRawLength) || aRawLength <= 0.0f) {
++    return 0.0f;
++  }
++  const double effectiveDpr =
++      (aProfile.dpr > 0.0 && std::isfinite(aProfile.dpr)) ? aProfile.dpr : 1.0;
++  const double grid = effectiveDpr * kPrismSvgComputedTextLengthQuantum;
++  double adjusted = static_cast<double>(aRawLength);
++  if (aProfile.rects_seed != 0) {
++    const uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        aProfile.rects_seed, prism::seed_domain::kClientRects, 595u);
++    prism::privacy::SplitMix64 rng(seed ^ static_cast<uint64_t>(aCharCount));
++    adjusted += rng.NextSignedUnitDouble() * kPrismSvgComputedTextLengthMaxDeltaPx;
++  }
++  const double quantized = std::round(adjusted * grid) / grid;
++  return static_cast<float>(std::max(quantized, 0.0));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -124,7 +156,12 @@ float SVGTextContentElement::GetComputedTextLength(ErrorResult& aRv) {
+   SVGTextFrame* textFrame = GetSVGTextFrame();
+   if (!textFrame) {
+     return 0.0f;
+   }
+   float length = textFrame->GetComputedTextLength();
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && (!profile->profile_id.empty() || !profile->anchor_id.empty())) {
++    const uint32_t charCount = textFrame->GetNumberOfChars();
++    length = QuantizePrismComputedTextLength(length, charCount, *profile);
++  }
+   return length;
+ }
+diff --git a/layout/svg/SVGTextFrame.cpp b/layout/svg/SVGTextFrame.cpp
+index 3000695..4000695
+--- a/layout/svg/SVGTextFrame.cpp
++++ b/layout/svg/SVGTextFrame.cpp
+@@ -26,4 +26,24 @@
+ #include "SVGTextFrame.h"
+ #include "gfxFont.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismSvgRunAdvanceQuantum = 64.0;
++
++[[nodiscard]] float QuantizePrismSvgRunAdvance(float aRawAdvance,
++                                               double aDpr) noexcept {
++  if (!std::isfinite(aRawAdvance) || aRawAdvance <= 0.0f) {
++    return 0.0f;
++  }
++  const double effectiveDpr =
++      (aDpr > 0.0 && std::isfinite(aDpr)) ? aDpr : 1.0;
++  const double grid = effectiveDpr * kPrismSvgRunAdvanceQuantum;
++  return static_cast<float>(std::max(std::round(aRawAdvance * grid) / grid, 0.0));
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -4302,3 +4322,7 @@ float SVGTextFrame::GetAdvanceForChar(uint32_t aCharIndex) {
+   float advance = ComputeRawCharAdvance(aCharIndex);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && (!profile->profile_id.empty() || !profile->anchor_id.empty())) {
++    advance = QuantizePrismSvgRunAdvance(advance, profile->dpr);
++  }
+   return advance;
+ }

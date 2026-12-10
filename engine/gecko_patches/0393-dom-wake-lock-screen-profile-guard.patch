@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 393/395] dom/wakelock + hal: enforce Prism profile guard on screen WakeLock eligibility and HAL wake-lock state
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/wakelock/WakeLock.cpp b/dom/wakelock/WakeLock.cpp
+index 3000393..4000393
+--- a/dom/wakelock/WakeLock.cpp
++++ b/dom/wakelock/WakeLock.cpp
+@@ -24,4 +24,24 @@
+ #include "mozilla/dom/WakeLock.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++bool IsPrismScreenWakeLockDocumentEligible(
++    const mozilla::dom::Document* aDoc) noexcept {
++  if (!aDoc) {
++    return false;
++  }
++  if (!aDoc->IsSecureContext() || aDoc->Hidden()) {
++    return false;
++  }
++  if (!aDoc->HasFocus(mozilla::IgnoreErrors())) {
++    return false;
++  }
++  return aDoc->IsTopLevelContentDocument();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,6 +132,15 @@ bool WakeLock::CheckDocumentEligibility(Document* aDoc,
+                                         WakeLockType aType) const {
++  if (aType == WakeLockType::Screen) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        if (!IsPrismScreenWakeLockDocumentEligible(aDoc)) {
++          return false;
++        }
++      }
++    }
++  }
+   if (!aDoc || aDoc->Hidden()) {
+     return false;
+   }
+   return true;
+ }
+diff --git a/hal/HalWakeLock.cpp b/hal/HalWakeLock.cpp
+index 3000493..4000493
+--- a/hal/HalWakeLock.cpp
++++ b/hal/HalWakeLock.cpp
+@@ -20,4 +20,20 @@
+ #include "HalWakeLock.h"
+ #include "HalWakeLockInternal.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++bool IsPrismScreenWakeLockGuardActive(const nsAString& aTopic) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return aTopic.EqualsLiteral("screen") ||
++             aTopic.EqualsLiteral("DOM_FULLSCREEN_WINDOW");
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::hal {
+@@ -148,5 +164,19 @@ void ModifyWakeLock(const nsAString& aTopic,
+                     WakeLockControl aLockAdjust,
+                     WakeLockControl aHiddenAdjust,
+                     uint64_t aProcessID) {
++  if (IsPrismScreenWakeLockGuardActive(aTopic) &&
++      aLockAdjust == WAKE_LOCK_ADD_ONE &&
++      aHiddenAdjust == WAKE_LOCK_ADD_ONE) {
++    return;
++  }
+   ModifyWakeLockInternal(aTopic, aLockAdjust, aHiddenAdjust, aProcessID);
+ }
++
++void GetWakeLockInfo(const nsAString& aTopic, WakeLockInformation* aInfo) {
++  if (aInfo && IsPrismScreenWakeLockGuardActive(aTopic)) {
++    aInfo->numLocks() = 0;
++    aInfo->numHidden() = 0;
++    return;
++  }
++  GetWakeLockInfoInternal(aTopic, aInfo);
++}

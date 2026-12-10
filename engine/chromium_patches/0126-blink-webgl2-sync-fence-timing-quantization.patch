@@ -1,0 +1,68 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 126/130] blink/webgl2: quantize WebGL2 fenceSync and clientWaitSync timing signals per active Prism GPU profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a0000ef..b0000ef 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -5112,6 +5112,18 @@ GLenum WebGL2RenderingContextBase::clientWaitSync(WebGLSync* sync,
+   if (isContextLost()) {
+     return GL_WAIT_FAILED;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    constexpr GLuint64 kPrismSyncTimeoutQuantumNs = 100000ULL;
++    constexpr GLuint64 kPrismMaxClientWaitTimeoutNs = 1000000ULL;
++    if (timeout > kPrismMaxClientWaitTimeoutNs) {
++      timeout = kPrismMaxClientWaitTimeoutNs;
++    } else if (timeout > 0) {
++      timeout = ((timeout + kPrismSyncTimeoutQuantumNs - 1) /
++                 kPrismSyncTimeoutQuantumNs) *
++                kPrismSyncTimeoutQuantumNs;
++    }
++    flags &= static_cast<GLbitfield>(GL_SYNC_FLUSH_COMMANDS_BIT);
++  }
+   if (!ValidateWebGLObject("clientWaitSync", sync)) {
+     return GL_WAIT_FAILED;
+   }
+@@ -5168,6 +5180,15 @@ ScriptValue WebGL2RenderingContextBase::getSyncParameter(
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    if (pname == GL_SYNC_FLAGS) {
++      return WebGLAny(script_state, 0);
++    }
++    if (pname == GL_SYNC_CONDITION) {
++      return WebGLAny(script_state,
++                      static_cast<unsigned>(GL_SYNC_GPU_COMMANDS_COMPLETE));
++    }
++  }
+   if (!ValidateWebGLObject("getSyncParameter", sync)) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_sync.cc b/third_party/blink/renderer/modules/webgl/webgl_sync.cc
+index a0000f0..b0000f0 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_sync.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_sync.cc
+@@ -8,4 +8,5 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_sync.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -42,6 +43,14 @@ void WebGLSync::UpdateCache(WebGL2RenderingContextBase* context) {
+   if (sync_status_ == GL_SIGNALED) {
+     return;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    constexpr uint32_t kMinQuantizedPollFrames = 1;
++    if (prism_poll_frames_ < kMinQuantizedPollFrames) {
++      ++prism_poll_frames_;
++      sync_status_ = GL_UNSIGNALED;
++      return;
++    }
++  }
+   GLint value = GL_UNSIGNALED;
+   context->ContextGL()->GetSynciv(object_, GL_SYNC_STATUS, 1, nullptr, &value);
+   sync_status_ = value;

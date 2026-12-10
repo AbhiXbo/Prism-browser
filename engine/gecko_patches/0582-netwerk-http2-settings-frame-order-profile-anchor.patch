@@ -1,0 +1,129 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 582/585] netwerk/protocol/http: anchor HTTP/2 SETTINGS frame parameter ordering and initial values to active Prism OS profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http2Session.cpp b/netwerk/protocol/http/Http2Session.cpp
+index 3000582..4000582
+--- a/netwerk/protocol/http/Http2Session.cpp
++++ b/netwerk/protocol/http/Http2Session.cpp
+@@ -28,4 +28,64 @@
+ #include "Http2Session.h"
+ #include "Http2Compression.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <array>
++#include <cstdint>
++
++namespace {
++
++// RFC 9113 Section 6.5.2 HTTP/2 SETTINGS parameter identifiers.
++constexpr uint16_t kPrismH2SettingHeaderTableSize = 0x0001u;
++constexpr uint16_t kPrismH2SettingEnablePush = 0x0002u;
++constexpr uint16_t kPrismH2SettingMaxConcurrentStreams = 0x0003u;
++constexpr uint16_t kPrismH2SettingInitialWindowSize = 0x0004u;
++constexpr uint16_t kPrismH2SettingMaxFrameSize = 0x0005u;
++constexpr uint16_t kPrismH2SettingMaxHeaderListSize = 0x0006u;
++
++struct PrismH2SettingPair {
++  uint16_t id;
++  uint32_t value;
++};
++
++using PrismH2SettingsOrder = std::array<PrismH2SettingPair, 6>;
++
++[[nodiscard]] bool IsPrismH2SettingsAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] PrismH2SettingsOrder ResolvePrismH2SettingsAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return {{{kPrismH2SettingHeaderTableSize, 65536u},
++               {kPrismH2SettingEnablePush, 0u},
++               {kPrismH2SettingMaxConcurrentStreams, 100u},
++               {kPrismH2SettingInitialWindowSize, 2097152u},
++               {kPrismH2SettingMaxFrameSize, 16384u},
++               {kPrismH2SettingMaxHeaderListSize, 131072u}}};
++    case prism::OsFamily::kMacOS:
++      return {{{kPrismH2SettingHeaderTableSize, 65536u},
++               {kPrismH2SettingEnablePush, 0u},
++               {kPrismH2SettingMaxConcurrentStreams, 100u},
++               {kPrismH2SettingInitialWindowSize, 4194304u},
++               {kPrismH2SettingMaxFrameSize, 16384u},
++               {kPrismH2SettingMaxHeaderListSize, 262144u}}};
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {{{kPrismH2SettingHeaderTableSize, 65536u},
++               {kPrismH2SettingEnablePush, 0u},
++               {kPrismH2SettingMaxConcurrentStreams, 100u},
++               {kPrismH2SettingInitialWindowSize, 6291456u},
++               {kPrismH2SettingMaxFrameSize, 16384u},
++               {kPrismH2SettingMaxHeaderListSize, 262144u}}};
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1124,4 +1184,17 @@ void Http2Session::SendHello() {
+   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
++  if (IsPrismH2SettingsAnchorActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const PrismH2SettingsOrder anchored =
++          ResolvePrismH2SettingsAnchor(*profile);
++      BeginClientSettingsFrame(static_cast<uint32_t>(anchored.size()));
++      for (const PrismH2SettingPair& entry : anchored) {
++        AppendSettingsPair(entry.id, entry.value);
++      }
++      FinishClientSettingsFrame();
++      mDecompressor.SetMaxHeaderTableSize(anchored[0].value);
++      return;
++    }
++  }
+   EmitDefaultClientSettingsFrame();
+   FlushOutputQueue();
+ }
+diff --git a/netwerk/protocol/http/Http2Compression.cpp b/netwerk/protocol/http/Http2Compression.cpp
+index 3000682..4000682
+--- a/netwerk/protocol/http/Http2Compression.cpp
++++ b/netwerk/protocol/http/Http2Compression.cpp
+@@ -22,4 +22,24 @@
+ #include "Http2Compression.h"
+ #include "mozilla/CheckedInt.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismH2AnchoredHeaderTableBytes = 65536u;
++constexpr uint32_t kPrismH2MinHeaderTableBytes = 4096u;
++
++[[nodiscard]] uint32_t ResolvePrismH2HeaderTableLimit(
++    uint32_t aRequestedBytes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return kPrismH2AnchoredHeaderTableBytes;
++    }
++  }
++  return std::max(aRequestedBytes, kPrismH2MinHeaderTableBytes);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -196,4 +216,6 @@ void Http2Decompressor::SetMaxHeaderTableSize(uint32_t aMaxSize) {
+   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+-  mMaxBuffer = aMaxSize;
++  const uint32_t effectiveSize = ResolvePrismH2HeaderTableLimit(aMaxSize);
++  mMaxBuffer = effectiveSize;
++  mDecompressorTable.SetMaxSize(effectiveSize);
+   ApplyHeaderTableResize();
+ }

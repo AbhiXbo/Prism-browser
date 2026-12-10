@@ -1,0 +1,71 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 399/400] blink/eyedropper+components: guard EyeDropper color-picker sampling callbacks and pixel disclosure per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc b/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
+index a000300..b000300
+--- a/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
++++ b/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
+@@ -22,4 +22,5 @@
+ #include "third_party/blink/renderer/modules/eyedropper/eye_dropper.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -142,9 +143,27 @@ void EyeDropper::EyeDropperResponseHandler(
+     ScriptPromiseResolver<ColorSelectionResult>* resolver,
+     bool success,
+     uint32_t color) {
+   eye_dropper_chooser_.reset();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      auto* window = DynamicTo<LocalDOMWindow>(
++          resolver ? resolver->GetExecutionContext() : nullptr);
++      if (!window || !window->document() ||
++          !window->document()->IsPageVisible() ||
++          !window->document()->hasFocus()) {
++        // Abort color delivery if the originating document lost focus or
++        // visibility so off-window desktop pixels cannot be exfiltrated.
++        if (resolver) {
++          resolver->RejectWithDOMException(
++              DOMExceptionCode::kAbortError,
++              "EyeDropper selection aborted by active profile guard.");
++        }
++        return;
++      }
++    }
++  }
+   if (!success) {
+     resolver->RejectWithDOMException(DOMExceptionCode::kAbortError,
+                                      "The user canceled the selection.");
+     return;
+   }
+diff --git a/components/eye_dropper/eye_dropper_view.cc b/components/eye_dropper/eye_dropper_view.cc
+index a000301..b000301
+--- a/components/eye_dropper/eye_dropper_view.cc
++++ b/components/eye_dropper/eye_dropper_view.cc
+@@ -24,4 +24,5 @@
+ #include "components/eye_dropper/eye_dropper_view.h"
+ #include "ui/display/screen.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace eye_dropper {
+@@ -286,6 +287,18 @@ void EyeDropperView::OnColorSelected() {
+   if (!selected_color_.has_value()) {
+     OnColorSelectionCanceled();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const gfx::Point cursor_pos =
++          display::Screen::GetScreen()->GetCursorScreenPoint();
++      if (!parent_bounds_.Contains(cursor_pos)) {
++        // Restrict EyeDropper sampling strictly to the active browser window
++        // bounds so OS chrome and other applications cannot be sampled.
++        OnColorSelectionCanceled();
++        return;
++      }
++    }
++  }
+   listener_->ColorSelected(selected_color_.value());
+ }

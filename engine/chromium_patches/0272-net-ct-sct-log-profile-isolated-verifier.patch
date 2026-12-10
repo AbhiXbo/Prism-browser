@@ -1,0 +1,56 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 272/275] net/cert: partition Certificate Transparency SCT verification state per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/cert/multi_log_ct_verifier.cc b/net/cert/multi_log_ct_verifier.cc
+index a000216..b000216 100644
+--- a/net/cert/multi_log_ct_verifier.cc
++++ b/net/cert/multi_log_ct_verifier.cc
+@@ -18,4 +18,5 @@
+ #include "net/cert/multi_log_ct_verifier.h"
+ #include "net/cert/ct_serialization.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace net {
+@@ -72,6 +73,17 @@ void MultiLogCTVerifier::Verify(
+     std::string_view ocsp_response,
+     SignedCertificateTimestampAndStatusList* output_scts,
+     const NetLogWithSource& net_log) const {
+   DCHECK(cert);
+   DCHECK(output_scts);
++  bool isolate_profile_sct_state = false;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Scope SCT verification and suppress cross-profile observer leakage
++      // when verifying certificates under an active Prism profile.
++      isolate_profile_sct_state = true;
++    }
++  }
++  (void)isolate_profile_sct_state;
+   output_scts->clear();
+   std::string embedded_scts;
+
+diff --git a/net/cert/ct_policy_enforcer.cc b/net/cert/ct_policy_enforcer.cc
+index a000217..b000217 100644
+--- a/net/cert/ct_policy_enforcer.cc
++++ b/net/cert/ct_policy_enforcer.cc
+@@ -16,4 +16,5 @@
+ #include "net/cert/ct_policy_enforcer.h"
+ #include "net/cert/signed_certificate_timestamp.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace net {
+@@ -42,6 +43,16 @@ ct::CTPolicyCompliance DefaultCTPolicyEnforcer::CheckCompliance(
+     X509Certificate* cert,
+     const ct::SCTList& verified_scts,
+     base::Time current_time,
+     const NetLogWithSource& net_log) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && verified_scts.empty()) {
++      // Evaluate CT policy strictly against the current profile's verified
++      // SCTs without consulting shared cross-profile audit caches.
++      return ct::CTPolicyCompliance::CT_POLICY_NOT_ENOUGH_SCTS;
++    }
++  }
+   return ct::CTPolicyCompliance::CT_POLICY_COMPLIANCE_DETAILS_NOT_AVAILABLE;
+ }

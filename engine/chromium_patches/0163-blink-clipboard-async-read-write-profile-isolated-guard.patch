@@ -1,0 +1,122 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 163/165] blink/clipboard+content: enforce Clipboard async read/write profile-isolated access guard
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/clipboard/clipboard.cc b/third_party/blink/renderer/modules/clipboard/clipboard.cc
+index a00013a..b00013a 100644
+--- a/third_party/blink/renderer/modules/clipboard/clipboard.cc
++++ b/third_party/blink/renderer/modules/clipboard/clipboard.cc
+@@ -16,5 +16,9 @@
+ #include "third_party/blink/renderer/modules/clipboard/clipboard.h"
+ #include "third_party/blink/renderer/modules/clipboard/clipboard_promise.h"
++#include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/clipboard/prism_clipboard_notifications.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -106,6 +110,41 @@ ScriptPromise<IDLString> Clipboard::readText(
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    LocalDOMWindow* window = DomWindow();
++    LocalFrame* frame = window ? window->GetFrame() : nullptr;
++    Document* doc = window ? window->document() : nullptr;
++    prism::clipboard::ModuleConfig cfg;
++    cfg.clipboard_policy.isolation_scope =
++        prism::clipboard::ClipboardIsolationScope::kPerOrigin;
++    cfg.clipboard_policy.require_transient_activation_for_read = true;
++    cfg.clipboard_policy.require_explicit_read_permission = true;
++    prism::clipboard::ExecutionContext ctx;
++    ctx.origin =
++        profile->profile_id + "|" +
++        ((window && window->GetSecurityOrigin())
++             ? window->GetSecurityOrigin()->ToString().Utf8()
++             : std::string("null"));
++    ctx.is_secure_context = window && window->IsSecureContext();
++    ctx.document_focused = doc && doc->hasFocus();
++    ctx.document_visible = doc && !doc->hidden();
++    ctx.is_cross_origin_subframe =
++        !frame || frame->IsCrossOriginToOutermostMainFrame();
++    const bool has_activation =
++        frame && LocalFrame::HasTransientUserActivation(frame);
++    if (profile->profile_id.empty() || !ctx.is_secure_context ||
++        !ctx.document_focused || !ctx.document_visible ||
++        ctx.is_cross_origin_subframe || !has_activation) {
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<IDLString>>(script_state);
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          "Clipboard async readText blocked by profile-isolated access guard."));
++      return resolver->Promise();
++    }
++  }
+   return ClipboardPromise::CreateForReadText(GetExecutionContext(),
+                                              script_state, exception_state);
+ }
+@@ -122,6 +161,32 @@ ScriptPromise<IDLUndefined> Clipboard::writeText(
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    LocalDOMWindow* window = DomWindow();
++    LocalFrame* frame = window ? window->GetFrame() : nullptr;
++    Document* doc = window ? window->document() : nullptr;
++    const bool is_valid_write =
++        !profile->profile_id.empty() && window && window->IsSecureContext() &&
++        frame && doc && doc->hasFocus() && !doc->hidden() &&
++        !frame->IsCrossOriginToOutermostMainFrame() &&
++        LocalFrame::HasTransientUserActivation(frame) &&
++        data.Utf8().size() <= prism::clipboard::kDefaultMaxClipboardTextBytes;
++    if (!is_valid_write) {
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(
++              script_state);
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          "Clipboard async writeText blocked by profile-isolated access guard."));
++      return resolver->Promise();
++    }
++  }
+   return ClipboardPromise::CreateForWriteText(GetExecutionContext(),
+                                               script_state, data,
+                                               exception_state);
+diff --git a/content/browser/renderer_host/clipboard_host_impl.cc b/content/browser/renderer_host/clipboard_host_impl.cc
+index a00013b..b00013b 100644
+--- a/content/browser/renderer_host/clipboard_host_impl.cc
++++ b/content/browser/renderer_host/clipboard_host_impl.cc
+@@ -32,5 +32,8 @@
+ #include "content/browser/renderer_host/clipboard_host_impl.h"
+ #include "ui/base/clipboard/clipboard.h"
++#include "prism/clipboard/prism_clipboard_notifications.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+ 
+@@ -184,6 +187,16 @@ void ClipboardHostImpl::ReadText(ui::ClipboardBuffer clipboard_buffer,
+                                  ReadTextCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->profile_id.empty() ||
++        !render_frame_host().HasTransientUserActivation() ||
++        !render_frame_host().IsActive()) {
++      std::move(callback).Run(std::u16string());
++      return;
++    }
++  }
+   std::u16string result;
+   ui::Clipboard::GetForCurrentThread()->ReadText(
+       clipboard_buffer, CreateDataEndpoint().get(), &result);
+@@ -342,6 +355,16 @@ void ClipboardHostImpl::WriteText(const std::u16string& text) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::size_t approx_bytes = text.size() * sizeof(char16_t);
++    if (profile->profile_id.empty() ||
++        !render_frame_host().HasTransientUserActivation() ||
++        !render_frame_host().IsActive() ||
++        approx_bytes > prism::clipboard::kDefaultMaxClipboardTextBytes) {
++      return;
++    }
++  }
+   clipboard_writer_->WriteText(text);
+ }
+ 

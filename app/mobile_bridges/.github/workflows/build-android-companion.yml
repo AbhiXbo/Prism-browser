@@ -1,0 +1,37 @@
+name: Build Prism Mobile Companion APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "mobile/**"
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Build Debug APK
+        working-directory: mobile
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug
+          else
+            echo "Initialize Gradle wrapper inside mobile/ before running assembleDebug."
+          fi
+
+      - name: Upload Prism Mobile APK
+        if: hashFiles('mobile/app/build/outputs/apk/debug/*.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-mobile-debug-apk
+          path: mobile/app/build/outputs/apk/debug/*.apk

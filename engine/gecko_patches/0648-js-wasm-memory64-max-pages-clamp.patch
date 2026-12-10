@@ -1,0 +1,136 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 648/650] js/src/wasm: clamp WebAssembly Memory64 max page allocation and OOM probe surface in SpiderMonkey under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/wasm/WasmMemory.cpp b/js/src/wasm/WasmMemory.cpp
+index 3000648..4000648
+--- a/js/src/wasm/WasmMemory.cpp
++++ b/js/src/wasm/WasmMemory.cpp
+@@ -26,4 +26,41 @@
+ #include "wasm/WasmMemory.h"
+ #include "wasm/WasmValType.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismMem64Pages1GiB = 16384ULL;
++constexpr uint64_t kPrismMem64Pages4GiB = 65536ULL;
++constexpr uint64_t kPrismMem64Pages8GiB = 131072ULL;
++
++[[nodiscard]] bool ResolvePrismMemory64MaxPages(
++    uint64_t& aOutMaxPages) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const double memGb =
++          std::isfinite(profile->device_memory_gb) &&
++                  profile->device_memory_gb > 0.0
++              ? profile->device_memory_gb
++              : (isMobile ? 4.0 : 8.0);
++      if (isMobile || memGb <= 4.0) {
++        aOutMaxPages = kPrismMem64Pages1GiB;
++      } else if (memGb <= 8.0) {
++        aOutMaxPages = kPrismMem64Pages4GiB;
++      } else {
++        aOutMaxPages = kPrismMem64Pages8GiB;
++      }
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -112,9 +149,21 @@ bool wasm::ValidateMemory64Limits(const Limits& aLimits,
+                                   uint64_t* aOutClampedMaxPages) {
+   if (aLimits.initial > wasm::MaxMemory64Pages().value()) {
+     return false;
+   }
++  uint64_t prismMem64Cap = 0;
++  if (ResolvePrismMemory64MaxPages(prismMem64Cap)) {
++    if (aLimits.initial > prismMem64Cap) {
++      return false;
++    }
++    const uint64_t requestedMax =
++        aLimits.maximum.isSome() ? aLimits.maximum.value() : prismMem64Cap;
++    if (aOutClampedMaxPages) {
++      *aOutClampedMaxPages = std::min<uint64_t>(requestedMax, prismMem64Cap);
++    }
++    return true;
++  }
+   if (aOutClampedMaxPages) {
+     *aOutClampedMaxPages = aLimits.maximum.valueOr(wasm::MaxMemory64Pages().value());
+   }
+   return true;
+ }
+diff --git a/js/src/vm/ArrayBufferObject.cpp b/js/src/vm/ArrayBufferObject.cpp
+index 3000748..4000748
+--- a/js/src/vm/ArrayBufferObject.cpp
++++ b/js/src/vm/ArrayBufferObject.cpp
+@@ -42,4 +42,41 @@
+ #include "vm/ArrayBufferObject.h"
+ #include "wasm/WasmMemory.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismMem64ByteCeiling1GiB = 1ULL << 30;
++constexpr uint64_t kPrismMem64ByteCeiling4GiB = 4ULL << 30;
++constexpr uint64_t kPrismMem64ByteCeiling8GiB = 8ULL << 30;
++
++[[nodiscard]] bool ResolvePrismMemory64ByteCeiling(
++    uint64_t& aOutMaxBytes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const double memGb =
++          std::isfinite(profile->device_memory_gb) &&
++                  profile->device_memory_gb > 0.0
++              ? profile->device_memory_gb
++              : (isMobile ? 4.0 : 8.0);
++      if (isMobile || memGb <= 4.0) {
++        aOutMaxBytes = kPrismMem64ByteCeiling1GiB;
++      } else if (memGb <= 8.0) {
++        aOutMaxBytes = kPrismMem64ByteCeiling4GiB;
++      } else {
++        aOutMaxBytes = kPrismMem64ByteCeiling8GiB;
++      }
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -1124,4 +1161,16 @@ WasmArrayRawBuffer* WasmArrayRawBuffer::AllocateWasm(
+     wasm::AddressType aAddressType, size_t aMappedSize,
+     size_t aInitialLength, size_t aMaxLength) {
++  if (aAddressType == wasm::AddressType::I64) {
++    uint64_t maxBytes = 0;
++    if (ResolvePrismMemory64ByteCeiling(maxBytes)) {
++      if (static_cast<uint64_t>(aInitialLength) > maxBytes) {
++        return nullptr;
++      }
++      aMappedSize = static_cast<size_t>(
++          std::min<uint64_t>(static_cast<uint64_t>(aMappedSize), maxBytes));
++      aMaxLength = static_cast<size_t>(
++          std::min<uint64_t>(static_cast<uint64_t>(aMaxLength), maxBytes));
++    }
++  }
+   return AllocateWasmBufferImpl(aMappedSize, aInitialLength, aMaxLength);
+ }

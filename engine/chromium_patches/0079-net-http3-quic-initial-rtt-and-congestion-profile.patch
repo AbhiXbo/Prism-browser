@@ -1,0 +1,69 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 79/80] net/quic: normalize HTTP/3 QUIC initial RTT estimate and congestion control profile per Prism session
+License: MIT OR Apache-2.0
+
+diff --git a/net/quic/quic_session_pool.cc b/net/quic/quic_session_pool.cc
+index a000091..b000091 100644
+--- a/net/quic/quic_session_pool.cc
++++ b/net/quic/quic_session_pool.cc
+@@ -60,5 +60,6 @@
+ #include "net/third_party/quiche/src/quiche/quic/core/quic_config.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
+ #include "prism/tls/prism_tls_ja4_profile.h"
++#include "net/third_party/quiche/src/quiche/quic/core/crypto/crypto_protocol.h"
+ 
+ namespace net {
+@@ -668,5 +669,22 @@ void QuicSessionPool::ConfigureInitialRttEstimate(
+   const quic::QuicTime::Delta initial_rtt =
+       GetInitialRttEstimate(server_id, network_anonymization_key);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    const int64_t rtt_us = is_mobile ? 150000 : 100000;
++    config->SetInitialRoundTripTimeUsToSend(static_cast<uint32_t>(rtt_us));
++    quic::QuicTagVector connection_options;
++    if (config->HasSendConnectionOptions()) {
++      connection_options = config->SendConnectionOptions();
++    }
++    const quic::QuicTag cc_tag = is_mobile ? quic::kBBR2 : quic::kQBIC;
++    if (!quic::ContainsQuicTag(connection_options, cc_tag)) {
++      connection_options.push_back(cc_tag);
++      config->SetConnectionOptionsToSend(connection_options);
++    }
++    return;
++  }
+   if (!initial_rtt.IsZero()) {
+     config->SetInitialRoundTripTimeUsToSend(initial_rtt.ToMicroseconds());
+   }
+diff --git a/net/third_party/quiche/src/quiche/quic/core/quic_sent_packet_manager.cc b/net/third_party/quiche/src/quiche/quic/core/quic_sent_packet_manager.cc
+index a000092..b000092 100644
+--- a/net/third_party/quiche/src/quiche/quic/core/quic_sent_packet_manager.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/quic_sent_packet_manager.cc
+@@ -28,4 +28,6 @@
+ #include "quiche/quic/core/quic_sent_packet_manager.h"
+ #include "quiche/quic/core/quic_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "quiche/quic/core/quic_constants.h"
+ 
+ namespace quic {
+@@ -148,10 +150,19 @@ void QuicSentPacketManager::SetFromConfig(const QuicConfig& config) {
+   if (config.HasReceivedInitialRoundTripTimeUs() &&
+       config.ReceivedInitialRoundTripTimeUs() > 0) {
+     rtt_stats_.set_initial_rtt(QuicTime::Delta::FromMicroseconds(
+         std::max(kMinInitialRoundTripTimeUs,
+                  std::min(kMaxInitialRoundTripTimeUs,
+                           config.ReceivedInitialRoundTripTimeUs()))));
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    const QuicPacketCount initial_cwnd = is_mobile ? 10u : 32u;
++    SetInitialCongestionWindowInPackets(initial_cwnd);
++    rtt_stats_.set_initial_rtt(
++        QuicTime::Delta::FromMilliseconds(is_mobile ? 150 : 100));
++  }
+   if (config.HasClientSentConnectionOption(kIW2N, perspective_)) {
+     SetInitialCongestionWindowInPackets(2 * initial_congestion_window_);
+   }

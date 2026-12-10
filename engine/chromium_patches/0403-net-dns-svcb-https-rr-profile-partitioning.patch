@@ -1,0 +1,76 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 403/405] net/dns: partition SVCB/HTTPS resource record extraction and service endpoint metadata per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/dns/dns_response_result_extractor.cc b/net/dns/dns_response_result_extractor.cc
+index a000405..b000405 100644
+--- a/net/dns/dns_response_result_extractor.cc
++++ b/net/dns/dns_response_result_extractor.cc
+@@ -26,4 +26,7 @@
+ #include "net/dns/dns_response_result_extractor.h"
+ #include "net/dns/https_record_rdata.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -364,6 +367,30 @@ DnsResponseResultExtractor::ExtractHttpsResults(
+     const DnsResponse& response,
+     std::string_view original_domain_name,
+     base::TimeTicks now) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_svcb_extract_mu;
++      static std::string g_last_svcb_scope;
++      const std::string svcb_scope =
++          "prism_dns_svcb_rr:" + profile->profile_id + "|" + profile->anchor_id;
++      bool scope_changed = false;
++      {
++        std::lock_guard<std::mutex> lock(g_svcb_extract_mu);
++        if (!g_last_svcb_scope.empty() && g_last_svcb_scope != svcb_scope) {
++          scope_changed = true;
++        }
++        g_last_svcb_scope = svcb_scope;
++      }
++      // Drop stale in-flight SVCB/HTTPS RR extractions across a Prism profile
++      // boundary transition so ALPN/ECH hints never bleed between profiles.
++      if (scope_changed) {
++        return HostCache::Entry(
++            ERR_DNS_CACHE_MISS,
++            HostCache::Entry::SOURCE_DNS,
++            base::TimeDelta());
++      }
++    }
++  }
+   if (!response.IsValid()) {
+     return HostCache::Entry(
+         ERR_DNS_MALFORMED_RESPONSE, HostCache::Entry::SOURCE_DNS);
+diff --git a/net/dns/https_record_rdata.cc b/net/dns/https_record_rdata.cc
+index a000406..b000406 100644
+--- a/net/dns/https_record_rdata.cc
++++ b/net/dns/https_record_rdata.cc
+@@ -20,4 +20,6 @@
+ #include "net/dns/https_record_rdata.h"
+ #include "base/big_endian.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -162,4 +164,17 @@ std::unique_ptr<ServiceFormHttpsRecordRdata> ServiceFormHttpsRecordRdata::Parse(
+     std::string_view data) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string rr_scope =
++          "prism_https_rr_parse:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)rr_scope;
++      // Reject empty or malformed SVCB/HTTPS service-form payloads before
++      // extracting ECH or IP hints under an active Prism profile.
++      if (data.size() < 3) {
++        return nullptr;
++      }
++    }
++  }
+   auto reader = base::SpanReader(base::as_byte_span(data));
+   uint16_t priority = 0;
+   if (!reader.ReadU16BigEndian(priority) || priority == 0) {

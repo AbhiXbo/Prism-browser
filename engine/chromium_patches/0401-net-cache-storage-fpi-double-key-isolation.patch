@@ -1,0 +1,76 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 401/405] net/cache_storage: enforce FPI double-key isolation on CacheStorageCache lookups and CacheStorageIndex entries
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/cache_storage/cache_storage_cache.cc b/content/browser/cache_storage/cache_storage_cache.cc
+index a000401..b000401 100644
+--- a/content/browser/cache_storage/cache_storage_cache.cc
++++ b/content/browser/cache_storage/cache_storage_cache.cc
+@@ -34,4 +34,6 @@
+ #include "content/browser/cache_storage/cache_storage_cache.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -418,5 +420,21 @@ void CacheStorageCache::MatchImpl(
+     int64_t trace_id,
+     ResponseCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string cache_fpi_scope =
++          "prism_cache_storage_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)cache_fpi_scope;
++      // Enforce First-Party Isolation double-key partitioning: reject cache
++      // lookups whose StorageKey lacks a valid top-level site binding.
++      if (bucket_locator_.storage_key.origin().opaque() ||
++          bucket_locator_.storage_key.top_level_site().opaque()) {
++        std::move(callback).Run(
++            blink::mojom::CacheStorageError::kErrorNotFound, nullptr);
++        return;
++      }
++    }
++  }
+   DCHECK_NE(backend_state_, BACKEND_UNINITIALIZED);
+   if (backend_state_ != BACKEND_OPEN) {
+     std::move(callback).Run(
+diff --git a/content/browser/cache_storage/cache_storage_index.cc b/content/browser/cache_storage/cache_storage_index.cc
+index a000402..b000402 100644
+--- a/content/browser/cache_storage/cache_storage_index.cc
++++ b/content/browser/cache_storage/cache_storage_index.cc
+@@ -16,4 +16,7 @@
+ #include "content/browser/cache_storage/cache_storage_index.h"
+ #include <utility>
++#include <mutex>
++#include <string>
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace content {
+@@ -104,3 +107,26 @@ void CacheStorageIndex::Insert(const CacheMetadata& cache_metadata) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_cache_index_mu;
++      static std::string g_last_cache_index_scope;
++      const std::string index_scope =
++          "prism_cache_index_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool scope_changed = false;
++      {
++        std::lock_guard<std::mutex> lock(g_cache_index_mu);
++        if (!g_last_cache_index_scope.empty() &&
++            g_last_cache_index_scope != index_scope) {
++          scope_changed = true;
++        }
++        g_last_cache_index_scope = index_scope;
++      }
++      // Clear in-memory CacheStorage index entries across Prism profile
++      // boundary switches so double-keyed cache metadata never leaks.
++      if (scope_changed) {
++        ClearAllCachesForTest();
++      }
++    }
++  }
+   DCHECK(ordered_cache_metadata_.end() ==
+          cache_metadata_map_.find(cache_metadata.name)->second);
+   ordered_cache_metadata_.push_back(cache_metadata);

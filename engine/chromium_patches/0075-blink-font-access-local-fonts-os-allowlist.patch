@@ -1,0 +1,32 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 75/75] blink/font_access: filter window.queryLocalFonts() through OS-consistent Prism font allowlist
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/font_access/font_access.cc b/third_party/blink/renderer/modules/font_access/font_access.cc
+index a000086..b000086 100644
+--- a/third_party/blink/renderer/modules/font_access/font_access.cc
++++ b/third_party/blink/renderer/modules/font_access/font_access.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/modules/font_access/font_access.h"
+ #include "third_party/blink/renderer/modules/font_access/font_metadata.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -164,5 +166,16 @@ void FontAccess::DidGetEnumerationResponse(
+   HeapVector<Member<FontData>> entries;
++  auto active_profile = prism::PrismProfileLoader::GetActive();
++  const auto target_os =
++      (!active_profile)                                            ? prism::fonts::TargetOS::kWindows11 :
++      (active_profile->os_family_enum == prism::OsFamily::kMacOS)  ? prism::fonts::TargetOS::kMacOS15Sequoia :
++      (active_profile->os_family_enum == prism::OsFamily::kLinux)  ? prism::fonts::TargetOS::kUbuntuLinux :
++      (active_profile->os_family_enum == prism::OsFamily::kAndroid)? prism::fonts::TargetOS::kAndroid15 :
++                                                                     prism::fonts::TargetOS::kWindows11;
+   for (const auto& font : table.fonts()) {
++    if (active_profile &&
++        !prism::fonts::IsFontAllowed(target_os, font.family())) {
++      continue;
++    }
+     entries.push_back(FontData::Create(font));
+   }
+   resolver->Resolve(entries);

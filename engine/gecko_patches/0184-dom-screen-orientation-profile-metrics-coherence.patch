@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 184/185] dom/base: enforce ScreenOrientation and VisualViewport profile metrics coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/ScreenOrientation.cpp b/dom/base/ScreenOrientation.cpp
+index 3000184..4000184
+--- a/dom/base/ScreenOrientation.cpp
++++ b/dom/base/ScreenOrientation.cpp
+@@ -24,4 +24,35 @@
+ #include "mozilla/dom/ScreenOrientation.h"
+ #include "nsScreen.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++bool IsPrismMobileProfile(const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++         aProfile.os_family_enum == prism::OsFamily::kIOS;
++}
++
++bool IsLockCompatibleWithPrismMetrics(
++    const prism::PrismRuntimeProfile& aProfile,
++    mozilla::dom::OrientationLockType aOrientation) noexcept {
++  if (!IsPrismMobileProfile(aProfile)) {
++    return false;
++  }
++  if (aOrientation == mozilla::dom::OrientationLockType::Any ||
++      aOrientation == mozilla::dom::OrientationLockType::Natural) {
++    return true;
++  }
++  const bool isPortrait =
++      aProfile.screen_height > aProfile.screen_width && aProfile.screen_width > 0;
++  if (isPortrait) {
++    return aOrientation == mozilla::dom::OrientationLockType::Portrait ||
++           aOrientation == mozilla::dom::OrientationLockType::Portrait_primary;
++  }
++  return aOrientation == mozilla::dom::OrientationLockType::Landscape ||
++         aOrientation == mozilla::dom::OrientationLockType::Landscape_primary;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -246,7 +277,16 @@ already_AddRefed<Promise> ScreenOrientation::LockInternal(
+     OrientationLockType aOrientation, ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!IsLockCompatibleWithPrismMetrics(*profile, aOrientation)) {
++      p->MaybeReject(NS_ERROR_DOM_NOT_SUPPORTED_ERR);
++      return p.forget();
++    }
++    UpdateData();
++    p->MaybeResolveWithUndefined();
++    return p.forget();
++  }
+   return LockPlatformOrientation(aOrientation, p.forget(), aRv);
+ }
+diff --git a/dom/base/VisualViewport.cpp b/dom/base/VisualViewport.cpp
+index 3000284..4000284
+--- a/dom/base/VisualViewport.cpp
++++ b/dom/base/VisualViewport.cpp
+@@ -20,4 +20,6 @@
+ #include "mozilla/dom/VisualViewport.h"
+ #include "nsPIDOMWindow.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace mozilla::dom {
+@@ -156,5 +158,14 @@ double VisualViewport::Width() const {
+   if (!mWindow) {
+     return 0.0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->screen_width > 0) {
++      const double dpr = (profile->dpr > 0.0) ? profile->dpr : 1.0;
++      const double maxCssWidth =
++          static_cast<double>(profile->screen_width) / dpr;
++      const double layoutWidth = ComputeLayoutViewportWidth();
++      return std::min(layoutWidth, maxCssWidth);
++    }
++  }
+   return ComputeLayoutViewportWidth();
+ }
+@@ -174,5 +185,14 @@ double VisualViewport::Height() const {
+   if (!mWindow) {
+     return 0.0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->screen_height > 0) {
++      const double dpr = (profile->dpr > 0.0) ? profile->dpr : 1.0;
++      const double maxCssHeight =
++          static_cast<double>(profile->screen_height) / dpr;
++      const double layoutHeight = ComputeLayoutViewportHeight();
++      return std::min(layoutHeight, maxCssHeight);
++    }
++  }
+   return ComputeLayoutViewportHeight();
+ }

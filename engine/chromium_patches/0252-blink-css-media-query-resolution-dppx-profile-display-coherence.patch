@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 252/255] blink/css: enforce CSS resolution (dppx/dpi/dpcm) media query display profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_query_evaluator.cc b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+index a0001ee..b0001ee 100644
+--- a/third_party/blink/renderer/core/css/media_query_evaluator.cc
++++ b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+@@ -34,4 +34,7 @@
+ #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
+ #include "third_party/blink/renderer/core/css/media_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -648,6 +651,48 @@ static bool ResolutionMediaFeatureEval(const MediaQueryExpValue& value,
+                                        MediaQueryOperator op,
+                                        const MediaValues& media_values) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    double dppx = 1.0;
++    if (std::isfinite(profile->dpr) && profile->dpr > 0.0) {
++      dppx = profile->dpr;
++    } else {
++      const auto preset =
++          (profile->os_family_enum == prism::OsFamily::kMacOS)
++              ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++          : (profile->os_family_enum == prism::OsFamily::kLinux)
++              ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++          : (profile->os_family_enum == prism::OsFamily::kAndroid)
++              ? prism::screen::DisplayPresetId::kPixel9Android
++          : (profile->screen_width >= 2560)
++              ? prism::screen::DisplayPresetId::kWin11Desktop1440p
++              : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++      dppx = prism::screen::SynthesizeScreenViewport(preset).device_pixel_ratio;
++    }
++    if (!value.IsValid()) {
++      return dppx > 0.0;
++    }
++    if (!value.IsNumeric()) {
++      return false;
++    }
++    double query_dppx = value.Value(media_values);
++    if (!std::isfinite(query_dppx) || query_dppx < 0.0) {
++      return false;
++    }
++    switch (value.Unit()) {
++      case CSSPrimitiveValue::UnitType::kDotsPerInch:
++        query_dppx /= 96.0;
++        break;
++      case CSSPrimitiveValue::UnitType::kDotsPerCentimeter:
++        query_dppx /= (96.0 / 2.54);
++        break;
++      case CSSPrimitiveValue::UnitType::kDotsPerPixel:
++      case CSSPrimitiveValue::UnitType::kX:
++        break;
++      default:
++        return false;
++    }
++    return CompareDoubleValue(dppx, query_dppx, op);
++  }
+   if (!value.IsValid()) {
+     return !!media_values.DevicePixelRatio();
+   }
+ }
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a0001ef..b0001ef 100644
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -102,4 +105,23 @@ float MediaValuesDynamic::DevicePixelRatio() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (std::isfinite(profile->dpr) && profile->dpr > 0.0) {
++      return static_cast<float>(profile->dpr);
++    }
++    const auto preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++        : (profile->screen_width >= 2560)
++            ? prism::screen::DisplayPresetId::kWin11Desktop1440p
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    return static_cast<float>(metrics.device_pixel_ratio);
++  }
+   return CalculateDevicePixelRatio(frame_);
+ }

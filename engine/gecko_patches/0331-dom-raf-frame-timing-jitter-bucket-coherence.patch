@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 331/335] dom/base + layout/base: enforce requestAnimationFrame timing jitter bucket coherence per profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/base/nsRefreshDriver.cpp b/layout/base/nsRefreshDriver.cpp
+index 3000331..4000331
+--- a/layout/base/nsRefreshDriver.cpp
++++ b/layout/base/nsRefreshDriver.cpp
+@@ -24,4 +24,39 @@
+ #include "nsRefreshDriver.h"
+ #include "mozilla/TimeStamp.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismRafTimingDomain = 0x505249534D524146ULL;
++
++double ResolvePrismRefreshIntervalMs(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isHighRefreshMacOrMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kMacOS &&
++       aProfile.dpr >= 2.0) ||
++      (aProfile.os_family_enum == prism::OsFamily::kIOS &&
++       aProfile.dpr >= 3.0);
++  return isHighRefreshMacOrMobile ? (1000.0 / 120.0) : (1000.0 / 60.0);
++}
++
++double QuantizePrismRafTimestampMs(
++    const prism::PrismRuntimeProfile& aProfile,
++    double aRawMs,
++    uint64_t aFrameIndex) noexcept {
++  const double intervalMs = ResolvePrismRefreshIntervalMs(aProfile);
++  const double snappedFrame = std::floor(aRawMs / intervalMs) * intervalMs;
++  const uint64_t baseSeed =
++      aProfile.rects_seed != 0 ? aProfile.rects_seed : kPrismRafTimingDomain;
++  const uint64_t jitterBucket =
++      prism::PrismProfileLoader::DeriveSubsystemSeed(
++          baseSeed, kPrismRafTimingDomain, aFrameIndex) %
++      5ULL;
++  const double jitterMs = static_cast<double>(jitterBucket) * 0.1;
++  return std::round((snappedFrame + jitterMs) * 10.0) / 10.0;
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -1842,5 +1877,12 @@ TimeStamp nsRefreshDriver::MostRecentRefresh(bool aEnsureTimerStarted) const {
+   if (aEnsureTimerStarted) {
+     EnsureTimerStarted();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const double rawMs = (mMostRecentRefresh - mStartTime).ToMilliseconds();
++    const uint64_t frameIndex = static_cast<uint64_t>(rawMs / 8.0);
++    const double coherentMs =
++        QuantizePrismRafTimestampMs(*profile, rawMs, frameIndex);
++    return mStartTime + TimeDuration::FromMilliseconds(coherentMs);
++  }
+   return mMostRecentRefresh;
+ }
+diff --git a/dom/base/FrameRequestManager.cpp b/dom/base/FrameRequestManager.cpp
+index 3000431..4000431
+--- a/dom/base/FrameRequestManager.cpp
++++ b/dom/base/FrameRequestManager.cpp
+@@ -18,4 +18,7 @@
+ #include "mozilla/dom/FrameRequestManager.h"
+ #include "mozilla/dom/Performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -112,5 +115,17 @@ DOMHighResTimeStamp FrameRequestManager::ComputeCallbackTimestamp(
+     DOMHighResTimeStamp aRawTimestampMs,
+     uint64_t aCallbackTick) const {
+   DOMHighResTimeStamp effectiveTimestamp = aRawTimestampMs;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    constexpr uint64_t kPrismRafCallbackDomain = 0x505249534D46524DULL;
++    const double stepMs =
++        (profile->os_family_enum == prism::OsFamily::kMacOS &&
++         profile->dpr >= 2.0)
++            ? (1000.0 / 120.0)
++            : (1000.0 / 60.0);
++    const uint64_t bucket = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->rects_seed, kPrismRafCallbackDomain, aCallbackTick) % 4ULL;
++    const double quantized = std::floor(effectiveTimestamp / stepMs) * stepMs;
++    effectiveTimestamp = std::round((quantized + bucket * 0.1) * 10.0) / 10.0;
++  }
+   return effectiveTimestamp;
+ }

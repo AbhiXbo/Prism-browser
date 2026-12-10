@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 741/745] blink/webaudio: enforce deterministic accumulation and direct-block impulse normalization in ConvolverNode DSP
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/reverb_accumulation_buffer.cc b/third_party/blink/renderer/platform/audio/reverb_accumulation_buffer.cc
+index a000741..b000741
+--- a/third_party/blink/renderer/platform/audio/reverb_accumulation_buffer.cc
++++ b/third_party/blink/renderer/platform/audio/reverb_accumulation_buffer.cc
+@@ -26,4 +26,7 @@
+ #include "third_party/blink/renderer/platform/audio/reverb_accumulation_buffer.h"
+ #include "third_party/blink/renderer/platform/audio/vector_math.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -68,9 +71,36 @@ void ReverbAccumulationBuffer::Accumulate(float* source,
+   vector_math::Vadd(destination, 1, source, 1, destination, 1,
+                     number_of_frames1);
+   if (number_of_frames2 > 0) {
+     vector_math::Vadd(buffer_.Data(), 1, source + number_of_frames1, 1,
+                       buffer_.Data(), 1, number_of_frames2);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize partitioned convolution accumulation onto a deterministic
++      // 1e-6 float grid with subnormal flushing and peak clamping so SIMD
++      // Vadd rounding order cannot diverge between x86 AVX2 and ARM NEON.
++      constexpr float kAccumQuantum = 1e-6f;
++      constexpr float kAccumSubnormalFloor = 1e-30f;
++      constexpr float kAccumPeakCeiling = 16.0f;
++      auto normalize_span = [](float* data, size_t count) {
++        for (size_t i = 0; i < count; ++i) {
++          const float s = data[i];
++          if (!std::isfinite(s) || std::fabs(s) < kAccumSubnormalFloor) {
++            data[i] = 0.0f;
++          } else {
++            const float clamped =
++                std::clamp(s, -kAccumPeakCeiling, kAccumPeakCeiling);
++            data[i] =
++                std::nearbyintf(clamped / kAccumQuantum) * kAccumQuantum;
++          }
++        }
++      };
++      normalize_span(destination, number_of_frames1);
++      if (number_of_frames2 > 0) {
++        normalize_span(buffer_.Data(), number_of_frames2);
++      }
++    }
++  }
+   *read_index = (*read_index + number_of_frames) % buffer_length;
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/audio/direct_convolver.cc b/third_party/blink/renderer/platform/audio/direct_convolver.cc
+index a000742..b000742
+--- a/third_party/blink/renderer/platform/audio/direct_convolver.cc
++++ b/third_party/blink/renderer/platform/audio/direct_convolver.cc
+@@ -26,4 +26,8 @@
+ #include "third_party/blink/renderer/platform/audio/direct_convolver.h"
+ #include "third_party/blink/renderer/platform/audio/vector_math.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -112,5 +116,34 @@ void DirectConvolver::Process(AudioFloatArray* convolution_kernel,
+     dest_p[i] = sum;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->audio_seed != 0) {
++      // Apply profile-anchored deterministic rounding and subnormal flushing
++      // to the zero-latency direct-convolution impulse block so short-kernel
++      // dot products remain bit-stable across CPU microarchitectures.
++      constexpr float kDirectQuantum = 1e-6f;
++      constexpr float kDirectSubnormalFloor = 1e-30f;
++      constexpr float kDirectPeakCeiling = 16.0f;
++      constexpr std::uint64_t kDirectConvolverSalt = 0x444952434F4E5631ULL;
++      const std::uint64_t derived =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->audio_seed, prism::seed_domain::kWebAudio,
++              kDirectConvolverSalt);
++      const float dither_bias =
++          (static_cast<float>(derived & 0xFFFFULL) / 65535.0f - 0.5f) * 1e-7f;
++      for (uint32_t i = 0; i < frames_to_process; ++i) {
++        const float sample = dest_p[i];
++        if (!std::isfinite(sample) ||
++            std::fabs(sample) < kDirectSubnormalFloor) {
++          dest_p[i] = 0.0f;
++        } else {
++          const float clamped =
++              std::clamp(sample + dither_bias, -kDirectPeakCeiling,
++                         kDirectPeakCeiling);
++          dest_p[i] = std::nearbyintf(clamped / kDirectQuantum) * kDirectQuantum;
++        }
++      }
++    }
++  }
+   // Copy 2nd half of input buffer to 1st half.
+   memcpy(input_p, input_p + frames_to_process, sizeof(float) * frames_to_process);
+ }

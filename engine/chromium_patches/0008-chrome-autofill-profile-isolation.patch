@@ -1,0 +1,20 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 8/8] components/autofill: bind autofill vault scope strictly to active prism_profile_id
+License: MIT OR Apache-2.0
+
+diff --git a/components/autofill/core/browser/personal_data_manager.cc b/components/autofill/core/browser/personal_data_manager.cc
+index 1000010..2000010 100644
+--- a/components/autofill/core/browser/personal_data_manager.cc
++++ b/components/autofill/core/browser/personal_data_manager.cc
+@@ -22,6 +22,7 @@
+ #include "components/autofill/core/browser/personal_data_manager.h"
++#include "prism/autofill_vault/prism_autofill_vault.h"
+ 
+ namespace autofill {
+ 
+@@ -418,6 +419,9 @@ bool PersonalDataManager::IsAutofillEnabled() const {
++  if (!prism::autofill::IsScopeAuthorizedForActiveProfile()) {
++    return false;
++  }
+   return IsAutofillProfileEnabled() || IsAutofillPaymentMethodsEnabled();
+ }

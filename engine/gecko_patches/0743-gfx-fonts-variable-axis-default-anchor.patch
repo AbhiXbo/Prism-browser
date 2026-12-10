@@ -1,0 +1,137 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 743/745] gfx/thebes: anchor OpenType variable font axis default coordinates and variation quantization to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxFontEntry.cpp b/gfx/thebes/gfxFontEntry.cpp
+index 3000743..4000743
+--- a/gfx/thebes/gfxFontEntry.cpp
++++ b/gfx/thebes/gfxFontEntry.cpp
+@@ -28,4 +28,66 @@
+ #include "gfxFontEntry.h"
+ #include "gfxFontVariations.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismVarAxisQuantScale = 64.0f;
++constexpr uint32_t kPrismTagWght = 0x77676874u;  // 'wght'
++constexpr uint32_t kPrismTagWdth = 0x77647468u;  // 'wdth'
++constexpr uint32_t kPrismTagOpsz = 0x6F70737Au;  // 'opsz'
++constexpr uint32_t kPrismTagSlnt = 0x736C6E74u;  // 'slnt'
++constexpr uint32_t kPrismTagItal = 0x6974616Cu;  // 'ital'
++
++[[nodiscard]] bool IsPrismVarAxisDefaultAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismVarAxisCoord(float aValue) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0f;
++  }
++  const float snapped =
++      std::nearbyintf(aValue * kPrismVarAxisQuantScale) /
++      kPrismVarAxisQuantScale;
++  return (snapped == 0.0f) ? 0.0f : snapped;
++}
++
++void AnchorPrismRegisteredVarAxis(gfxFontVariationAxis& aAxis) noexcept {
++  aAxis.mMinValue = QuantizePrismVarAxisCoord(aAxis.mMinValue);
++  aAxis.mMaxValue = QuantizePrismVarAxisCoord(aAxis.mMaxValue);
++  if (aAxis.mMaxValue < aAxis.mMinValue) {
++    std::swap(aAxis.mMinValue, aAxis.mMaxValue);
++  }
++  float anchoredDefault = QuantizePrismVarAxisCoord(aAxis.mDefaultValue);
++  switch (aAxis.mTag) {
++    case kPrismTagWght:
++      anchoredDefault = std::clamp(anchoredDefault, 100.0f, 900.0f);
++      break;
++    case kPrismTagWdth:
++      anchoredDefault = std::clamp(anchoredDefault, 50.0f, 200.0f);
++      break;
++    case kPrismTagOpsz:
++      anchoredDefault = std::clamp(anchoredDefault, 6.0f, 144.0f);
++      break;
++    case kPrismTagSlnt:
++      anchoredDefault = std::clamp(anchoredDefault, -90.0f, 90.0f);
++      break;
++    case kPrismTagItal:
++      anchoredDefault = std::clamp(anchoredDefault, 0.0f, 1.0f);
++      break;
++    default:
++      break;
++  }
++  aAxis.mDefaultValue =
++      std::clamp(anchoredDefault, aAxis.mMinValue, aAxis.mMaxValue);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1742,3 +1804,8 @@ void gfxFontEntry::GetVariationAxes(
+     nsTArray<gfxFontVariationAxis>& aAxes) {
+   GetVariationAxesInternal(aAxes);
++  if (IsPrismVarAxisDefaultAnchorActive()) {
++    for (gfxFontVariationAxis& axis : aAxes) {
++      AnchorPrismRegisteredVarAxis(axis);
++    }
++  }
+ }
+diff --git a/gfx/thebes/gfxFontVariations.cpp b/gfx/thebes/gfxFontVariations.cpp
+index 3000843..4000843
+--- a/gfx/thebes/gfxFontVariations.cpp
++++ b/gfx/thebes/gfxFontVariations.cpp
+@@ -18,4 +18,35 @@
+ #include "gfxFontVariations.h"
+ #include "gfxFontEntry.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismVariationCoordGridScale = 64.0f;
++
++[[nodiscard]] bool IsPrismVariationResolveAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float ResolvePrismAnchoredAxisCoord(
++    float aRequestedValue,
++    float aMinValue,
++    float aMaxValue,
++    float aDefaultValue) noexcept {
++  if (!std::isfinite(aRequestedValue)) {
++    return aDefaultValue;
++  }
++  const float clamped = std::clamp(aRequestedValue, aMinValue, aMaxValue);
++  const float snapped =
++      std::nearbyintf(clamped * kPrismVariationCoordGridScale) /
++      kPrismVariationCoordGridScale;
++  return std::clamp((snapped == 0.0f) ? 0.0f : snapped, aMinValue, aMaxValue);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -112,7 +143,11 @@ float gfxFontVariation::ResolveAxisValue(
+     const gfxFontVariationAxis& aAxis,
+     float aRequestedValue) {
++  if (IsPrismVariationResolveAnchorActive()) {
++    return ResolvePrismAnchoredAxisCoord(aRequestedValue, aAxis.mMinValue,
++                                         aAxis.mMaxValue, aAxis.mDefaultValue);
++  }
+   if (!std::isfinite(aRequestedValue)) {
+     return aAxis.mDefaultValue;
+   }
+   return std::clamp(aRequestedValue, aAxis.mMinValue, aAxis.mMaxValue);
+ }

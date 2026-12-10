@@ -1,0 +1,66 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 276/280] storage/partition: isolate StoragePartition config and HTTP cache keys per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/storage_partition_impl_map.cc b/content/browser/storage_partition_impl_map.cc
+index a00021e..b00021e 100644
+--- a/content/browser/storage_partition_impl_map.cc
++++ b/content/browser/storage_partition_impl_map.cc
+@@ -28,4 +28,5 @@
+ #include "content/browser/storage_partition_impl_map.h"
+ #include "content/public/browser/storage_partition_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace content {
+@@ -364,7 +365,19 @@ StoragePartitionImpl* StoragePartitionImplMap::Get(
+     const StoragePartitionConfig& partition_config,
+     bool can_create) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  StoragePartitionConfig scoped_config = partition_config;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Namespace StoragePartition lookup per active Prism profile to prevent
++      // cross-profile cache, cookie, and DOM storage partition sharing.
++      const std::string scoped_name =
++          "prism_" + profile->profile_id + "_" + partition_config.partition_name();
++      scoped_config = StoragePartitionConfig::Create(
++          browser_context_, partition_config.partition_domain(), scoped_name,
++          partition_config.in_memory());
++    }
++  }
+-  auto partition_it = partitions_.find(partition_config);
++  auto partition_it = partitions_.find(scoped_config);
+   if (partition_it != partitions_.end()) {
+     return partition_it->second.get();
+   }
+
+diff --git a/net/http/http_cache.cc b/net/http/http_cache.cc
+index a00021f..b00021f 100644
+--- a/net/http/http_cache.cc
++++ b/net/http/http_cache.cc
+@@ -36,4 +36,5 @@
+ #include "net/http/http_cache.h"
+ #include "net/http/http_request_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace net {
+@@ -642,7 +643,16 @@ std::optional<std::string> HttpCache::GenerateCacheKeyForRequest(
+     const HttpRequestInfo* request) {
+   if (!request) {
+     return std::nullopt;
+   }
+-  return GenerateCacheKey(request->url, request->load_flags,
+-                          request->network_isolation_key,
+-                          request->upload_data_stream);
++  std::optional<std::string> key = GenerateCacheKey(
++      request->url, request->load_flags, request->network_isolation_key,
++      request->upload_data_stream);
++  if (key.has_value()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        key->insert(0, "prism_cache:" + profile->profile_id + "|");
++      }
++    }
++  }
++  return key;
+ }

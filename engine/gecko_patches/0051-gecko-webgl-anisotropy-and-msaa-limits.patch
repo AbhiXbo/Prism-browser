@@ -1,0 +1,129 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 51/56] dom/canvas: enforce profile-coherent WebGL anisotropy and MSAA renderbuffer sample limits
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLTexture.cpp b/dom/canvas/WebGLTexture.cpp
+index 3000051..4000051 100644
+--- a/dom/canvas/WebGLTexture.cpp
++++ b/dom/canvas/WebGLTexture.cpp
+@@ -26,6 +26,27 @@
+ #include "WebGLTexture.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
++#include <algorithm>
++
++namespace {
++
++prism::webgl2::GpuProfile ResolvePrismAnisotropyProfile(
++    const prism::PrismRuntimeProfile& profile) noexcept {
++  switch (profile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      return prism::webgl2::GpuProfile::kAppleMetalMacOS;
++    case prism::OsFamily::kLinux:
++      return prism::webgl2::GpuProfile::kAmdRadvLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::webgl2::GpuProfile::kQualcommAdrenoAndroid;
++    default:
++      return prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+ 
+@@ -1148,5 +1169,24 @@ void WebGLTexture::TexParameter(TexTarget texTarget, GLenum pname,
+                                 const FloatOrInt& param) {
++  if (pname == LOCAL_GL_TEXTURE_MAX_ANISOTROPY_EXT) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      prism::webgl2::WebGL2ShaderPrecision precision(
++          ResolvePrismAnisotropyProfile(*profile));
++      if (precision.ValidateCoherence()) {
++        if (!precision.IsExtensionSupported(
++                "EXT_texture_filter_anisotropic")) {
++          mContext->ErrorInvalidEnum(
++              "texParameter: EXT_texture_filter_anisotropic not enabled.");
++          return;
++        }
++        const float maxAniso =
++            precision.GetCapabilityLimits().max_texture_max_anisotropy;
++        const float clamped =
++            std::clamp(param.AsFloat(), 1.0f, maxAniso);
++        TexParameterInternal(texTarget, pname, FloatOrInt(clamped));
++        return;
++      }
++    }
++  }
+   TexParameterInternal(texTarget, pname, param);
+ }
+diff --git a/dom/canvas/WebGLRenderbuffer.cpp b/dom/canvas/WebGLRenderbuffer.cpp
+index 3000151..4000151 100644
+--- a/dom/canvas/WebGLRenderbuffer.cpp
++++ b/dom/canvas/WebGLRenderbuffer.cpp
+@@ -22,6 +22,42 @@
+ #include "WebGLRenderbuffer.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl/prism_webgl_limits.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
++#include <algorithm>
++
++namespace {
++
++int32_t ResolvePrismMaxMsaaSamples(
++    const prism::PrismRuntimeProfile& profile) {
++  prism::webgl::TargetOs os = prism::webgl::TargetOs::kWindows;
++  prism::webgl::GpuPreset preset = prism::webgl::GpuPreset::kNvidiaRtx4070;
++  prism::webgl2::GpuProfile gl2Profile =
++      prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++  switch (profile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      os = prism::webgl::TargetOs::kMacOs;
++      preset = prism::webgl::GpuPreset::kAppleM3;
++      gl2Profile = prism::webgl2::GpuProfile::kAppleMetalMacOS;
++      break;
++    case prism::OsFamily::kLinux:
++      os = prism::webgl::TargetOs::kLinux;
++      preset = prism::webgl::GpuPreset::kAmdRx7800Xt;
++      gl2Profile = prism::webgl2::GpuProfile::kAmdRadvLinux;
++      break;
++    case prism::OsFamily::kAndroid:
++      os = prism::webgl::TargetOs::kAndroid;
++      preset = prism::webgl::GpuPreset::kQualcommAdreno750;
++      gl2Profile = prism::webgl2::GpuProfile::kQualcommAdrenoAndroid;
++      break;
++    default:
++      break;
++  }
++  int32_t webglMax = prism::webgl::GetDefaultWebGlProfile(preset).limits.max_samples;
++  if (auto synth = prism::webgl::SynthesizeWebGlProfile(os, preset);
++      synth && prism::webgl::VerifyWebGlCoherence(os, *synth).ok) {
++    webglMax = synth->limits.max_samples;
++  }
++  const prism::webgl2::WebGL2ShaderPrecision precision(gl2Profile);
++  const int32_t gl2Max = precision.GetCapabilityLimits().max_samples;
++  return std::min(webglMax, gl2Max);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+ 
+@@ -188,6 +224,18 @@ void WebGLRenderbuffer::RenderbufferStorage(
+     const char* funcName, uint32_t samples, GLenum internalFormat,
+     uint32_t width, uint32_t height) {
++  if (samples > 0) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const int32_t maxSamples = ResolvePrismMaxMsaaSamples(*profile);
++      if (maxSamples <= 0 ||
++          static_cast<int32_t>(samples) > maxSamples) {
++        mContext->ErrorInvalidOperation(
++            "%s: samples (%u) exceeds profile MAX_SAMPLES (%d).",
++            funcName, samples, maxSamples);
++        return;
++      }
++    }
++  }
+   RenderbufferStorageInternal(funcName, samples, internalFormat, width, height);
+ }

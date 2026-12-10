@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 433/435] layout/style: normalize CSS forced-colors computed style and stylist state under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/nsComputedDOMStyle.cpp b/layout/style/nsComputedDOMStyle.cpp
+index 3000433..4000433
+--- a/layout/style/nsComputedDOMStyle.cpp
++++ b/layout/style/nsComputedDOMStyle.cpp
+@@ -44,4 +44,34 @@
+ #include "nsComputedDOMStyle.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++enum class PrismForcedColorsPolicy : std::uint8_t {
++  kNone = 0,
++};
++
++PrismForcedColorsPolicy ResolvePrismForcedColorsPolicy(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kUnknown:
++    default:
++      return PrismForcedColorsPolicy::kNone;
++  }
++}
++
++bool ShouldNormalizeForcedColorsToNone(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return ResolvePrismForcedColorsPolicy(aProfile) ==
++         PrismForcedColorsPolicy::kNone;
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -1642,6 +1672,13 @@ already_AddRefed<CSSValue> nsComputedDOMStyle::DoGetForcedColorAdjust() {
+   RefPtr<nsROCSSPrimitiveValue> val = new nsROCSSPrimitiveValue();
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (ShouldNormalizeForcedColorsToNone(*profile) &&
++        mDocument && mDocument->ShouldResistFingerprinting(RFPTarget::ForcedColors)) {
++      val->SetIdent(eCSSKeyword_auto);
++      return val.forget();
++    }
++  }
+   val->SetIdent(StyleUI()->mForcedColorAdjust == StyleForcedColorAdjust::None
+                     ? eCSSKeyword_none
+                     : eCSSKeyword_auto);
+   return val.forget();
+ }
+diff --git a/layout/style/ServoStyleSet.cpp b/layout/style/ServoStyleSet.cpp
+index 3000533..4000533
+--- a/layout/style/ServoStyleSet.cpp
++++ b/layout/style/ServoStyleSet.cpp
+@@ -34,4 +34,6 @@
+ #include "mozilla/ServoStyleSet.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -528,5 +530,11 @@ bool ServoStyleSet::DocumentUsesForcedColors() const {
+   if (!mDocument) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (mDocument->ShouldResistFingerprinting(RFPTarget::ForcedColors) ||
++        !profile->anchor_id.empty()) {
++      return false;
++    }
++  }
+   return mDocument->PresContext() && mDocument->PresContext()->ForcingColors();
+ }

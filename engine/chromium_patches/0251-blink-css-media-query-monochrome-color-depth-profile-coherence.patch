@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 251/255] blink/css: enforce CSS monochrome and color bit-depth media query profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_query_evaluator.cc b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+index a0001ec..b0001ec 100644
+--- a/third_party/blink/renderer/core/css/media_query_evaluator.cc
++++ b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
+ #include "third_party/blink/renderer/core/css/media_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/keyboard_css/prism_keyboard_css_color.h"
+ 
+ namespace blink {
+@@ -418,6 +420,41 @@ static bool ColorMediaFeatureEval(const MediaQueryExpValue& value,
+                                   MediaQueryOperator op,
+                                   const MediaValues& media_values) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::keyboard_css::ProfileConfig cfg;
++    cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                 ? prism::keyboard_css::TargetOS::kMacOS
++                 : (profile->os_family_enum == prism::OsFamily::kLinux
++                        ? prism::keyboard_css::TargetOS::kLinux
++                        : prism::keyboard_css::TargetOS::kWindows);
++    cfg.locale = profile->locale.empty() ? "en-US" : profile->locale;
++    cfg.seed = profile->canvas_seed;
++    const auto mq = prism::keyboard_css::SynthesizeMediaQueries(cfg);
++    const int bits_per_component =
++        (mq.color_space.color_depth_bits >= 30) ? 10 : 8;
++    if (!value.IsValid()) {
++      return bits_per_component != 0;
++    }
++    float number = 0.0f;
++    if (!NumberValue(value, number, media_values) || number < 0.0f) {
++      return false;
++    }
++    return CompareValue(bits_per_component, static_cast<int>(number), op);
++  }
+   int bits_per_component = media_values.ColorBitsPerComponent();
+   if (!value.IsValid()) {
+     return bits_per_component != 0;
+   }
+ }
++
++static bool MonochromeMediaFeatureEval(const MediaQueryExpValue& value,
++                                       MediaQueryOperator op,
++                                       const MediaValues& media_values) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Standard RGB color display profiles report monochrome bit depth of 0.
++    (void)profile;
++    if (!value.IsValid()) {
++      return false;
++    }
++    float number = 0.0f;
++    if (!NumberValue(value, number, media_values) || number < 0.0f) {
++      return false;
++    }
++    return CompareValue(0, static_cast<int>(number), op);
++  }
++  int bits_per_component = media_values.MonochromeBitsPerComponent();
++  if (!value.IsValid()) {
++    return bits_per_component != 0;
++  }
++  return false;
++}
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a0001ed..b0001ed 100644
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/keyboard_css/prism_keyboard_css_color.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -112,6 +114,26 @@ int MediaValuesDynamic::ColorBitsPerComponent() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::keyboard_css::ProfileConfig cfg;
++    cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                 ? prism::keyboard_css::TargetOS::kMacOS
++                 : (profile->os_family_enum == prism::OsFamily::kLinux
++                        ? prism::keyboard_css::TargetOS::kLinux
++                        : prism::keyboard_css::TargetOS::kWindows);
++    cfg.locale = profile->locale.empty() ? "en-US" : profile->locale;
++    cfg.seed = profile->canvas_seed;
++    const auto mq = prism::keyboard_css::SynthesizeMediaQueries(cfg);
++    return (mq.color_space.color_depth_bits >= 30) ? 10 : 8;
++  }
+   return CalculateColorBitsPerComponent(frame_);
+ }
+ 
+ int MediaValuesDynamic::MonochromeBitsPerComponent() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    (void)profile;
++    return 0;
++  }
+   return CalculateMonochromeBitsPerComponent(frame_);
+ }

@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 539/540] blink/css: quantize CSS Anchor Positioning anchor() and anchor-size() subpixel layout offsets under active profiles
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/layout/anchor_evaluator_impl.cc b/third_party/blink/renderer/core/layout/anchor_evaluator_impl.cc
+index a00053f..b00053f
+--- a/third_party/blink/renderer/core/layout/anchor_evaluator_impl.cc
++++ b/third_party/blink/renderer/core/layout/anchor_evaluator_impl.cc
+@@ -16,4 +16,8 @@
+ #include "third_party/blink/renderer/core/layout/anchor_evaluator_impl.h"
+ #include "third_party/blink/renderer/core/layout/geometry/logical_rect.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
++#include <optional>
+ 
+ namespace blink {
+@@ -428,10 +432,24 @@ std::optional<LayoutUnit> AnchorEvaluatorImpl::EvaluateAnchor(
+     const AnchorSpecifierValue& anchor_specifier,
+     CSSAnchorValue anchor_value,
+     float percentage,
+     const ScopedCSSName* position_anchor,
+     const std::optional<PositionAreaOffsets>& position_area_offsets) {
+   std::optional<LayoutUnit> resolved =
+       EvaluateAnchorInternal(anchor_specifier, anchor_value, percentage,
+                              position_anchor, position_area_offsets);
++  if (resolved.has_value()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Quantize CSS anchor() resolved offsets onto a 0.5 CSS-px grid so
++        // subpixel fractional font/DPI remainders cannot leak host layout
++        // geometry through getBoundingClientRect() on anchored elements.
++        constexpr double kSubpixelQuantum = 0.5;
++        const double raw_px = resolved->ToDouble();
++        const double quantized_px =
++            std::round(raw_px / kSubpixelQuantum) * kSubpixelQuantum;
++        resolved = LayoutUnit::FromDoubleRound(quantized_px);
++      }
++    }
++  }
+   return resolved;
+ }
+@@ -478,9 +496,22 @@ std::optional<LayoutUnit> AnchorEvaluatorImpl::EvaluateAnchorSize(
+     const AnchorSpecifierValue& anchor_specifier,
+     CSSAnchorSizeValue anchor_size_value,
+     const ScopedCSSName* position_anchor) {
+   std::optional<LayoutUnit> resolved =
+       EvaluateAnchorSizeInternal(anchor_specifier, anchor_size_value,
+                                  position_anchor);
++  if (resolved.has_value()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Keep CSS anchor-size() dimensions synchronized with the same
++        // 0.5 CSS-px quantization grid applied to anchor() offsets.
++        constexpr double kSubpixelQuantum = 0.5;
++        const double raw_px = resolved->ToDouble();
++        const double quantized_px =
++            std::round(raw_px / kSubpixelQuantum) * kSubpixelQuantum;
++        resolved = LayoutUnit::FromDoubleRound(quantized_px);
++      }
++    }
++  }
+   return resolved;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc b/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc
+index a000540..b000540
+--- a/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc
++++ b/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc
+@@ -34,4 +34,7 @@
+ #include "third_party/blink/renderer/core/layout/out_of_flow_layout_part.h"
+ #include "third_party/blink/renderer/core/layout/anchor_evaluator_impl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -1942,5 +1945,24 @@ OutOfFlowLayoutPart::OffsetInfo OutOfFlowLayoutPart::CalculateOffset(
+   OffsetInfo offset_info =
+       TryCalculateOffset(node_info, candidate_style, anchor_evaluator,
+                          try_tactics, is_first_run);
++  if (anchor_evaluator && anchor_evaluator->HasEvaluatedAnchorQueries()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Quantize final anchor-positioned inline/block offsets so
++        // @position-try fallback decisions remain invariant to subpixel DPI.
++        constexpr double kSubpixelQuantum = 0.5;
++        const double q_inline =
++            std::round(offset_info.offset.inline_offset.ToDouble() /
++                       kSubpixelQuantum) *
++            kSubpixelQuantum;
++        const double q_block =
++            std::round(offset_info.offset.block_offset.ToDouble() /
++                       kSubpixelQuantum) *
++            kSubpixelQuantum;
++        offset_info.offset.inline_offset = LayoutUnit::FromDoubleRound(q_inline);
++        offset_info.offset.block_offset = LayoutUnit::FromDoubleRound(q_block);
++      }
++    }
++  }
+   return offset_info;
+ }

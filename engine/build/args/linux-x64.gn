@@ -1,0 +1,6 @@
+import("//prism/build/args/common.gni")
+target_os = "linux"
+target_cpu = "x64"
+use_lld = true
+is_clang = true
+use_sysroot = true

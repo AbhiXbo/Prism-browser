@@ -1,0 +1,116 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 136/140] blink/screen_enumeration: enforce Window Management ScreenDetailed multi-monitor profile geometry coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/screen_enumeration/screen_detailed.cc b/third_party/blink/renderer/modules/screen_enumeration/screen_detailed.cc
+index a000103..b000103 100644
+--- a/third_party/blink/renderer/modules/screen_enumeration/screen_detailed.cc
++++ b/third_party/blink/renderer/modules/screen_enumeration/screen_detailed.cc
+@@ -14,4 +14,7 @@
+ #include "third_party/blink/renderer/modules/screen_enumeration/screen_detailed.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -42,5 +45,17 @@ int ScreenDetailed::availLeft() const {
+   if (!DomWindow()) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    return static_cast<int>(metrics.avail_left);
++  }
+   return GetScreenInfo().available_rect.x();
+ }
+@@ -54,5 +69,17 @@ int ScreenDetailed::availTop() const {
+   if (!DomWindow()) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    return static_cast<int>(metrics.avail_top);
++  }
+   return GetScreenInfo().available_rect.y();
+ }
+@@ -78,5 +105,9 @@ float ScreenDetailed::devicePixelRatio() const {
+   if (!DomWindow()) {
+     return 1.0f;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const double dpr = profile->dpr > 0.0 ? profile->dpr : 1.0;
++    return static_cast<float>(std::clamp(dpr, 1.0, 4.0));
++  }
+   return GetScreenInfo().device_scale_factor;
+ }
+@@ -94,5 +125,13 @@ String ScreenDetailed::label() const {
+   if (!DomWindow()) {
+     return String();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS) {
++      return String::FromUTF8("Built-in Display");
++    }
++    return String::FromUTF8("Display 1");
++  }
+   return String::FromUTF8(GetScreenInfo().label);
+ }
+diff --git a/third_party/blink/renderer/modules/screen_enumeration/screen_details.cc b/third_party/blink/renderer/modules/screen_enumeration/screen_details.cc
+index a000104..b000104 100644
+--- a/third_party/blink/renderer/modules/screen_enumeration/screen_details.cc
++++ b/third_party/blink/renderer/modules/screen_enumeration/screen_details.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/screen_enumeration/screen_details.h"
+ #include "third_party/blink/renderer/modules/screen_enumeration/screen_detailed.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "ui/display/screen_info.h"
+ 
+ namespace blink {
+@@ -112,5 +114,28 @@ void ScreenDetails::UpdateScreenInfos(
+     LocalDOMWindow* window,
+     const display::ScreenInfos& new_infos,
+     bool dispatch_events) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    display::ScreenInfo primary = new_infos.current();
++    const int width =
++        profile->screen_width > 0 ? static_cast<int>(profile->screen_width) : 1920;
++    const int height =
++        profile->screen_height > 0 ? static_cast<int>(profile->screen_height) : 1080;
++    const int top_inset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS) ? 25 : 0;
++    const int bottom_inset =
++        (profile->os_family_enum == prism::OsFamily::kWindows) ? 48
++        : (profile->os_family_enum == prism::OsFamily::kLinux) ? 36
++                                                               : 0;
++    primary.rect = gfx::Rect(0, 0, width, height);
++    primary.available_rect =
++        gfx::Rect(0, top_inset, width, std::max(1, height - top_inset - bottom_inset));
++    primary.device_scale_factor =
++        static_cast<float>(profile->dpr > 0.0 ? profile->dpr : 1.0);
++    primary.is_primary = true;
++    primary.is_extended = false;
++    display::ScreenInfos single_profile_infos(primary);
++    UpdateScreenInfosInternal(window, single_profile_infos, dispatch_events);
++    return;
++  }
+   UpdateScreenInfosInternal(window, new_infos, dispatch_events);
+ }

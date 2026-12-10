@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 391/395] blink/webgl: anchor WebGL drawingBufferColorSpace and unpackColorSpace to profile display gamut
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a0002f1..b0002f1
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -44,4 +44,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
+ 
+ namespace blink {
+@@ -1624,6 +1627,24 @@ void WebGLRenderingContextBase::setDrawingBufferColorSpace(
+     const V8PredefinedColorSpace& color_space,
+     ExceptionState& exception_state) {
+   PredefinedColorSpace resolved = PredefinedColorSpace::kSRGB;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor WebGL drawingBufferColorSpace to the active profile's OS display
++    // gamut so host wide-gamut panels cannot be probed on sRGB-anchored profiles.
++    const bool profile_supports_p3 =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (color_space.AsEnum() == V8PredefinedColorSpace::Enum::kDisplayP3 &&
++        profile_supports_p3) {
++      resolved = PredefinedColorSpace::kP3;
++    } else {
++      resolved = PredefinedColorSpace::kSRGB;
++    }
++    drawing_buffer_color_space_ = resolved;
++    if (drawing_buffer_) {
++      drawing_buffer_->SetColorSpace(resolved);
++    }
++    return;
++  }
+   if (!ValidateAndConvertColorSpace(color_space, resolved, exception_state)) {
+     return;
+   }
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+index a0002f2..b0002f2
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+@@ -28,4 +28,6 @@
+ #include "third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h"
+ #include "ui/gfx/color_space.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -1084,6 +1086,20 @@ void DrawingBuffer::SetColorSpace(PredefinedColorSpace color_space) {
+   if (destruction_in_progress_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool profile_supports_p3 =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (!profile_supports_p3 && color_space == PredefinedColorSpace::kP3) {
++      // Keep backing-store gfx::ColorSpace coherent with sRGB profile anchor.
++      color_space = PredefinedColorSpace::kSRGB;
++    }
++  }
++  if (color_space_ == color_space) {
++    return;
++  }
++  color_space_ = color_space;
++  ReallocateColorBuffersForColorSpace();
+   if (color_buffer_) {
+     color_buffer_->UpdateColorSpace(PredefinedColorSpaceToGfxColorSpace(color_space));
+   }

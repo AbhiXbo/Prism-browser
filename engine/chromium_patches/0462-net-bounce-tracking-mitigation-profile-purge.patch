@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 462/465] content/browser/btm: enforce active Prism profile-scoped bounce tracking mitigation state purge and redirect chain isolation
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/btm/btm_service_impl.cc b/content/browser/btm/btm_service_impl.cc
+index a000463..b000463
+--- a/content/browser/btm/btm_service_impl.cc
++++ b/content/browser/btm/btm_service_impl.cc
+@@ -22,4 +22,8 @@
+ #include "content/browser/btm/btm_service_impl.h"
+ #include "content/browser/btm/btm_storage.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
++#include <vector>
+ 
+ namespace content {
+@@ -418,6 +422,30 @@ void BtmServiceImpl::OnTimerFiredForBtm() {
+   if (!storage_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_btm_purge_mu;
++      static std::string g_last_btm_profile_scope;
++      const std::string btm_scope =
++          "prism_btm_purge:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_btm_purge_mu);
++        if (!g_last_btm_profile_scope.empty() &&
++            g_last_btm_profile_scope != btm_scope) {
++          profile_switched = true;
++        }
++        g_last_btm_profile_scope = btm_scope;
++      }
++      // Trigger an immediate zero-grace bounce-tracker purge whenever a Prism
++      // profile switch is observed so redirect state never persists across
++      // isolated profile boundaries.
++      if (profile_switched) {
++        storage_.AsyncCall(&BtmStorage::RemoveRowsInsertedOrPostInteraction)
++            .WithArgs(base::Time::Min(), base::Time::Now());
++      }
++    }
++  }
+   storage_.AsyncCall(&BtmStorage::GetSitesToClear)
+       .WithArgs(std::nullopt)
+       .Then(base::BindOnce(&BtmServiceImpl::DeleteBtmEligibleState,
+diff --git a/content/browser/btm/btm_bounce_detector.cc b/content/browser/btm/btm_bounce_detector.cc
+index a000464..b000464
+--- a/content/browser/btm/btm_bounce_detector.cc
++++ b/content/browser/btm/btm_bounce_detector.cc
+@@ -18,4 +18,7 @@
+ #include "content/browser/btm/btm_bounce_detector.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace content {
+@@ -512,6 +515,28 @@ void BtmBounceDetector::DidFinishNavigation(
+   if (!navigation_handle->HasCommitted()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_btm_chain_mu;
++      static std::string g_last_chain_scope;
++      const std::string chain_scope =
++          "prism_btm_chain:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_btm_chain_mu);
++        if (!g_last_chain_scope.empty() &&
++            g_last_chain_scope != chain_scope) {
++          profile_switched = true;
++        }
++        g_last_chain_scope = chain_scope;
++      }
++      // Flush any in-flight redirect chain context on profile change so
++      // stateful bounce classification stays strictly within one profile.
++      if (profile_switched && committed_redirect_context_) {
++        committed_redirect_context_->EndChain(GURL(), /*current_page_has_sticky_activation=*/false);
++      }
++    }
++  }
+   server_state_.reset();
+   client_detection_state_.emplace(navigation_handle->GetURL());
+ }

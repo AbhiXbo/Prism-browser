@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 740/740] dom/view-transitions + dom/animation: coarsen ViewTransition.ready activation timestamp and DocumentTimeline ready anchor under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/view-transitions/ViewTransition.cpp b/dom/view-transitions/ViewTransition.cpp
+index 3000740..4000740
+--- a/dom/view-transitions/ViewTransition.cpp
++++ b/dom/view-transitions/ViewTransition.cpp
+@@ -26,4 +26,35 @@
+ #include "ViewTransition.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismViewTransitionReadyRfpStepMs = 8.0;
++constexpr double kPrismViewTransitionReadyDefaultStepMs = 4.0;
++constexpr double kPrismViewTransitionReadyCeilingMs = 60000.0;
++
++[[nodiscard]] bool IsPrismViewTransitionReadyCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePrismViewTransitionReadyMs(
++    double aRawReadyMs,
++    bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawReadyMs) || aRawReadyMs <= 0.0) {
++    return 0.0;
++  }
++  const double clamped =
++      std::min(aRawReadyMs, kPrismViewTransitionReadyCeilingMs);
++  const double step = aRfpEnabled ? kPrismViewTransitionReadyRfpStepMs
++                                  : kPrismViewTransitionReadyDefaultStepMs;
++  return std::floor(clamped / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -612,4 +643,11 @@ void ViewTransition::ActivateViewTransition(double aReadyTimestampMs) {
++  const bool rfp =
++      mDocument && mDocument->ShouldResistFingerprinting(RFPTarget::ReduceTimerPrecision);
++  const double effectiveReadyMs =
++      (rfp || IsPrismViewTransitionReadyCoarsenActive())
++          ? QuantizePrismViewTransitionReadyMs(aReadyTimestampMs, rfp)
++          : std::max(0.0, aReadyTimestampMs);
++  mReadyActivationTimestampMs = effectiveReadyMs;
+   if (mReady) {
+-    mReady->MaybeResolveWithUndefined();
++    mReady->MaybeResolveWithUndefined();
+   }
+ }
+diff --git a/dom/animation/DocumentTimeline.cpp b/dom/animation/DocumentTimeline.cpp
+index 3000840..4000840
+--- a/dom/animation/DocumentTimeline.cpp
++++ b/dom/animation/DocumentTimeline.cpp
+@@ -24,4 +24,31 @@
+ #include "DocumentTimeline.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismTimelineReadyRfpStepMs = 8.0;
++constexpr double kPrismTimelineReadyDefaultStepMs = 4.0;
++
++[[nodiscard]] bool IsPrismTimelineReadyAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismTimelineReadyMs(double aElapsedMs,
++                                                 bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aElapsedMs) || aElapsedMs <= 0.0) {
++    return 0.0;
++  }
++  const double step = aRfpEnabled ? kPrismTimelineReadyRfpStepMs
++                                  : kPrismTimelineReadyDefaultStepMs;
++  return std::floor(aElapsedMs / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -312,3 +339,10 @@ Nullable<TimeDuration> DocumentTimeline::ComputeViewTransitionReadyTime(
+     const TimeDuration& aRawElapsed) const {
++  const bool rfp =
++      mDocument && mDocument->ShouldResistFingerprinting(RFPTarget::ReduceTimerPrecision);
++  if (rfp || IsPrismTimelineReadyAnchorActive()) {
++    const double quantizedMs =
++        CoarsenPrismTimelineReadyMs(aRawElapsed.ToMilliseconds(), rfp);
++    return Nullable<TimeDuration>(TimeDuration::FromMilliseconds(quantizedMs));
++  }
+   return Nullable<TimeDuration>(aRawElapsed);
+ }

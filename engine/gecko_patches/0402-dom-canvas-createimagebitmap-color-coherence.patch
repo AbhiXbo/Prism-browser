@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 402/405] dom/canvas: enforce createImageBitmap colorSpaceConversion and display-gamut coherence with active Prism OS profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ImageBitmap.cpp b/dom/canvas/ImageBitmap.cpp
+index 3000402..4000402
+--- a/dom/canvas/ImageBitmap.cpp
++++ b/dom/canvas/ImageBitmap.cpp
+@@ -40,4 +40,34 @@
+ #include "mozilla/dom/ImageBitmap.h"
+ #include "mozilla/dom/ImageBitmapBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++bool IsPrismWideGamutBitmapProfile(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return true;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kUnknown:
++    default:
++      return false;
++  }
++}
++
++mozilla::dom::ColorSpaceConversion ResolvePrismBitmapColorConversion(
++    const prism::PrismRuntimeProfile& aProfile,
++    mozilla::dom::ColorSpaceConversion aRequested) noexcept {
++  if (!IsPrismWideGamutBitmapProfile(aProfile)) {
++    return mozilla::dom::ColorSpaceConversion::Default;
++  }
++  return aRequested;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -612,3 +642,16 @@ already_AddRefed<Promise> ImageBitmap::Create(
+     const ImageBitmapOptions& aOptions, ErrorResult& aRv) {
++  ImageBitmapOptions effectiveOptions = aOptions;
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    effectiveOptions.mColorSpaceConversion = ResolvePrismBitmapColorConversion(
++        *profile, aOptions.mColorSpaceConversion);
++    if (!IsPrismWideGamutBitmapProfile(*profile) &&
++        effectiveOptions.mColorSpaceConversion ==
++            ColorSpaceConversion::Default) {
++      effectiveOptions.mPremultiplyAlpha =
++          (aOptions.mPremultiplyAlpha == PremultiplyAlpha::None)
++              ? PremultiplyAlpha::None
++              : PremultiplyAlpha::Premultiply;
++    }
++  }
+-  return CreateWithOptions(aGlobal, aBuffer, aCropRect, aOptions, aRv);
++  return CreateWithOptions(aGlobal, aBuffer, aCropRect, effectiveOptions, aRv);
+ }
+diff --git a/dom/canvas/ImageBitmapColorUtils.cpp b/dom/canvas/ImageBitmapColorUtils.cpp
+index 3000502..4000502
+--- a/dom/canvas/ImageBitmapColorUtils.cpp
++++ b/dom/canvas/ImageBitmapColorUtils.cpp
+@@ -20,4 +20,6 @@
+ #include "ImageBitmapColorUtils.h"
+ #include "mozilla/gfx/2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -148,7 +150,15 @@ gfx::ColorSpace2 ResolveImageBitmapOutputColorSpace(
+     gfx::ColorSpace2 aSourceColorSpace,
+     ColorSpaceConversion aConversion) {
+   if (aConversion == ColorSpaceConversion::None) {
+     return aSourceColorSpace;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const bool wideGamut =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (!wideGamut && aSourceColorSpace == gfx::ColorSpace2::DISPLAY_P3) {
++      return gfx::ColorSpace2::SRGB;
++    }
++  }
+   return gfx::ColorSpace2::SRGB;
+ }

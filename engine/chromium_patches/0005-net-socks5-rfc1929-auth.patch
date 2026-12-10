@@ -1,0 +1,26 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 5/8] net: enable RFC 1929 SOCKS5 username/password authentication natively
+License: MIT OR Apache-2.0
+
+diff --git a/net/socket/socks5_client_socket.cc b/net/socket/socks5_client_socket.cc
+index 1000007..2000007 100644
+--- a/net/socket/socks5_client_socket.cc
++++ b/net/socket/socks5_client_socket.cc
+@@ -19,6 +19,7 @@
+ #include "net/base/net_errors.h"
+ #include "net/socket/socks5_client_socket.h"
++#include "prism/socks5_media_caps/prism_socks5_media_caps.h"
+ 
+ namespace net {
+ 
+@@ -112,7 +113,12 @@ int SOCKS5ClientSocket::DoGreetWrite() {
+   if (buffer_.empty()) {
+-    buffer_.assign(kGreetWriteData, std::size(kGreetWriteData));
++    if (prism::socks5::HasProfileCredentials()) {
++      buffer_ = prism::socks5::BuildRfc1929Greeting();
++    } else {
++      buffer_.assign(kGreetWriteData, std::size(kGreetWriteData));
++    }
+   }
+   return WriteSocket();
+ }

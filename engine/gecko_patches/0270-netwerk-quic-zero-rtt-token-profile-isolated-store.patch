@@ -1,0 +1,71 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 270/270] netwerk/protocol/http: partition QUIC 0-RTT early-data tokens per profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000270..4000270
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -28,4 +28,22 @@
+ #include "Http3Session.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedQuicZeroRttKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aOriginKey) {
++  nsCString partitioned;
++  partitioned.AssignLiteral("prism_quic_0rtt:");
++  partitioned.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aOriginKey.IsEmpty()) {
++    partitioned.Append('|');
++    partitioned.Append(aOriginKey);
++  }
++  return partitioned;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -296,5 +314,14 @@ nsresult Http3Session::Init(const nsHttpConnectionInfo* aConnInfo,
+   nsCString tokenKey;
+   aConnInfo->GetHashKey(tokenKey);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++      mZeroRttEnabled = false;
++      return NS_ERROR_PROXY_CONNECTION_REFUSED;
++    }
++    if (!profile->profile_id.empty()) {
++      tokenKey = BuildProfileIsolatedQuicZeroRttKey(*profile, tokenKey);
++    }
++  }
+   return InitSessionWithZeroRttStore(tokenKey, aConnInfo, aNetAddr, aSocketOut);
+ }
+diff --git a/netwerk/protocol/http/nsHttpConnectionMgr.cpp b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+index 3000370..4000370
+--- a/netwerk/protocol/http/nsHttpConnectionMgr.cpp
++++ b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+@@ -38,4 +38,5 @@
+ #include "nsHttpConnectionMgr.h"
+ #include "Http3Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+@@ -1640,5 +1641,11 @@ nsresult nsHttpConnectionMgr::StoreQuicZeroRttToken(
+   if (aToken.IsEmpty()) {
+     return NS_OK;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      nsCString scopedKey("prism_quic_0rtt:");
++      scopedKey.Append(profile->profile_id.data(), profile->profile_id.size());
++      scopedKey.Append('|');
++      scopedKey.Append(aOriginKey);
++      return StoreQuicZeroRttTokenInternal(scopedKey, aToken);
++    }
++  }
+   return StoreQuicZeroRttTokenInternal(aOriginKey, aToken);
+ }

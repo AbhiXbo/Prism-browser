@@ -1,0 +1,20 @@
+name: prism_studio
+description: Prism Browser v0.1.0 — Flutter Profile Manager for native C++20 prismd (Desktop: Windows/Linux/macOS; Mobile: Android native + iOS Profile/Vault Companion)
+publish_to: 'none'
+version: 0.1.0-alpha.88
+repository: https://github.com/riseofjambudvipa/Prism-browser
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+  flutter: '>=3.24.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

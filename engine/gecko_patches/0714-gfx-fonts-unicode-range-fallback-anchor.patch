@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 714/715] gfx/thebes: anchor CSS @font-face unicode-range fallback glyph probes against OS font leakage
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxUserFontSet.cpp b/gfx/thebes/gfxUserFontSet.cpp
+index 3000714..4000714
+--- a/gfx/thebes/gfxUserFontSet.cpp
++++ b/gfx/thebes/gfxUserFontSet.cpp
+@@ -26,4 +26,34 @@
+ #include "gfxUserFontSet.h"
+ #include "gfxPlatformFontList.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++[[nodiscard]] bool IsPrismUnicodeRangeFallbackAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsAllowedPrismFallbackVisibility(
++    FontVisibility aVisibility) noexcept {
++  return aVisibility <= FontVisibility::Base;
++}
++
++[[nodiscard]] bool IsUnicodeRangeExcludedProbe(
++    const gfxUserFontEntry* aEntry, uint32_t aCh) noexcept {
++  if (!aEntry) {
++    return true;
++  }
++  const gfxCharacterMap* unicodeRange = aEntry->GetUnicodeRangeMap();
++  if (!unicodeRange) {
++    return false;
++  }
++  return !unicodeRange->test(aCh);
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -924,8 +954,17 @@ void gfxUserFontFamily::FindFontForChar(GlobalFontMatch* aMatchData) {
+   for (uint32_t i = mAvailableFonts.Length(); i-- > 0;) {
+     auto* entry = static_cast<gfxUserFontEntry*>(mAvailableFonts[i].get());
++    if (IsPrismUnicodeRangeFallbackAnchorActive() &&
++        IsUnicodeRangeExcludedProbe(entry, aMatchData->mCh)) {
++      continue;
++    }
+     if (entry->CharacterInUnicodeRange(aMatchData->mCh)) {
++      gfxFontEntry* platformEntry = entry->GetPlatformFontEntry();
++      if (IsPrismUnicodeRangeFallbackAnchorActive() && platformEntry &&
++          !IsAllowedPrismFallbackVisibility(platformEntry->FamilyVisibility())) {
++        continue;
++      }
+       aMatchData->mBestMatch = entry;
+       return;
+     }
+   }
+ }
+diff --git a/gfx/thebes/gfxTextRun.cpp b/gfx/thebes/gfxTextRun.cpp
+index 3000814..4000814
+--- a/gfx/thebes/gfxTextRun.cpp
++++ b/gfx/thebes/gfxTextRun.cpp
+@@ -32,4 +32,32 @@
+ #include "gfxTextRun.h"
+ #include "gfxPlatformFontList.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++[[nodiscard]] bool ShouldBlockPrismUnicodeRangeOsFallback() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsPrismAnchoredFallbackFace(
++    const gfxFontEntry* aFace) noexcept {
++  if (!aFace) {
++    return false;
++  }
++  if (aFace->IsUserFont()) {
++    return true;
++  }
++  return aFace->FamilyVisibility() <= FontVisibility::Base;
++}
++
++[[nodiscard]] bool IsBlockedOsProbeCodepoint(uint32_t aCh) noexcept {
++  return aCh >= 0xE000u && aCh <= 0xF8FFu;
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -3184,6 +3212,18 @@ already_AddRefed<gfxFont> gfxFontGroup::FindFallbackFaceForChar(
+     gfxFontFamily* aFamily, uint32_t aCh, uint32_t aNextCh,
+     Script aRunScript) {
++  if (ShouldBlockPrismUnicodeRangeOsFallback()) {
++    if (IsBlockedOsProbeCodepoint(aCh)) {
++      return nullptr;
++    }
++    if (aFamily && aFamily->Visibility() > FontVisibility::Base) {
++      return nullptr;
++    }
++  }
+   RefPtr<gfxFont> fallback =
+       FindFallbackFaceForCharInternal(aFamily, aCh, aNextCh, aRunScript);
++  if (fallback && ShouldBlockPrismUnicodeRangeOsFallback() &&
++      !IsPrismAnchoredFallbackFace(fallback->GetFontEntry())) {
++    return nullptr;
++  }
+   return fallback.forget();
+ }

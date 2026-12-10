@@ -1,0 +1,76 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 350/350] device/gamepad+blink: enforce profile isolation guard on GamepadMonitor IPC and GamepadHapticActuator probes
+License: MIT OR Apache-2.0
+
+diff --git a/device/gamepad/gamepad_monitor.cc b/device/gamepad/gamepad_monitor.cc
+index a0002c8..b0002c8 100644
+--- a/device/gamepad/gamepad_monitor.cc
++++ b/device/gamepad/gamepad_monitor.cc
+@@ -16,4 +16,8 @@
+ #include "device/gamepad/gamepad_monitor.h"
+ #include "device/gamepad/gamepad_service.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/secondary/prism_battery_gamepad_speech.h"
++#include <cstdint>
++#include <utility>
+ 
+ namespace device {
+@@ -48,5 +52,15 @@ void GamepadMonitor::OnGamepadConnected(uint32_t index,
+   if (!gamepad_observer_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Suppress host HID gamepad connection IPC broadcasts under active
++    // profile isolation so attached controllers cannot correlate profiles.
++    const prism::fingerprint::GamepadSpoofer spoofer(
++        prism::fingerprint::GamepadSpoofPolicy::kEmptyFourSlots);
++    if (spoofer.ShouldSuppressConnectionEvents()) {
++      (void)profile;
++      return;
++    }
++  }
+   gamepad_observer_->GamepadConnected(index, gamepad);
+ }
+@@ -64,5 +78,14 @@ void GamepadMonitor::GamepadStartPolling(
+   if (is_started_) {
+     std::move(callback).Run(base::ReadOnlySharedMemoryRegion());
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::fingerprint::GamepadSpoofer spoofer(
++        prism::fingerprint::GamepadSpoofPolicy::kEmptyFourSlots);
++    if (spoofer.ShouldSuppressConnectionEvents()) {
++      (void)profile;
++      std::move(callback).Run(base::ReadOnlySharedMemoryRegion());
++      return;
++    }
++  }
+   is_started_ = true;
+diff --git a/third_party/blink/renderer/modules/gamepad/gamepad_haptic_actuator.cc b/third_party/blink/renderer/modules/gamepad/gamepad_haptic_actuator.cc
+index a0002c9..b0002c9 100644
+--- a/third_party/blink/renderer/modules/gamepad/gamepad_haptic_actuator.cc
++++ b/third_party/blink/renderer/modules/gamepad/gamepad_haptic_actuator.cc
+@@ -14,4 +14,7 @@
+ #include "third_party/blink/renderer/modules/gamepad/gamepad_haptic_actuator.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/secondary/prism_battery_gamepad_speech.h"
++#include <utility>
+ 
+ namespace blink {
+@@ -78,5 +81,15 @@ ScriptPromise<IDLString> GamepadHapticActuator::playEffect(
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLString>>(script_state);
+   auto promise = resolver->Promise();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::fingerprint::GamepadSpoofer spoofer(
++        prism::fingerprint::GamepadSpoofPolicy::kEmptyFourSlots);
++    if (spoofer.ShouldSuppressConnectionEvents()) {
++      (void)profile;
++      // Resolve deterministically as preempted without probing host actuators.
++      resolver->Resolve(String("preempted"));
++      return promise;
++    }
++  }
+   if (!IsSupportedEffectType(type)) {
+     resolver->Resolve(String("invalid-params"));

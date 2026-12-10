@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 505/505] dom/compression: coarsen CompressionStream and DecompressionStream chunk timing to mitigate side channels
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/compression/CompressionStream.cpp b/dom/compression/CompressionStream.cpp
+index 3000505..4000505
+--- a/dom/compression/CompressionStream.cpp
++++ b/dom/compression/CompressionStream.cpp
+@@ -20,4 +20,34 @@
+ #include "mozilla/dom/CompressionStream.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++
++namespace {
++
++constexpr double kPrismCompressionChunkQuantumMs = 4.0;
++constexpr double kPrismCompressionMaxPaceMs = 1000.0;
++constexpr size_t kPrismCompressionChunkCapBytes = 65536u;
++
++[[nodiscard]] bool IsPrismCompressionTimingGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double ComputePrismCompressionChunkDelayMs(
++    double aElapsedMs) noexcept {
++  if (!std::isfinite(aElapsedMs) || aElapsedMs <= 0.0) {
++    return kPrismCompressionChunkQuantumMs;
++  }
++  const double target =
++      std::ceil(aElapsedMs / kPrismCompressionChunkQuantumMs) *
++      kPrismCompressionChunkQuantumMs;
++  return std::clamp(target - aElapsedMs, 0.0, kPrismCompressionMaxPaceMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -148,5 +178,12 @@ void CompressionStream::ScheduleEncodedChunkRelease(
+     size_t aChunkBytes, double aEncodeElapsedMs) {
+   double releaseDelayMs = 0.0;
+   size_t pacedBytes = aChunkBytes;
++  if (IsPrismCompressionTimingGuardActive()) {
++    releaseDelayMs = ComputePrismCompressionChunkDelayMs(aEncodeElapsedMs);
++    pacedBytes = std::min(pacedBytes, kPrismCompressionChunkCapBytes);
++  } else if (ShouldResistFingerprinting(RFPTarget::ReduceTimerPrecision)) {
++    releaseDelayMs = nsRFPService::ReduceTimePrecisionAsMSecs(
++        aEncodeElapsedMs, 0.0, RTPCallerType::Normal);
++  }
+   EnqueueCompressedChunk(pacedBytes, releaseDelayMs);
+ }
+diff --git a/dom/compression/DecompressionStream.cpp b/dom/compression/DecompressionStream.cpp
+index 3000605..4000605
+--- a/dom/compression/DecompressionStream.cpp
++++ b/dom/compression/DecompressionStream.cpp
+@@ -20,4 +20,34 @@
+ #include "mozilla/dom/DecompressionStream.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++
++namespace {
++
++constexpr double kPrismDecompressionChunkQuantumMs = 4.0;
++constexpr double kPrismDecompressionMaxPaceMs = 1000.0;
++constexpr size_t kPrismDecompressionChunkCapBytes = 65536u;
++
++[[nodiscard]] bool IsPrismDecompressionTimingGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double ComputePrismDecompressionChunkDelayMs(
++    double aElapsedMs) noexcept {
++  if (!std::isfinite(aElapsedMs) || aElapsedMs <= 0.0) {
++    return kPrismDecompressionChunkQuantumMs;
++  }
++  const double target =
++      std::ceil(aElapsedMs / kPrismDecompressionChunkQuantumMs) *
++      kPrismDecompressionChunkQuantumMs;
++  return std::clamp(target - aElapsedMs, 0.0, kPrismDecompressionMaxPaceMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -152,5 +182,12 @@ void DecompressionStream::ScheduleDecodedChunkRelease(
+     size_t aChunkBytes, double aDecodeElapsedMs) {
+   double releaseDelayMs = 0.0;
+   size_t pacedBytes = aChunkBytes;
++  if (IsPrismDecompressionTimingGuardActive()) {
++    releaseDelayMs = ComputePrismDecompressionChunkDelayMs(aDecodeElapsedMs);
++    pacedBytes = std::min(pacedBytes, kPrismDecompressionChunkCapBytes);
++  } else if (ShouldResistFingerprinting(RFPTarget::ReduceTimerPrecision)) {
++    releaseDelayMs = nsRFPService::ReduceTimePrecisionAsMSecs(
++        aDecodeElapsedMs, 0.0, RTPCallerType::Normal);
++  }
+   EnqueueDecompressedChunk(pacedBytes, releaseDelayMs);
+ }

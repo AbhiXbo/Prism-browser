@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 323/325] layout/style: enforce CSS media query RFP bucket coherence with profile viewport bounds
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/MediaFeatures.cpp b/layout/style/MediaFeatures.cpp
+index 3000323..4000323
+--- a/layout/style/MediaFeatures.cpp
++++ b/layout/style/MediaFeatures.cpp
+@@ -36,4 +36,34 @@
+ #include "mozilla/MediaFeatures.h"
+ #include "nsPresContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++uint32_t QuantizePrismRfpBucket(uint32_t aValue, uint32_t aStep,
++                                uint32_t aMinVal, uint32_t aMaxVal) noexcept {
++  const uint32_t clamped = std::clamp<uint32_t>(aValue, aMinVal, aMaxVal);
++  const uint32_t bucketed = (clamped / aStep) * aStep;
++  return std::max<uint32_t>(aMinVal, bucketed);
++}
++
++void ResolvePrismMediaQueryRfpBucket(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint32_t aRawWidth, uint32_t aRawHeight,
++    uint32_t* aOutWidth, uint32_t* aOutHeight) noexcept {
++  const double dpr = (aProfile.dpr > 0.0) ? aProfile.dpr : 1.0;
++  const uint32_t maxCssW = std::max<uint32_t>(
++      400U, static_cast<uint32_t>(
++                std::floor(static_cast<double>(aProfile.screen_width) / dpr)));
++  const uint32_t maxCssH = std::max<uint32_t>(
++      300U, static_cast<uint32_t>(
++                std::floor(static_cast<double>(aProfile.screen_height) / dpr)));
++  *aOutWidth = QuantizePrismRfpBucket(aRawWidth, 200U, 200U, maxCssW);
++  *aOutHeight = QuantizePrismRfpBucket(aRawHeight, 100U, 100U, maxCssH);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -264,4 +294,16 @@ nsSize Gecko_MediaFeatures_GetDeviceSize(const Document* aDocument) {
+   MOZ_ASSERT(aDocument);
+   nsSize rawSize = ComputeDeviceSizeInAppUnits(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->screen_width > 0 && profile->screen_height > 0) {
++      uint32_t bucketW = 0;
++      uint32_t bucketH = 0;
++      ResolvePrismMediaQueryRfpBucket(
++          *profile, static_cast<uint32_t>(rawSize.width / AppUnitsPerCSSPixel()),
++          static_cast<uint32_t>(rawSize.height / AppUnitsPerCSSPixel()),
++          &bucketW, &bucketH);
++      return nsSize(bucketW * AppUnitsPerCSSPixel(),
++                    bucketH * AppUnitsPerCSSPixel());
++    }
++  }
+   return rawSize;
+ }
+@@ -312,4 +354,15 @@ float Gecko_MediaFeatures_GetAspectRatio(const Document* aDocument) {
+   MOZ_ASSERT(aDocument);
+   nsSize viewport = ComputeViewportSizeInAppUnits(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->screen_width > 0 && profile->screen_height > 0) {
++      uint32_t bucketW = 0;
++      uint32_t bucketH = 0;
++      ResolvePrismMediaQueryRfpBucket(
++          *profile, static_cast<uint32_t>(viewport.width / AppUnitsPerCSSPixel()),
++          static_cast<uint32_t>(viewport.height / AppUnitsPerCSSPixel()),
++          &bucketW, &bucketH);
++      return static_cast<float>(bucketW) / static_cast<float>(bucketH);
++    }
++  }
+   return ComputeAspectRatioFromSize(viewport);
+ }
+diff --git a/layout/style/MediaQueryList.cpp b/layout/style/MediaQueryList.cpp
+index 3000423..4000423
+--- a/layout/style/MediaQueryList.cpp
++++ b/layout/style/MediaQueryList.cpp
+@@ -22,4 +22,6 @@
+ #include "mozilla/dom/MediaQueryList.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -168,5 +170,13 @@ bool MediaQueryList::EvaluateMatches() {
+   if (!mDocument || !mMediaList) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const uint32_t stepWidth = 200U;
++      const uint32_t stepHeight = 100U;
++      return EvaluateMediaListWithRfpBuckets(
++          mDocument, mMediaList, stepWidth, stepHeight);
++    }
++  }
+   return EvaluateMediaListInternal(mDocument, mMediaList);
+ }

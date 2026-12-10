@@ -1,0 +1,116 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 524/525] docshell: enforce cross-site and profile-boundary BFCache eviction guard
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/docshell/shistory/nsSHEntryShared.cpp b/docshell/shistory/nsSHEntryShared.cpp
+index 3000524..4000524
+--- a/docshell/shistory/nsSHEntryShared.cpp
++++ b/docshell/shistory/nsSHEntryShared.cpp
+@@ -26,4 +26,35 @@
+ #include "nsSHEntryShared.h"
+ #include "nsIContentViewer.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoCString BuildPrismBfcacheScopeKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_bfcache:");
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  return key;
++}
++
++[[nodiscard]] bool IsBfcachePartitionMissing(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++         aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -214,6 +245,21 @@ void nsSHEntryShared::SetContentViewer(nsIContentViewer* aViewer) {
+   if (!aViewer) {
+     DropPresentationState();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const OriginAttributes oa = aViewer->GetDocumentOriginAttributes();
++      if (IsBfcachePartitionMissing(oa)) {
++        DropPresentationState();
++        return;
++      }
++      const nsAutoCString nextScope = BuildPrismBfcacheScopeKey(*profile, oa);
++      if (!mPrismBfcacheScopeKey.IsEmpty() &&
++          mPrismBfcacheScopeKey != nextScope) {
++        DropPresentationState();
++      }
++      mPrismBfcacheScopeKey.Assign(nextScope);
++    }
++  }
+   mContentViewer = aViewer;
+ }
+diff --git a/docshell/base/nsDocShell.cpp b/docshell/base/nsDocShell.cpp
+index 3000624..4000624
+--- a/docshell/base/nsDocShell.cpp
++++ b/docshell/base/nsDocShell.cpp
+@@ -58,4 +58,26 @@
+ #include "nsDocShell.h"
+ #include "nsSHEntryShared.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldEvictBfcacheOnNavigation(
++    const mozilla::OriginAttributes& aCurrentAttrs,
++    const mozilla::OriginAttributes& aTargetAttrs,
++    bool aIsCrossSiteNavigation) noexcept {
++  if (aIsCrossSiteNavigation) {
++    return true;
++  }
++  if (aCurrentAttrs.mFirstPartyDomain.IsEmpty() &&
++      aCurrentAttrs.mPartitionKey.IsEmpty()) {
++    return true;
++  }
++  return aCurrentAttrs.mFirstPartyDomain != aTargetAttrs.mFirstPartyDomain ||
++         aCurrentAttrs.mPartitionKey != aTargetAttrs.mPartitionKey ||
++         aCurrentAttrs.mPrivateBrowsingId != aTargetAttrs.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -6420,4 +6442,17 @@ bool nsDocShell::CanSavePresentation(uint32_t aLoadType,
+                                        nsIRequest* aNewRequest,
+                                        Document* aNewDocument) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const OriginAttributes currentAttrs = GetOriginAttributes();
++      const OriginAttributes targetAttrs =
++          aNewDocument ? aNewDocument->NodePrincipal()->OriginAttributesRef()
++                       : OriginAttributes();
++      const bool isCrossSite = IsCrossSiteNavigation(aNewRequest, aNewDocument);
++      if (ShouldEvictBfcacheOnNavigation(currentAttrs, targetAttrs, isCrossSite)) {
++        EvictAllContentViewers();
++        return false;
++      }
++    }
++  }
+   return CanSavePresentationInternal(aLoadType, aNewRequest, aNewDocument);
+ }

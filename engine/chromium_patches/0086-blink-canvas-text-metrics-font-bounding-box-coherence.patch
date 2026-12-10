@@ -1,0 +1,62 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 86/90] blink/canvas: enforce TextMetrics fontBoundingBoxAscent/Descent and baseline coherence per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/html/canvas/text_metrics.cc b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
+index a00009f..b00009f 100644
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.cc
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
+@@ -36,4 +36,6 @@
+ #include "third_party/blink/renderer/core/html/canvas/text_metrics.h"
+ #include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -234,6 +236,24 @@ void TextMetrics::Update(const Font& font,
+     if (actual_bounding_box_right_ < -actual_bounding_box_left_) {
+       actual_bounding_box_right_ = -actual_bounding_box_left_;
+     }
++    const double font_ascent_delta = prism::fonts::ComputeSubpixelDelta(
++        key, /*metric_channel=*/8u, prism::fonts::kDefaultMaxPerturbationPx);
++    const double font_descent_delta = prism::fonts::ComputeSubpixelDelta(
++        key, /*metric_channel=*/9u, prism::fonts::kDefaultMaxPerturbationPx);
++    EnforceFontBoundingBoxCoherenceForPrism(font_ascent_delta,
++                                            font_descent_delta);
++    if (font_bounding_box_ascent_ < actual_bounding_box_ascent_) {
++      font_bounding_box_ascent_ = actual_bounding_box_ascent_;
++    }
++    if (font_bounding_box_descent_ < actual_bounding_box_descent_) {
++      font_bounding_box_descent_ = actual_bounding_box_descent_;
++    }
++    const double total_font_height =
++        std::max(1.0, font_bounding_box_ascent_ + font_bounding_box_descent_);
++    em_height_ascent_ =
++        std::clamp(em_height_ascent_, 0.0, total_font_height);
++    em_height_descent_ =
++        std::clamp(em_height_descent_, 0.0, total_font_height);
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/html/canvas/text_metrics.h b/third_party/blink/renderer/core/html/canvas/text_metrics.h
+index a0000a0..b0000a0 100644
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.h
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.h
+@@ -84,6 +84,17 @@ class CORE_EXPORT TextMetrics final : public ScriptWrappable {
+   void AdjustSubpixelKerningWidthForPrism(double delta_px) {
+     if (width_ + delta_px >= 0.0) {
+       width_ += delta_px;
+     }
+   }
+ 
++  void EnforceFontBoundingBoxCoherenceForPrism(double ascent_delta,
++                                               double descent_delta) {
++    if (font_bounding_box_ascent_ + ascent_delta >= 0.0) {
++      font_bounding_box_ascent_ += ascent_delta;
++    }
++    if (font_bounding_box_descent_ + descent_delta >= 0.0) {
++      font_bounding_box_descent_ += descent_delta;
++    }
++    alphabetic_baseline_ = 0.0;
++  }
++

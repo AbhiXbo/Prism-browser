@@ -1,0 +1,150 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 782/785] dom/media/webrtc: coarsen RTCDtlsTransport state-change dispatch and DTLS handshake retransmission timing under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsapi/RTCDtlsTransport.cpp b/dom/media/webrtc/jsapi/RTCDtlsTransport.cpp
+index 3000782..4000782
+--- a/dom/media/webrtc/jsapi/RTCDtlsTransport.cpp
++++ b/dom/media/webrtc/jsapi/RTCDtlsTransport.cpp
+@@ -18,4 +18,51 @@
+ #include "RTCDtlsTransport.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismDtlsStateDefaultQuantumMs = 16u;
++constexpr uint32_t kPrismDtlsStateRfpQuantumMs = 50u;
++constexpr uint32_t kPrismDtlsStateProxyQuantumMs = 100u;
++constexpr uint32_t kPrismDtlsStateMaxDelayMs = 250u;
++
++[[nodiscard]] bool ResolvePrismDtlsStateCoarsenQuantumMs(
++    bool aRfpEnabled, uint32_t& aOutQuantumMs) noexcept {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile ||
++      (profile->profile_id.empty() && profile->anchor_id.empty())) {
++    if (!aRfpEnabled) {
++      return false;
++    }
++    aOutQuantumMs = kPrismDtlsStateRfpQuantumMs;
++    return true;
++  }
++  if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kProxyOnly ||
++      profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisableNonProxiedUdp) {
++    aOutQuantumMs = aRfpEnabled ? kPrismDtlsStateProxyQuantumMs
++                                : kPrismDtlsStateRfpQuantumMs;
++    return true;
++  }
++  aOutQuantumMs = aRfpEnabled ? kPrismDtlsStateRfpQuantumMs
++                              : kPrismDtlsStateDefaultQuantumMs;
++  return true;
++}
++
++[[nodiscard]] uint32_t ComputePrismDtlsStateDispatchDelayMs(
++    double aElapsedMs, uint32_t aQuantumMs) noexcept {
++  if (!std::isfinite(aElapsedMs) || aElapsedMs < 0.0 || aQuantumMs == 0u) {
++    return 0u;
++  }
++  const double q = static_cast<double>(aQuantumMs);
++  const double nextBucket = std::ceil(aElapsedMs / q) * q;
++  const double delta = std::clamp(nextBucket - aElapsedMs, 0.0,
++                                  static_cast<double>(kPrismDtlsStateMaxDelayMs));
++  return static_cast<uint32_t>(std::nearbyint(delta));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,6 +159,20 @@ void RTCDtlsTransport::UpdateState(RTCDtlsTransportState aState) {
+   if (mState == aState) {
+     return;
+   }
+   mState = aState;
++  uint32_t quantumMs = 0u;
++  const bool rfpEnabled =
++      nsContentUtils::ShouldResistFingerprinting(GetOwnerGlobal(),
++                                                 RFPTarget::WebRTCTiming);
++  if (ResolvePrismDtlsStateCoarsenQuantumMs(rfpEnabled, quantumMs)) {
++    const double nowMs =
++        (TimeStamp::Now() - TimeStamp::ProcessCreation()).ToMilliseconds();
++    const uint32_t delayMs =
++        ComputePrismDtlsStateDispatchDelayMs(nowMs, quantumMs);
++    if (delayMs > 0u) {
++      ScheduleStateChangeEventWithDelay(delayMs);
++      return;
++    }
++  }
+   DispatchTrustedEvent(u"statechange"_ns);
+ }
+diff --git a/dom/media/webrtc/transport/transportlayerdtls.cpp b/dom/media/webrtc/transport/transportlayerdtls.cpp
+index 3000782..4000782
+--- a/dom/media/webrtc/transport/transportlayerdtls.cpp
++++ b/dom/media/webrtc/transport/transportlayerdtls.cpp
+@@ -28,4 +28,43 @@
+ #include "transportlayerdtls.h"
+ #include "logging.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismDtlsTimerMinMs = 50u;
++constexpr uint32_t kPrismDtlsTimerQuantumMs = 25u;
++constexpr uint32_t kPrismDtlsTimerMaxMs = 2000u;
++
++[[nodiscard]] bool IsPrismDtlsTransportTimerGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t CoarsenPrismDtlsRetransmitTimeoutMs(
++    uint32_t aRawTimeoutMs) noexcept {
++  const uint32_t clamped =
++      std::clamp(aRawTimeoutMs, kPrismDtlsTimerMinMs, kPrismDtlsTimerMaxMs);
++  const uint32_t remainder = clamped % kPrismDtlsTimerQuantumMs;
++  if (remainder == 0u) {
++    return clamped;
++  }
++  const uint32_t rounded = clamped + (kPrismDtlsTimerQuantumMs - remainder);
++  return std::min(rounded, kPrismDtlsTimerMaxMs);
++}
++
++[[nodiscard]] bool ShouldCoarsenDtlsStateTransition(
++    mozilla::TransportLayer::State aOldState,
++    mozilla::TransportLayer::State aNewState) noexcept {
++  return aOldState != aNewState &&
++         (aNewState == mozilla::TransportLayer::TS_CONNECTING ||
++          aNewState == mozilla::TransportLayer::TS_OPEN ||
++          aNewState == mozilla::TransportLayer::TS_CLOSED);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1068,7 +1107,10 @@ void TransportLayerDtls::CheckTimer() {
+   PRIntervalTime timeout = 0;
+   SECStatus rv = DTLS_GetHandshakeTimeout(ssl_fd_.get(), &timeout);
+   if (rv == SECSuccess) {
+     uint32_t timeoutMs = PR_IntervalToMilliseconds(timeout);
++    if (IsPrismDtlsTransportTimerGuardActive()) {
++      timeoutMs = CoarsenPrismDtlsRetransmitTimeoutMs(timeoutMs);
++    }
+     timer_->InitWithNamedFuncCallback(TimerCallback, this, timeoutMs,
+                                       nsITimer::TYPE_ONE_SHOT,
+                                       "TransportLayerDtls::CheckTimer");
+@@ -1114,3 +1156,8 @@ void TransportLayerDtls::SetState(State aState, const char* aFile, int aLine) {
+   const State previousState = state_;
++  if (IsPrismDtlsTransportTimerGuardActive() &&
++      ShouldCoarsenDtlsStateTransition(previousState, aState)) {
++    last_state_transition_ms_ =
++        CoarsenPrismDtlsRetransmitTimeoutMs(last_state_transition_ms_);
++  }
+   TransportLayer::SetState(aState, aFile, aLine);
+ }

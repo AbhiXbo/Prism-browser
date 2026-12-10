@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 158/160] blink/webgl2: enforce WebGL2RenderingContext::getSupportedExtensions profile-anchored extension list
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000130..b000130 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -38,5 +38,8 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -2710,5 +2713,27 @@ std::optional<Vector<String>> WebGL2RenderingContextBase::getSupportedExtensions() {
+   if (isContextLost()) {
+     return std::nullopt;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto gpu_profile =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::webgl2::GpuProfile::kAmdRadvLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++            : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++    const prism::webgl2::WebGL2ShaderPrecision precision(gpu_profile);
++    if (precision.ValidateCoherence()) {
++      const auto allowlist = precision.GetSupportedExtensions();
++      Vector<String> anchored_extensions;
++      anchored_extensions.ReserveInitialCapacity(
++          static_cast<wtf_size_t>(allowlist.size()));
++      for (const std::string_view ext_name : allowlist) {
++        anchored_extensions.push_back(
++            String::FromUTF8(ext_name.data(), ext_name.size()));
++      }
++      return anchored_extensions;
++    }
++  }
+   return WebGLRenderingContextBase::getSupportedExtensions();
+ }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a000131..b000131 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -68,5 +68,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_extension.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
+ 
+ namespace blink {
+ 
+@@ -3492,5 +3494,22 @@ bool WebGLRenderingContextBase::ExtensionEnabled(WebGLExtensionName name) const {
+   if (isContextLost()) {
+     return false;
+   }
++  if (IsWebGL2()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const auto gpu_profile =
++          (profile->os_family_enum == prism::OsFamily::kMacOS)
++              ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++          : (profile->os_family_enum == prism::OsFamily::kLinux)
++              ? prism::webgl2::GpuProfile::kAmdRadvLinux
++          : (profile->os_family_enum == prism::OsFamily::kAndroid)
++              ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++              : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++      const prism::webgl2::WebGL2ShaderPrecision precision(gpu_profile);
++      const char* ext_str = ExtensionNameToString(name);
++      if (ext_str && !precision.IsExtensionSupported(ext_str)) {
++        return false;
++      }
++    }
++  }
+   return extension_enabled_[name];
+ }

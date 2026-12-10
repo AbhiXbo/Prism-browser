@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 701/705] blink/canvas: enforce deterministic OffscreenCanvas::convertToBlob encoding and strip metadata chunks
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+index a000701..b000701
+--- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+@@ -24,4 +24,8 @@
+ #include "third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.h"
+ #include "third_party/blink/renderer/platform/image-encoders/image_encoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -520,6 +524,30 @@ bool CanvasAsyncBlobCreator::EncodeImageForConvertToBlob(
+     const double& quality) {
+   DCHECK(encoded_image_);
+   double effective_quality = quality;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Canonicalize lossy encoding quality onto a deterministic 0.01 grid
++      // within [0.0, 1.0] so OffscreenCanvas::convertToBlob produces identical
++      // quantization tables across host platforms and floating-point paths.
++      constexpr double kDefaultLossyQuality = 0.92;
++      constexpr double kQualitySteps = 100.0;
++      if (!std::isfinite(effective_quality) || effective_quality < 0.0 ||
++          effective_quality > 1.0) {
++        effective_quality = kDefaultLossyQuality;
++      } else {
++        effective_quality =
++            std::floor(effective_quality * kQualitySteps + 0.5) / kQualitySteps;
++      }
++      // Strip non-sRGB ICC color profiles from the source pixmap before
++      // encoding so display gamut metadata never leaks into Blob bytes.
++      if (src_data_.colorSpace() && !src_data_.colorSpace()->isSRGB()) {
++        SkImageInfo canonical_info =
++            src_data_.info().makeColorSpace(SkColorSpace::MakeSRGB());
++        src_data_ = SkPixmap(canonical_info, src_data_.addr(),
++                             src_data_.rowBytes());
++      }
++    }
++  }
+   return ImageEncoder::Encode(encoded_image_.get(), src_data_, mime_type_,
+                               effective_quality);
+ }
+
+diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc b/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
+index a000702..b000702
+--- a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
++++ b/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/platform/image-encoders/image_encoder.h"
+ #include "third_party/skia/include/encode/SkPngEncoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -84,6 +87,22 @@ bool ImageEncoder::Encode(Vector<unsigned char>* dst,
+                           const SkPngEncoder::Options& options) {
+   SkPngEncoder::Options effective_options = options;
+   SkPixmap effective_src = src;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce deterministic PNG filter selection, fixed zlib compression
++      // level, and empty ancillary text/metadata chunks so convertToBlob output
++      // is bit-reproducible and stripped of host ICC/gamma metadata.
++      effective_options.fFilterFlags = SkPngEncoder::FilterFlag::kSub;
++      effective_options.fZLibLevel = 6;
++      effective_options.fComments = nullptr;
++      if (effective_src.colorSpace() && !effective_src.colorSpace()->isSRGB()) {
++        SkImageInfo stripped_info =
++            effective_src.info().makeColorSpace(SkColorSpace::MakeSRGB());
++        effective_src = SkPixmap(stripped_info, effective_src.addr(),
++                                 effective_src.rowBytes());
++      }
++    }
++  }
+   VectorWStream dst_stream(dst);
+   return SkPngEncoder::Encode(&dst_stream, effective_src, effective_options);
+ }

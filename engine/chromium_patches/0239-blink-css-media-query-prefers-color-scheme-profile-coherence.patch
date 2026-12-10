@@ -1,0 +1,75 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 239/240] blink/css: enforce CSS prefers-color-scheme media query and MediaValues profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index a0001d2..b0001d2 100644
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ #include "third_party/blink/public/common/css/forced_colors.h"
++#include "prism/keyboard_css/prism_keyboard_css_color.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -372,5 +374,25 @@ mojom::blink::PreferredColorScheme MediaValues::CalculatePreferredColorScheme(
+     LocalFrame* frame) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::keyboard_css::ProfileConfig cfg;
++    cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                 ? prism::keyboard_css::TargetOS::kMacOS
++                 : (profile->os_family_enum == prism::OsFamily::kLinux
++                        ? prism::keyboard_css::TargetOS::kLinux
++                        : prism::keyboard_css::TargetOS::kWindows);
++    cfg.locale = profile->locale.empty() ? "en-US" : profile->locale;
++    cfg.seed = profile->canvas_seed;
++    // Coherent with Sec-CH-Prefers-Color-Scheme wire token derived from rects_seed.
++    const bool prefer_dark = ((profile->rects_seed & 1ULL) != 0ULL);
++    cfg.color_scheme = prefer_dark
++                           ? prism::keyboard_css::ColorScheme::kDark
++                           : prism::keyboard_css::ColorScheme::kLight;
++    const auto mq = prism::keyboard_css::SynthesizeMediaQueries(cfg);
++    return (mq.color_scheme == prism::keyboard_css::ColorScheme::kDark)
++               ? mojom::blink::PreferredColorScheme::kDark
++               : mojom::blink::PreferredColorScheme::kLight;
++  }
+   if (!frame || !frame->GetDocument()) {
+     return mojom::blink::PreferredColorScheme::kLight;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a0001d3..b0001d3 100644
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/keyboard_css/prism_keyboard_css_color.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -84,4 +86,23 @@ MediaValuesCached::MediaValuesCachedData::MediaValuesCachedData(
+     preferred_color_scheme =
+         MediaValues::CalculatePreferredColorScheme(frame);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      prism::keyboard_css::ProfileConfig cfg;
++      cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                   ? prism::keyboard_css::TargetOS::kMacOS
++                   : (profile->os_family_enum == prism::OsFamily::kLinux
++                          ? prism::keyboard_css::TargetOS::kLinux
++                          : prism::keyboard_css::TargetOS::kWindows);
++      cfg.locale = profile->locale.empty() ? "en-US" : profile->locale;
++      cfg.seed = profile->canvas_seed;
++      const bool prefer_dark = ((profile->rects_seed & 1ULL) != 0ULL);
++      cfg.color_scheme = prefer_dark
++                             ? prism::keyboard_css::ColorScheme::kDark
++                             : prism::keyboard_css::ColorScheme::kLight;
++      const auto mq = prism::keyboard_css::SynthesizeMediaQueries(cfg);
++      preferred_color_scheme =
++          (mq.color_scheme == prism::keyboard_css::ColorScheme::kDark)
++              ? mojom::blink::PreferredColorScheme::kDark
++              : mojom::blink::PreferredColorScheme::kLight;
++    }
+   }
+ }

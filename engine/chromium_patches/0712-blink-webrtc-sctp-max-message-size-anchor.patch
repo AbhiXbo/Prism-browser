@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 712/715] blink/webrtc: anchor SCTP maxMessageSize across SctpTransportProxy and JsepTransportController
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/adapters/sctp_transport_proxy.cc b/third_party/blink/renderer/modules/peerconnection/adapters/sctp_transport_proxy.cc
+index a000713..b000713
+--- a/third_party/blink/renderer/modules/peerconnection/adapters/sctp_transport_proxy.cc
++++ b/third_party/blink/renderer/modules/peerconnection/adapters/sctp_transport_proxy.cc
+@@ -14,4 +14,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/adapters/sctp_transport_proxy.h"
+ #include "third_party/webrtc/api/sctp_transport_interface.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -86,5 +89,32 @@ void SctpTransportProxy::OnStateChange(
+     webrtc::SctpTransportInformation info) {
+   DCHECK(proxy_thread_->BelongsToCurrentThread());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++        info = webrtc::SctpTransportInformation(
++            webrtc::SctpTransportState::kClosed);
++      } else {
++        // Anchor SctpTransportInformation.MaxMessageSize at the media-thread
++        // proxy boundary so RTCSctpTransport.maxMessageSize reflects the
++        // active Prism OS profile ceiling rather than host usrsctp defaults.
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const double canonical_max_msg = is_mobile ? 65536.0 : 262144.0;
++        std::optional<double> anchored_max_msg = info.MaxMessageSize();
++        if (anchored_max_msg.has_value()) {
++          if (!std::isfinite(*anchored_max_msg) || *anchored_max_msg <= 0.0) {
++            anchored_max_msg = 0.0;
++          } else {
++            anchored_max_msg = std::min(*anchored_max_msg, canonical_max_msg);
++          }
++        }
++        info = webrtc::SctpTransportInformation(
++            info.state(), info.dtls_transport(), anchored_max_msg,
++            info.MaxChannels());
++      }
++    }
++  }
+   PostCrossThreadTask(
+       *host_thread_, FROM_HERE,
+       CrossThreadBindOnce(&Delegate::OnStateChange, delegate_, info));
+
+diff --git a/third_party/webrtc/pc/jsep_transport_controller.cc b/third_party/webrtc/pc/jsep_transport_controller.cc
+index a000714..b000714
+--- a/third_party/webrtc/pc/jsep_transport_controller.cc
++++ b/third_party/webrtc/pc/jsep_transport_controller.cc
+@@ -28,4 +28,7 @@
+ #include "pc/jsep_transport_controller.h"
+ #include "pc/sctp_transport.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace webrtc {
+@@ -1148,4 +1151,21 @@ RTCError JsepTransportController::ApplyDescription_n(
+     int max_message_size = sctp_desc->max_message_size();
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Clamp negotiated SDP a=max-message-size to the canonical Prism
++        // profile ceiling before configuring the underlying SCTP transport.
++        if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++          max_message_size = 0;
++        } else {
++          const bool is_mobile =
++              profile->os_family_enum == prism::OsFamily::kAndroid ||
++              profile->os_family_enum == prism::OsFamily::kIOS;
++          const int canonical_max_msg = is_mobile ? 65536 : 262144;
++          if (max_message_size <= 0 || max_message_size > canonical_max_msg) {
++            max_message_size = canonical_max_msg;
++          }
++        }
++      }
++    }
+     sctp_transport->SetMaxMessageSize(max_message_size);
+   }
+ }

@@ -1,0 +1,64 @@
+{
+  "anchor_id": "macos-15-m2",
+  "os_family": "macos",
+  "os_version": "15.1.0",
+  "platform": "MacIntel",
+  "architecture": "arm",
+  "bitness": "64",
+  "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+  "sec_ch_ua": "\"Chromium\";v=\"159\", \"Google Chrome\";v=\"159\", \"Not_A Brand\";v=\"24\"",
+  "sec_ch_ua_platform": "\"macOS\"",
+  "sec_ch_ua_platform_version": "\"15.1.0\"",
+  "webgl_vendor": "Google Inc. (Apple)",
+  "webgl_renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+  "graphics_backend": "metal",
+  "cpu_cores": 10,
+  "device_memory_gb": 8,
+  "screen_width": 2560,
+  "screen_height": 1600,
+  "dpr": 2.0,
+  "audio_sample_rate": 48000,
+  "max_touch_points": 0,
+  "languages": [
+    "en-US",
+    "en"
+  ],
+  "locale": "en-US",
+  "timezone": "America/New_York",
+  "webrtc_policy": "disable_non_proxied_udp",
+  "canvas_seed": 7495437294007749091,
+  "audio_seed": 3704689200008671930,
+  "rects_seed": 5661585179931726689,
+  "fonts": [
+    "San Francisco",
+    "Helvetica Neue",
+    "Menlo",
+    "Arial",
+    "Times",
+    "Avenir",
+    "Geneva"
+  ],
+  "native_cpp_enforcement": true,
+  "label": "macOS 15 \u00b7 Apple Silicon M2 (Metal)",
+  "corpus_schema_version": "0.0.1-alpha-b12",
+  "tls_ja4_profile": "t13d1516h2_macos_arm",
+  "webgpu_adapter": {
+    "backend": "metal",
+    "vendor": "Google Inc. (Apple)",
+    "architecture": "arm",
+    "max_texture_dimension_2d": 16384
+  },
+  "audio_fingerprint": {
+    "sample_rate": 48000,
+    "max_channel_count": 2,
+    "base_latency": 0.005333333333333333
+  },
+  "client_hints": {
+    "sec_ch_ua": "\"Chromium\";v=\"159\", \"Google Chrome\";v=\"159\", \"Not_A Brand\";v=\"24\"",
+    "sec_ch_ua_platform": "\"macOS\"",
+    "sec_ch_ua_platform_version": "\"15.1.0\"",
+    "sec_ch_ua_arch": "\"arm\"",
+    "sec_ch_ua_bitness": "\"64\"",
+    "sec_ch_ua_mobile": "?0"
+  }
+}

@@ -1,0 +1,107 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 706/710] dom/media/webaudio: quantize DynamicsCompressorNode::Reduction dB readout and compressor metering under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/DynamicsCompressorNode.cpp b/dom/media/webaudio/DynamicsCompressorNode.cpp
+index 3000706..4000706
+--- a/dom/media/webaudio/DynamicsCompressorNode.cpp
++++ b/dom/media/webaudio/DynamicsCompressorNode.cpp
+@@ -26,4 +26,42 @@
+ #include "DynamicsCompressorNode.h"
+ #include "AudioNodeEngine.h"
++#include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismCompressorMeterMinDb = -30.0f;
++constexpr float kPrismCompressorMeterMaxDb = 0.0f;
++constexpr double kPrismCompressorDefaultDbQuantum = 32.0;
++constexpr double kPrismCompressorRfpDbQuantum = 8.0;
++constexpr float kPrismCompressorZeroEps = 1.0e-24f;
++
++[[nodiscard]] bool IsPrismCompressorReductionQuantizeActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismCompressorReductionDb(
++    float aRawDb, bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawDb) || aRawDb >= 0.0f ||
++      std::fabs(aRawDb) < kPrismCompressorZeroEps) {
++    return 0.0f;
++  }
++  const float clamped =
++      std::clamp(aRawDb, kPrismCompressorMeterMinDb, kPrismCompressorMeterMaxDb);
++  const double quantum =
++      aRfpEnabled ? kPrismCompressorRfpDbQuantum : kPrismCompressorDefaultDbQuantum;
++  const double snapped =
++      std::nearbyint(static_cast<double>(clamped) * quantum) / quantum;
++  const float out = static_cast<float>(
++      std::clamp(snapped, static_cast<double>(kPrismCompressorMeterMinDb), 0.0));
++  return out == 0.0f ? 0.0f : out;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -194,2 +232,7 @@ void DynamicsCompressorNode::SetReduction(float aReduction) {
++  const bool rfp = Context() && Context()->ShouldResistFingerprinting();
++  if (rfp || IsPrismCompressorReductionQuantizeActive()) {
++    mReduction = QuantizePrismCompressorReductionDb(aReduction, rfp);
++    return;
++  }
+   mReduction = aReduction;
+ }
+diff --git a/dom/media/webaudio/blink/DynamicsCompressor.cpp b/dom/media/webaudio/blink/DynamicsCompressor.cpp
+index 3000806..4000806
+--- a/dom/media/webaudio/blink/DynamicsCompressor.cpp
++++ b/dom/media/webaudio/blink/DynamicsCompressor.cpp
+@@ -20,4 +20,32 @@
+ #include "DynamicsCompressor.h"
+ #include <algorithm>
++#include <cmath>
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++constexpr float kPrismBlinkCompressorMinDb = -30.0f;
++constexpr double kPrismBlinkCompressorDbGrid = 32.0;
++
++[[nodiscard]] bool ShouldQuantizePrismBlinkMetering() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float SnapPrismBlinkReductionDb(float aGainDb) noexcept {
++  if (!std::isfinite(aGainDb) || aGainDb >= 0.0f) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aGainDb, kPrismBlinkCompressorMinDb, 0.0f);
++  const double snapped =
++      std::nearbyint(static_cast<double>(clamped) * kPrismBlinkCompressorDbGrid) /
++      kPrismBlinkCompressorDbGrid;
++  const float out = static_cast<float>(snapped);
++  return out == 0.0f ? 0.0f : out;
++}
++
++}  // namespace
+ 
+ namespace WebCore {
+@@ -148,5 +176,8 @@ float DynamicsCompressor::ParameterValue(unsigned aParameterID) {
+     case kParamReduction:
+-      return mCompressor.MeteringGain();
++      if (ShouldQuantizePrismBlinkMetering()) {
++        return SnapPrismBlinkReductionDb(mCompressor.MeteringGain());
++      }
++      return mCompressor.MeteringGain();
+     default:
+       return 0.0f;
+   }

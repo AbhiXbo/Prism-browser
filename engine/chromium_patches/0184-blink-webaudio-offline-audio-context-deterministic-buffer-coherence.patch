@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 184/185] blink/webaudio: enforce OfflineAudioContext deterministic native buffer rendering coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index a000164..b000164 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -28,5 +28,10 @@
+ #include "third_party/blink/renderer/modules/webaudio/offline_audio_context.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_buffer.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <span>
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -264,4 +269,42 @@ void OfflineAudioContext::HandlePostRenderTasks() {
+   DCHECK(IsMainThread());
++  if (rendered_buffer_) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const std::string& scope_id = !profile->profile_id.empty()
++                                        ? profile->profile_id
++                                        : profile->anchor_id;
++      const unsigned num_channels = rendered_buffer_->numberOfChannels();
++      const double canonical_rate =
++          (profile->os_family_enum == prism::OsFamily::kIOS) ? 44100.0
++                                                             : 48000.0;
++      prism::audio::AudioFarbler farbler;
++      for (unsigned ch = 0; ch < num_channels; ++ch) {
++        NotShared<DOMFloat32Array> channel =
++            rendered_buffer_->getChannelData(ch);
++        if (!channel || channel->length() == 0) {
++          continue;
++        }
++        float* samples = channel->Data();
++        const size_t len = channel->length();
++        for (size_t i = 0; i < len; ++i) {
++          const float s = samples[i];
++          if (!std::isfinite(s) || std::fabs(s) < 1e-30f) {
++            samples[i] = 0.0f;
++          }
++        }
++        const std::uint64_t seed =
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->audio_seed, prism::seed_domain::kWebAudio,
++                static_cast<std::uint64_t>(ch));
++        prism::audio::FarbleContext ctx{
++            .profile_seed = seed,
++            .origin = scope_id,
++            .sample_rate = canonical_rate,
++            .channel_index = static_cast<std::uint32_t>(ch),
++        };
++        farbler.FarbleChannelData(std::span<float>(samples, len), ctx, 0u);
++      }
++    }
++  }
+   if (complete_resolver_) {
+     complete_resolver_->Resolve(rendered_buffer_);
+   }
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
+index a000165..b000165 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
+@@ -22,5 +22,8 @@
+ #include "third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.h"
+ #include "third_party/blink/renderer/platform/audio/audio_bus.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+ 
+@@ -298,7 +301,23 @@ bool OfflineAudioDestinationHandler::RenderIfNotSuspended(
+     AudioBus* source_bus,
+     AudioBus* destination_bus,
+     uint32_t number_of_frames) {
++  const bool has_active_profile =
++      static_cast<bool>(prism::PrismProfileLoader::GetActive());
+   DCHECK(destination_bus);
+   RenderQuantum(source_bus, destination_bus, number_of_frames);
++  if (has_active_profile && destination_bus) {
++    const unsigned channels = destination_bus->NumberOfChannels();
++    for (unsigned ch = 0; ch < channels; ++ch) {
++      float* data = destination_bus->Channel(ch)->MutableData();
++      for (uint32_t i = 0; i < number_of_frames; ++i) {
++        const float v = data[i];
++        if (!std::isfinite(v) || std::fabs(v) < 1e-30f) {
++          data[i] = 0.0f;
++        } else {
++          data[i] = std::clamp(v, -1.0f, 1.0f);
++        }
++      }
++    }
++  }
+   return true;
+ }

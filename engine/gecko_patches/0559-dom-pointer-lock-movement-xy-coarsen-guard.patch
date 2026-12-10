@@ -1,0 +1,128 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 559/560] dom/events: coarsen Pointer Lock API movementX and movementY high-frequency DPI deltas under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/events/MouseEvent.cpp b/dom/events/MouseEvent.cpp
+index 3000559..4000559
+--- a/dom/events/MouseEvent.cpp
++++ b/dom/events/MouseEvent.cpp
+@@ -22,4 +22,43 @@
+ #include "mozilla/dom/MouseEvent.h"
+ #include "mozilla/MouseEvents.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr int32_t kPrismPointerLockMaxDeltaPx = 128;
++constexpr int32_t kPrismPointerLockStepPx = 2;
++
++[[nodiscard]] bool HasActivePrismPointerLockProfile(
++    double& aOutDpr) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutDpr = std::clamp(profile->dpr > 0.0 ? profile->dpr : 1.0, 1.0, 4.0);
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] int32_t CoarsenPrismPointerLockDelta(
++    int32_t aRawDelta, double aProfileDpr) noexcept {
++  if (aRawDelta == 0) {
++    return 0;
++  }
++  const double normalized = static_cast<double>(aRawDelta) / aProfileDpr;
++  const int32_t clamped = std::clamp(
++      static_cast<int32_t>(std::nearbyint(normalized)),
++      -kPrismPointerLockMaxDeltaPx, kPrismPointerLockMaxDeltaPx);
++  const int32_t snapped =
++      (clamped / kPrismPointerLockStepPx) * kPrismPointerLockStepPx;
++  if (snapped == 0) {
++    return aRawDelta > 0 ? kPrismPointerLockStepPx : -kPrismPointerLockStepPx;
++  }
++  return snapped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -436,5 +475,11 @@ int32_t MouseEvent::MovementX() {
+   if (!mEvent->AsMouseEvent()) {
+     return 0;
+   }
++  if (IsPointerLocked()) {
++    double profileDpr = 1.0;
++    if (HasActivePrismPointerLockProfile(profileDpr)) {
++      return CoarsenPrismPointerLockDelta(mMovementPoint.x, profileDpr);
++    }
++  }
+   return mMovementPoint.x;
+ }
+@@ -448,5 +493,11 @@ int32_t MouseEvent::MovementY() {
+   if (!mEvent->AsMouseEvent()) {
+     return 0;
+   }
++  if (IsPointerLocked()) {
++    double profileDpr = 1.0;
++    if (HasActivePrismPointerLockProfile(profileDpr)) {
++      return CoarsenPrismPointerLockDelta(mMovementPoint.y, profileDpr);
++    }
++  }
+   return mMovementPoint.y;
+ }
+diff --git a/dom/events/EventStateManager.cpp b/dom/events/EventStateManager.cpp
+index 3000659..4000659
+--- a/dom/events/EventStateManager.cpp
++++ b/dom/events/EventStateManager.cpp
+@@ -34,4 +34,33 @@
+ #include "mozilla/EventStateManager.h"
+ #include "mozilla/MouseEvents.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr int64_t kPrismPointerLockBucketUs = 8000;
++constexpr int32_t kPrismPointerLockStepUnits = 2;
++
++[[nodiscard]] bool ShouldCoarsenPrismPointerLockEvents() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] int32_t QuantizePrismPointerDeltaAxis(int32_t aDelta) noexcept {
++  const int32_t clamped = std::clamp(aDelta, -128, 128);
++  return (clamped / kPrismPointerLockStepUnits) * kPrismPointerLockStepUnits;
++}
++
++[[nodiscard]] int64_t CoarsenPrismPointerTimestampUs(int64_t aTimeUs) noexcept {
++  if (aTimeUs <= 0) {
++    return 0;
++  }
++  return (aTimeUs / kPrismPointerLockBucketUs) * kPrismPointerLockBucketUs;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -4120,5 +4149,12 @@ void EventStateManager::UpdateLastRefPointOfMouseEvent(
+   if (!sIsPointerLocked) {
+     return;
+   }
++  if (ShouldCoarsenPrismPointerLockEvents()) {
++    aMouseEvent->mMovementPoint.x =
++        QuantizePrismPointerDeltaAxis(aMouseEvent->mMovementPoint.x);
++    aMouseEvent->mMovementPoint.y =
++        QuantizePrismPointerDeltaAxis(aMouseEvent->mMovementPoint.y);
++    aMouseEvent->mTime = CoarsenPrismPointerTimestampUs(aMouseEvent->mTime);
++  }
+   CommitPointerLockRefPoint(aMouseEvent);
+ }

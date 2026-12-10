@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 603/605] content/background_fetch: enforce strict FPI partitioning on Background Fetch registrations and storage quota
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/background_fetch/background_fetch_data_manager.cc b/content/browser/background_fetch/background_fetch_data_manager.cc
+index a000605..b000605
+--- a/content/browser/background_fetch/background_fetch_data_manager.cc
++++ b/content/browser/background_fetch/background_fetch_data_manager.cc
+@@ -26,4 +26,7 @@
+ #include "content/browser/background_fetch/background_fetch_data_manager.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace content {
+@@ -194,6 +197,31 @@ void BackgroundFetchDataManager::CreateRegistration(
+     CreateRegistrationCallback callback) {
+   DCHECK_CURRENTLY_ON(BrowserThread::IO);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce strict First-Party Isolation on Background Fetch registrations:
++      // deny opaque or third-party StorageKey contexts and cap per-partition
++      // storage quota reservations to prevent cross-site quota probing.
++      const blink::StorageKey& key = registration_id.storage_key();
++      if (key.origin().opaque() || key.top_level_site().opaque() ||
++          key.IsThirdPartyContext()) {
++        std::move(callback).Run(
++            blink::mojom::BackgroundFetchError::PERMISSION_DENIED, nullptr);
++        return;
++      }
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint64_t max_fpi_quota_bytes =
++          is_mobile ? (64ULL * 1024ULL * 1024ULL)
++                    : (256ULL * 1024ULL * 1024ULL);
++      if (options && options->download_total > max_fpi_quota_bytes) {
++        std::move(callback).Run(
++            blink::mojom::BackgroundFetchError::QUOTA_EXCEEDED, nullptr);
++        return;
++      }
++    }
++  }
+   AddDatabaseTask(std::make_unique<background_fetch::CreateRegistrationTask>(
+       this, registration_id, std::move(requests), std::move(options), icon,
+       start_paused, std::move(callback)));
+ }
+
+diff --git a/content/browser/background_fetch/background_fetch_registration_service_impl.cc b/content/browser/background_fetch/background_fetch_registration_service_impl.cc
+index a000606..b000606
+--- a/content/browser/background_fetch/background_fetch_registration_service_impl.cc
++++ b/content/browser/background_fetch/background_fetch_registration_service_impl.cc
+@@ -18,4 +18,6 @@
+ #include "content/browser/background_fetch/background_fetch_registration_service_impl.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <vector>
+ 
+ namespace content {
+@@ -92,6 +94,19 @@ void BackgroundFetchRegistrationServiceImpl::MatchRequests(
+     MatchRequestsCallback callback) {
+   DCHECK_CURRENTLY_ON(BrowserThread::IO);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Block cross-site or opaque StorageKey reads from Background Fetch
++      // registration caches so third-party subframes cannot probe FPI buckets.
++      const blink::StorageKey& key = registration_id_.storage_key();
++      if (key.origin().opaque() || key.top_level_site().opaque() ||
++          key.IsThirdPartyContext()) {
++        std::move(callback).Run(
++            std::vector<blink::mojom::BackgroundFetchSettledFetchPtr>());
++        return;
++      }
++    }
++  }
+   background_fetch_context_->MatchRequests(
+       registration_id_, std::move(request_to_match), std::move(cache_query_params),
+       match_all, std::move(callback));
+ }

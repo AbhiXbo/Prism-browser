@@ -1,0 +1,14 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 29/32] dom/canvas: align WebGL shader precision and extension allowlist in Gecko
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 7000029..8000029 100644
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -2210,6 +2210,9 @@ ClientWebGLContext::GetShaderPrecisionFormat(GLenum shadertype, GLenum precisiontype) {
++  if (auto fmt = prism::webgl::GetAnchoredShaderPrecision(shadertype, precisiontype)) {
++    return fmt;
++  }
+   return GetShaderPrecisionFormatInternal(shadertype, precisiontype);
+ }

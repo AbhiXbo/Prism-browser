@@ -1,0 +1,78 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 302/305] dom/webserial: enforce profile isolation for WebSerial port chooser and permission grants
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webserial/SerialManager.cpp b/dom/webserial/SerialManager.cpp
+index 3000302..4000302
+--- a/dom/webserial/SerialManager.cpp
++++ b/dom/webserial/SerialManager.cpp
+@@ -20,4 +20,22 @@
+ #include "SerialManager.h"
+ #include "SerialPort.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedSerialGrantKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aOriginKey) {
++  nsCString scoped;
++  scoped.AssignLiteral("prism_webserial:");
++  scoped.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aOriginKey.IsEmpty()) {
++    scoped.Append('|');
++    scoped.Append(aOriginKey);
++  }
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -142,4 +160,9 @@ already_AddRefed<Promise> SerialManager::RequestPort(
+   nsAutoCString grantScope(aOriginKey);
+   MOZ_ASSERT(!grantScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      grantScope = BuildProfileIsolatedSerialGrantKey(*profile, grantScope);
++    }
++  }
+   return OpenSerialPortChooser(grantScope, aOptions);
+ }
+@@ -198,4 +221,9 @@ already_AddRefed<Promise> SerialManager::GetPorts(
+   nsAutoCString grantScope(aOriginKey);
+   MOZ_ASSERT(!grantScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      grantScope = BuildProfileIsolatedSerialGrantKey(*profile, grantScope);
++    }
++  }
+   return EnumerateGrantedSerialPorts(grantScope);
+ }
+diff --git a/dom/webserial/SerialPort.cpp b/dom/webserial/SerialPort.cpp
+index 3000402..4000402
+--- a/dom/webserial/SerialPort.cpp
++++ b/dom/webserial/SerialPort.cpp
+@@ -18,4 +18,6 @@
+ #include "SerialPort.h"
+ #include "SerialPortLease.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::dom {
+@@ -116,4 +118,14 @@ already_AddRefed<Promise> SerialPort::Open(
+   nsAutoCString portLeaseScope(aOriginKey);
+   MOZ_ASSERT(!portLeaseScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      std::string scoped("prism_webserial_port:");
++      scoped.append(profile->profile_id);
++      scoped.push_back('|');
++      scoped.append(portLeaseScope.BeginReading(),
++                    portLeaseScope.Length());
++      portLeaseScope.Assign(scoped.data(), scoped.size());
++    }
++  }
+   return AcquireSerialPortHandle(portLeaseScope, aOptions);
+ }

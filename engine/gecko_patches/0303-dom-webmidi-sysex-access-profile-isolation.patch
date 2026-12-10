@@ -1,0 +1,78 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 303/305] dom/midi: enforce profile isolation for WebMIDI SysEx permission grants and port access
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/midi/MIDIAccessManager.cpp b/dom/midi/MIDIAccessManager.cpp
+index 3000303..4000303
+--- a/dom/midi/MIDIAccessManager.cpp
++++ b/dom/midi/MIDIAccessManager.cpp
+@@ -22,4 +22,22 @@
+ #include "MIDIAccessManager.h"
+ #include "MIDIPortInterface.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedMidiScope(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aOriginKey) {
++  nsCString scoped;
++  scoped.AssignLiteral("prism_webmidi:");
++  scoped.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aOriginKey.IsEmpty()) {
++    scoped.Append('|');
++    scoped.Append(aOriginKey);
++  }
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -174,4 +192,9 @@ already_AddRefed<Promise> MIDIAccessManager::RequestMIDIAccess(
+   nsAutoCString sysexScope(aOriginKey);
+   MOZ_ASSERT(!sysexScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      sysexScope = BuildProfileIsolatedMidiScope(*profile, sysexScope);
++    }
++  }
+   return DispatchMidiAccessRequest(sysexScope, aOptions);
+ }
+@@ -246,4 +269,9 @@ void MIDIAccessManager::EnumerateMidiPorts(
+   nsAutoCString portScope(aOriginKey);
+   MOZ_ASSERT(!portScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      portScope = BuildProfileIsolatedMidiScope(*profile, portScope);
++    }
++  }
+   PopulateMidiPortList(portScope, aPorts);
+ }
+diff --git a/dom/midi/MIDIPermissionRequest.cpp b/dom/midi/MIDIPermissionRequest.cpp
+index 3000403..4000403
+--- a/dom/midi/MIDIPermissionRequest.cpp
++++ b/dom/midi/MIDIPermissionRequest.cpp
+@@ -16,4 +16,6 @@
+ #include "MIDIPermissionRequest.h"
+ #include "nsIPermissionManager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::dom {
+@@ -88,4 +90,14 @@ nsresult MIDIPermissionRequest::Run() {
+   nsAutoCString permissionKey(mOriginKey);
+   MOZ_ASSERT(!permissionKey.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      std::string scoped("prism_webmidi_sysex:");
++      scoped.append(profile->profile_id);
++      scoped.push_back('|');
++      scoped.append(permissionKey.BeginReading(),
++                    permissionKey.Length());
++      permissionKey.Assign(scoped.data(), scoped.size());
++    }
++  }
+   return EvaluateMidiSysexPermission(permissionKey, mNeedsSysex);
+ }

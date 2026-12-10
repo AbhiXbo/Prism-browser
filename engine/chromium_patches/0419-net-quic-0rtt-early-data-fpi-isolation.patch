@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 419/420] net/quic: enforce FPI and Prism profile isolation on QUIC 0-RTT early data and server info loading
+License: MIT OR Apache-2.0
+
+diff --git a/net/quic/properties_based_quic_server_info.cc b/net/quic/properties_based_quic_server_info.cc
+index a000422..b000422
+--- a/net/quic/properties_based_quic_server_info.cc
++++ b/net/quic/properties_based_quic_server_info.cc
+@@ -16,4 +16,7 @@
+ #include "net/quic/properties_based_quic_server_info.h"
+ #include "net/http/http_server_properties.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -42,3 +45,27 @@ bool PropertiesBasedQuicServerInfo::Load() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_quic_0rtt_mu;
++      static std::string g_last_quic_0rtt_scope;
++      const std::string quic_fpi_scope =
++          "prism_quic_0rtt_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool scope_changed = false;
++      {
++        std::lock_guard<std::mutex> lock(g_quic_0rtt_mu);
++        if (!g_last_quic_0rtt_scope.empty() &&
++            g_last_quic_0rtt_scope != quic_fpi_scope) {
++          scope_changed = true;
++        }
++        g_last_quic_0rtt_scope = quic_fpi_scope;
++      }
++      // Reject cached QUIC 0-RTT server config loads when FPI network
++      // anonymization is unbound or after a Prism profile boundary switch.
++      if (scope_changed || network_anonymization_key_.IsEmpty() ||
++          network_anonymization_key_.IsTransient()) {
++        return false;
++      }
++    }
++  }
+   const std::string* data = http_server_properties_->GetQuicServerInfo(
+       server_id_, network_anonymization_key_);
+   if (!data) {
+diff --git a/net/quic/quic_http_stream.cc b/net/quic/quic_http_stream.cc
+index a000423..b000423
+--- a/net/quic/quic_http_stream.cc
++++ b/net/quic/quic_http_stream.cc
+@@ -34,4 +34,6 @@
+ #include "net/quic/quic_http_stream.h"
+ #include "net/http/http_request_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -174,5 +176,18 @@ int QuicHttpStream::InitializeStream(bool can_send_early,
+                                      RequestPriority priority,
+                                      const NetLogWithSource& net_log,
+                                      CompletionOnceCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string early_data_scope =
++          "prism_quic_early_data_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)early_data_scope;
++      // Disable QUIC 0-RTT early data on streams that are not strictly bound
++      // to a partitioned first-party session under the active Prism profile.
++      if (can_send_early && (!quic_session() || !quic_session()->OneRttKeysAvailable())) {
++        can_send_early = false;
++      }
++    }
++  }
+   CHECK(callback);
+   request_time_ = base::Time::Now();

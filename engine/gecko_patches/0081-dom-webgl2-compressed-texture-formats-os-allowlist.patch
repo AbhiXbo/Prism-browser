@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 81/84] dom/canvas: filter WebGL2 COMPRESSED_TEXTURE_FORMATS by active Prism OS allowlist
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000081..4000081 100644
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -36,5 +36,55 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLContextUtils.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include <vector>
++
++namespace {
++
++std::vector<uint32_t> BuildPrismCompressedTextureAllowlist(
++    prism::OsFamily osFamily) {
++  std::vector<uint32_t> formats;
++  switch (osFamily) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      formats = {
++          LOCAL_GL_COMPRESSED_RGB8_ETC2,
++          LOCAL_GL_COMPRESSED_RGBA8_ETC2_EAC,
++          LOCAL_GL_COMPRESSED_R11_EAC,
++          LOCAL_GL_COMPRESSED_RG11_EAC,
++          LOCAL_GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
++          LOCAL_GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR,
++      };
++      break;
++    case prism::OsFamily::kMacOS:
++      formats = {
++          LOCAL_GL_COMPRESSED_RGB_S3TC_DXT1_EXT,
++          LOCAL_GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
++          LOCAL_GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
++          LOCAL_GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
++          LOCAL_GL_COMPRESSED_RGBA_BPTC_UNORM_EXT,
++          LOCAL_GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT,
++          LOCAL_GL_COMPRESSED_RGB8_ETC2,
++          LOCAL_GL_COMPRESSED_RGBA8_ETC2_EAC,
++      };
++      break;
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    default:
++      formats = {
++          LOCAL_GL_COMPRESSED_RGB_S3TC_DXT1_EXT,
++          LOCAL_GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
++          LOCAL_GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
++          LOCAL_GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
++          LOCAL_GL_COMPRESSED_RGBA_BPTC_UNORM_EXT,
++          LOCAL_GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT,
++          LOCAL_GL_COMPRESSED_RED_RGTC1_EXT,
++          LOCAL_GL_COMPRESSED_RG_RGTC2_EXT,
++      };
++      break;
++  }
++  return formats;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -2920,6 +2970,20 @@ void ClientWebGLContext::GetParameter(JSContext* cx, GLenum pname,
+   if (IsContextLost()) {
+     aRetval.setNull();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (pname == LOCAL_GL_COMPRESSED_TEXTURE_FORMATS) {
++      const std::vector<uint32_t> formats =
++          BuildPrismCompressedTextureAllowlist(profile->os_family_enum);
++      SetUint32ArrayRetval(cx, formats.data(), formats.size(), aRetval, rv);
++      return;
++    }
++    if (pname == LOCAL_GL_NUM_COMPRESSED_TEXTURE_FORMATS) {
++      const std::vector<uint32_t> formats =
++          BuildPrismCompressedTextureAllowlist(profile->os_family_enum);
++      aRetval.set(JS::Int32Value(static_cast<int32_t>(formats.size())));
++      return;
++    }
++  }
+   GetParameterInternal(cx, pname, aRetval, rv);
+ }

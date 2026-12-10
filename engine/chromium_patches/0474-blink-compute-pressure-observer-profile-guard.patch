@@ -1,0 +1,76 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 474/475] blink/compute_pressure: guard PressureObserverManager source registration and coarsen PressureRecord timestamps per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/compute_pressure/pressure_observer_manager.cc b/third_party/blink/renderer/modules/compute_pressure/pressure_observer_manager.cc
+index a000477..b000477
+--- a/third_party/blink/renderer/modules/compute_pressure/pressure_observer_manager.cc
++++ b/third_party/blink/renderer/modules/compute_pressure/pressure_observer_manager.cc
+@@ -20,4 +20,5 @@
+ #include "third_party/blink/renderer/modules/compute_pressure/pressure_observer_manager.h"
+ #include "third_party/blink/renderer/modules/compute_pressure/pressure_observer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -62,6 +63,19 @@ void PressureObserverManager::AddObserver(
+   if (!GetSupplementable() || GetSupplementable()->IsContextDestroyed()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Restrict Compute Pressure observation to the baseline CPU source
++      // under active Prism profiles so auxiliary thermal/hardware probes
++      // cannot leak host platform telemetry across profiles.
++      if (source != V8PressureSource::Enum::kCpu) {
++        resolver->RejectWithDOMException(
++            DOMExceptionCode::kNotSupportedError,
++            "Requested pressure source is unavailable for this profile.");
++        return;
++      }
++    }
++  }
+   PressureClientImpl* client = source_to_client_.at(source);
+   client->AddObserver(observer);
+ }
+@@ -128,7 +142,14 @@ void PressureObserverManager::EnsureServiceConnection() {
+   if (pressure_service_.is_bound()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->cpu_cores == 0) {
++      // Defer host Mojo service binding when profile CPU capability metadata
++      // is disabled to avoid exposing host scheduler metrics.
++      return;
++    }
++  }
+   GetSupplementable()->GetBrowserInterfaceBroker().GetInterface(
+       pressure_service_.BindNewPipeAndPassReceiver(
+           GetSupplementable()->GetTaskRunner(TaskType::kMiscPlatformAPI)));
+ }
+diff --git a/third_party/blink/renderer/modules/compute_pressure/pressure_record.cc b/third_party/blink/renderer/modules/compute_pressure/pressure_record.cc
+index a000478..b000478
+--- a/third_party/blink/renderer/modules/compute_pressure/pressure_record.cc
++++ b/third_party/blink/renderer/modules/compute_pressure/pressure_record.cc
+@@ -12,4 +12,6 @@
+ #include "third_party/blink/renderer/modules/compute_pressure/pressure_record.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -34,3 +36,15 @@ DOMHighResTimeStamp PressureRecord::time() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (time_ <= 0.0) {
++        return 0.0;
++      }
++      // Coarsen Compute Pressure record timestamps to 100.0 ms buckets to
++      // prevent high-resolution cross-tab CPU load correlation.
++      constexpr double kPressureTimeQuantumMs = 100.0;
++      return std::floor(time_ / kPressureTimeQuantumMs) *
++             kPressureTimeQuantumMs;
++    }
++  }
+   return time_;
+ }
+ 

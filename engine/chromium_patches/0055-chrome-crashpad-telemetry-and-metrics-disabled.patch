@@ -1,0 +1,50 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 55/56] chrome/crashpad+metrics: disable crash report uploads and UMA/UKM telemetry when Prism profile is active
+License: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/metrics/chrome_metrics_services_manager_client.cc b/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
+index 8000059..9000059 100644
+--- a/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
++++ b/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
+@@ -38,6 +38,7 @@
+ #include "chrome/browser/metrics/chrome_metrics_services_manager_client.h"
+ #include "components/metrics/enabled_state_provider.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace {
+ 
+@@ -214,6 +215,9 @@ bool ChromeMetricsServicesManagerClient::IsMetricsReportingEnabled() {
++  if (prism::PrismProfileLoader::GetActive()) {
++    return false;
++  }
+   return enabled_state_provider_->IsReportingEnabled();
+ }
+ 
+@@ -228,6 +232,9 @@ bool ChromeMetricsServicesManagerClient::IsMetricsConsentGiven() {
++  if (prism::PrismProfileLoader::GetActive()) {
++    return false;
++  }
+   return enabled_state_provider_->IsConsentGiven();
+ }
+diff --git a/chrome/app/chrome_crash_reporter_client.cc b/chrome/app/chrome_crash_reporter_client.cc
+index 8000060..9000060 100644
+--- a/chrome/app/chrome_crash_reporter_client.cc
++++ b/chrome/app/chrome_crash_reporter_client.cc
+@@ -26,6 +26,7 @@
+ #include "chrome/app/chrome_crash_reporter_client.h"
+ #include "components/crash/core/app/crashpad.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ bool ChromeCrashReporterClient::GetCollectStatsConsent() {
++  if (prism::PrismProfileLoader::GetActive()) {
++    return false;
++  }
+   return metrics::GetMetricsReportingConsent();
+ }
+ 
+@@ -164,6 +168,9 @@ bool ChromeCrashReporterClient::IsRunningUnattended() {
++  if (prism::PrismProfileLoader::GetActive()) {
++    return true;
++  }
+   return base::Environment::Create()->HasVar(env_vars::kHeadless);
+ }

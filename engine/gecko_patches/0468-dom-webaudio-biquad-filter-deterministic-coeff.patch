@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 468/470] dom/media/webaudio: stabilize BiquadFilterNode coefficients and frequency response under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/blink/Biquad.cpp b/dom/media/webaudio/blink/Biquad.cpp
+index 3000468..4000468
+--- a/dom/media/webaudio/blink/Biquad.cpp
++++ b/dom/media/webaudio/blink/Biquad.cpp
+@@ -28,4 +28,47 @@
+ #include "Biquad.h"
+ #include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++constexpr double kPrismBiquadDenormalFloor = 1e-30;
++constexpr double kPrismBiquadCoeffGrid = 1e12;
++constexpr uint64_t kPrismBiquadSubdomainSalt = 0x424951554144ULL;
++
++[[nodiscard]] bool HasActivePrismAudioProfile(uint64_t& aOutSeed) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->audio_seed, prism::seed_domain::kWebAudio,
++          kPrismBiquadSubdomainSalt);
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] double StabilizePrismBiquadCoeff(double aValue) noexcept {
++  if (!std::isfinite(aValue) || std::abs(aValue) < kPrismBiquadDenormalFloor) {
++    return 0.0;
++  }
++  return std::nearbyint(aValue * kPrismBiquadCoeffGrid) / kPrismBiquadCoeffGrid;
++}
++
++[[nodiscard]] float StabilizePrismResponseSample(float aValue,
++                                                 uint64_t aSeed,
++                                                 int aIndex) noexcept {
++  if (!std::isfinite(aValue) || std::abs(aValue) < 1e-30f) {
++    return 0.0f;
++  }
++  const uint64_t mixed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aSeed, kPrismBiquadSubdomainSalt, static_cast<uint64_t>(aIndex));
++  const double unit = static_cast<double>(mixed & 0xFFFFULL) / 65535.0;
++  const double jitter = (unit - 0.5) * 1e-7;
++  return static_cast<float>(static_cast<double>(aValue) + jitter);
++}
++
++}  // namespace
+ 
+ namespace WebCore {
+@@ -264,7 +307,16 @@ void Biquad::SetNormalizedCoefficients(double b0, double b1, double b2,
+   double a0Inverse = 1.0 / a0;
++  uint64_t audioSeed = 0;
++  if (HasActivePrismAudioProfile(audioSeed)) {
++    mB0 = StabilizePrismBiquadCoeff(b0 * a0Inverse);
++    mB1 = StabilizePrismBiquadCoeff(b1 * a0Inverse);
++    mB2 = StabilizePrismBiquadCoeff(b2 * a0Inverse);
++    mA1 = StabilizePrismBiquadCoeff(a1 * a0Inverse);
++    mA2 = StabilizePrismBiquadCoeff(a2 * a0Inverse);
++    return;
++  }
+   mB0 = b0 * a0Inverse;
+   mB1 = b1 * a0Inverse;
+   mB2 = b2 * a0Inverse;
+   mA1 = a1 * a0Inverse;
+   mA2 = a2 * a0Inverse;
+ }
+@@ -312,4 +364,11 @@ void Biquad::GetFrequencyResponse(int nFrequencies, const float* frequency,
+     magResponse[k] = static_cast<float>(std::abs(response));
+     phaseResponse[k] = static_cast<float>(std::arg(response));
++    uint64_t audioSeed = 0;
++    if (HasActivePrismAudioProfile(audioSeed)) {
++      magResponse[k] =
++          StabilizePrismResponseSample(magResponse[k], audioSeed, k);
++      phaseResponse[k] =
++          StabilizePrismResponseSample(phaseResponse[k], audioSeed, k + 1);
++    }
+   }
+ }
+diff --git a/dom/media/webaudio/BiquadFilterNode.cpp b/dom/media/webaudio/BiquadFilterNode.cpp
+index 3000568..4000568
+--- a/dom/media/webaudio/BiquadFilterNode.cpp
++++ b/dom/media/webaudio/BiquadFilterNode.cpp
+@@ -22,4 +22,6 @@
+ #include "BiquadFilterNode.h"
+ #include "blink/Biquad.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace mozilla::dom {
+@@ -298,9 +300,14 @@ void BiquadFilterNode::GetFrequencyResponse(
+   uint32_t length = std::min(
+       {aFrequencyHz.Length(), aMagResponse.Length(), aPhaseResponse.Length()});
+   if (!length) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      mBiquad.SetDeterministicProfileMode(true);
++    }
++  }
+   mBiquad.GetFrequencyResponse(static_cast<int>(length), aFrequencyHz.Elements(),
+                                aMagResponse.Elements(),
+                                aPhaseResponse.Elements());
+ }

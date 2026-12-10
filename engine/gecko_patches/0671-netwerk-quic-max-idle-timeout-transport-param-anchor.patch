@@ -1,0 +1,128 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 671/675] netwerk/protocol/http + netwerk/socket/neqo_glue: anchor QUIC RFC 9000 max_idle_timeout and initial_max_data transport parameters to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000671..4000671
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -54,4 +54,53 @@
+ #include "Http3Session.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismQuicDesktopIdleTimeoutMs = 60000ULL;
++constexpr uint64_t kPrismQuicMobileIdleTimeoutMs = 30000ULL;
++constexpr uint64_t kPrismQuicMinIdleTimeoutMs = 15000ULL;
++constexpr uint64_t kPrismQuicMaxIdleTimeoutMs = 120000ULL;
++constexpr uint64_t kPrismQuicDesktopInitialMaxData = 10ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismQuicMobileInitialMaxData = 6ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismQuicMinInitialMaxData = 1024ULL * 1024ULL;
++constexpr uint64_t kPrismQuicMaxInitialMaxData = 24ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismQuicTransportParamSalt = 0x5155494354504152ULL;
++
++struct PrismQuicTransportAnchor {
++  uint64_t max_idle_timeout_ms;
++  uint64_t initial_max_data_bytes;
++};
++
++[[nodiscard]] bool IsPrismQuicTransportParamAnchorActive(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++[[nodiscard]] PrismQuicTransportAnchor ResolvePrismQuicTransportAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  (void)prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, kPrismQuicTransportParamSalt,
++      static_cast<uint64_t>(aProfile.os_family_enum));
++  // RFC 9000 Section 18.2 transport parameters 0x01 (max_idle_timeout) and
++  // 0x04 (initial_max_data): anchor both values jointly to the active Prism
++  // OS/engine profile so host preferences cannot perturb QUIC handshakes.
++  const uint64_t rawIdleMs = isMobile ? kPrismQuicMobileIdleTimeoutMs
++                                      : kPrismQuicDesktopIdleTimeoutMs;
++  const uint64_t rawMaxData = isMobile ? kPrismQuicMobileInitialMaxData
++                                       : kPrismQuicDesktopInitialMaxData;
++  return PrismQuicTransportAnchor{
++      std::clamp(rawIdleMs, kPrismQuicMinIdleTimeoutMs,
++                 kPrismQuicMaxIdleTimeoutMs),
++      std::clamp(rawMaxData, kPrismQuicMinInitialMaxData,
++                 kPrismQuicMaxInitialMaxData),
++  };
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -968,6 +1017,14 @@ nsresult Http3Session::ConfigureInitialMaxDataAndIdleParams(
+     uint64_t aRequestedIdleTimeoutMs, uint64_t aRequestedInitialMaxData) {
+   uint64_t effectiveIdleMs = aRequestedIdleTimeoutMs;
+   uint64_t effectiveInitialMaxData = aRequestedInitialMaxData;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (IsPrismQuicTransportParamAnchorActive(*profile)) {
++      const PrismQuicTransportAnchor anchored =
++          ResolvePrismQuicTransportAnchor(*profile);
++      effectiveIdleMs = anchored.max_idle_timeout_ms;
++      effectiveInitialMaxData = anchored.initial_max_data_bytes;
++    }
++  }
+   return ApplyNeqoTransportFlowAndIdleParams(effectiveIdleMs,
+                                              effectiveInitialMaxData);
+ }
+diff --git a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+index 3000771..4000771
+--- a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
++++ b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+@@ -30,4 +30,34 @@
+ #include "NeqoHttp3Conn.h"
+ #include "mozilla/net/neqo_glue_ffi_generated.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismNeqoDesktopIdleTimeoutMs = 60000ULL;
++constexpr uint64_t kPrismNeqoMobileIdleTimeoutMs = 30000ULL;
++constexpr uint64_t kPrismNeqoDesktopInitialMaxData = 10ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismNeqoMobileInitialMaxData = 6ULL * 1024ULL * 1024ULL;
++
++void ResolveNeqoAnchoredIdleAndInitialMaxData(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint64_t& aOutIdleTimeoutMs,
++    uint64_t& aOutInitialMaxData) noexcept {
++  if (aProfile.profile_id.empty() && aProfile.anchor_id.empty()) {
++    return;
++  }
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t idleMs = isMobile ? kPrismNeqoMobileIdleTimeoutMs
++                                   : kPrismNeqoDesktopIdleTimeoutMs;
++  const uint64_t maxData = isMobile ? kPrismNeqoMobileInitialMaxData
++                                    : kPrismNeqoDesktopInitialMaxData;
++  aOutIdleTimeoutMs = std::clamp(idleMs, 15000ULL, 120000ULL);
++  aOutInitialMaxData = std::clamp(maxData, 1024ULL * 1024ULL,
++                                  24ULL * 1024ULL * 1024ULL);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -362,6 +392,10 @@ nsresult NeqoHttp3Conn::InitTransportParameters(
+     uint64_t aMaxIdleTimeoutMs, uint64_t aInitialMaxData) {
+   uint64_t idleTimeoutMs = aMaxIdleTimeoutMs;
+   uint64_t initialMaxData = aInitialMaxData;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    ResolveNeqoAnchoredIdleAndInitialMaxData(*profile, idleTimeoutMs,
++                                             initialMaxData);
++  }
+   return neqo_http3conn_set_idle_and_initial_max_data(mConn, idleTimeoutMs,
+                                                       initialMaxData);
+ }

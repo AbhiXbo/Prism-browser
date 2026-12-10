@@ -1,0 +1,117 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 525/525] dom/speculationrules + dom/base: enforce strict FPI and profile partition guard for prerender speculation triggers
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/speculationrules/SpeculationPrerenderHost.cpp b/dom/speculationrules/SpeculationPrerenderHost.cpp
+index 3000525..4000525
+--- a/dom/speculationrules/SpeculationPrerenderHost.cpp
++++ b/dom/speculationrules/SpeculationPrerenderHost.cpp
+@@ -22,4 +22,42 @@
+ #include "SpeculationPrerenderHost.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoCString BuildPrismPrerenderPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_prerender:");
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  return key;
++}
++
++[[nodiscard]] bool ShouldBlockPrerenderTrigger(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    bool aIsCrossSite) noexcept {
++  if (aIsCrossSite) {
++    return true;
++  }
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return true;
++  }
++  return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++         aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -148,5 +186,21 @@ nsresult SpeculationPrerenderHost::TryStartPrerender(
+     nsIURI* aTargetURI, const OriginAttributes& aInitiatorAttrs,
+     bool aIsCrossSite) {
+   NS_ENSURE_ARG_POINTER(aTargetURI);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (ShouldBlockPrerenderTrigger(*profile, aInitiatorAttrs,
++                                      aIsCrossSite)) {
++        CancelPendingPrerender();
++        return NS_OK;
++      }
++      const nsAutoCString nextKey =
++          BuildPrismPrerenderPartitionKey(*profile, aInitiatorAttrs);
++      if (!mActivePrerenderPartitionKey.IsEmpty() &&
++          mActivePrerenderPartitionKey != nextKey) {
++        CancelPendingPrerender();
++      }
++      mActivePrerenderPartitionKey.Assign(nextKey);
++    }
++  }
+   return StartPrerenderNavigation(aTargetURI, aInitiatorAttrs);
+ }
+diff --git a/dom/base/Document.cpp b/dom/base/Document.cpp
+index 3000625..4000625
+--- a/dom/base/Document.cpp
++++ b/dom/base/Document.cpp
+@@ -64,4 +64,27 @@
+ #include "mozilla/dom/Document.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrerenderAllowedForActiveProfile(
++    const mozilla::OriginAttributes& aOriginAttributes,
++    bool aIsCrossSite) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (aIsCrossSite) {
++        return false;
++      }
++      if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++        return false;
++      }
++      return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++             !aOriginAttributes.mPartitionKey.IsEmpty();
++    }
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -11840,6 +11863,10 @@ bool Document::CanTriggerPrerenderSpeculation(
+     nsIURI* aTargetURI, bool aIsCrossSite) const {
+   if (!aTargetURI) {
+     return false;
+   }
++  const OriginAttributes& oa = NodePrincipal()->OriginAttributesRef();
++  if (!IsPrerenderAllowedForActiveProfile(oa, aIsCrossSite)) {
++    return false;
++  }
+   return CanTriggerPrerenderSpeculationInternal(aTargetURI, aIsCrossSite);
+ }

@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 753/755] js/src/wasm: clamp WebAssembly exception-handling tag section arity and nested tag-throw depth under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/wasm/WasmException.cpp b/js/src/wasm/WasmException.cpp
+index 3000753..4000753
+--- a/js/src/wasm/WasmException.cpp
++++ b/js/src/wasm/WasmException.cpp
+@@ -22,4 +22,33 @@
+ #include "wasm/WasmException.h"
+ #include "wasm/WasmJS.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismWasmTagMaxParamsDefault = 32u;
++constexpr uint32_t kPrismWasmTagMaxParamsRfp = 16u;
++constexpr uint32_t kPrismWasmTagMaxNestedDepthDefault = 64u;
++constexpr uint32_t kPrismWasmTagMaxNestedDepthRfp = 32u;
++
++[[nodiscard]] bool IsPrismWasmTagDepthClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ResolvePrismWasmTagParamCap(bool aRfpEnabled) noexcept {
++  return aRfpEnabled ? kPrismWasmTagMaxParamsRfp
++                     : kPrismWasmTagMaxParamsDefault;
++}
++
++[[nodiscard]] uint32_t ResolvePrismWasmTagNestedDepthCap(
++    bool aRfpEnabled) noexcept {
++  return aRfpEnabled ? kPrismWasmTagMaxNestedDepthRfp
++                     : kPrismWasmTagMaxNestedDepthDefault;
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -92,4 +121,18 @@ WasmTagObject* WasmTagObject::create(JSContext* cx,
+                                      Handle<WasmTagType*> type,
+                                      HandleObject proto) {
++  const bool rfp = cx->shouldResistFingerprinting();
++  if (rfp || IsPrismWasmTagDepthClampActive()) {
++    const uint32_t maxParams = ResolvePrismWasmTagParamCap(rfp);
++    if (type && type->argTypes().length() > maxParams) {
++      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
++                                JSMSG_WASM_OUT_OF_BOUNDS);
++      return nullptr;
++    }
++    const uint32_t maxDepth = ResolvePrismWasmTagNestedDepthCap(rfp);
++    if (cx->wasmExceptionTagNestingDepth() > maxDepth) {
++      ReportOverRecursed(cx);
++      return nullptr;
++    }
++  }
+   return AllocateWasmTagObject(cx, type, proto);
+ }
+diff --git a/js/src/wasm/WasmValidate.cpp b/js/src/wasm/WasmValidate.cpp
+index 3000853..4000853
+--- a/js/src/wasm/WasmValidate.cpp
++++ b/js/src/wasm/WasmValidate.cpp
+@@ -34,4 +34,25 @@
+ #include "wasm/WasmValidate.h"
+ #include "wasm/WasmOpIter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismWasmMaxTagSectionEntries = 256u;
++constexpr uint32_t kPrismWasmMaxThrowTagDepth = 64u;
++
++[[nodiscard]] bool ShouldClampPrismWasmTagSection() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool ExceedsPrismWasmTagLimits(uint32_t aCount,
++                                             uint32_t aCap) noexcept {
++  return aCount > aCap;
++}
++
++}  // namespace
+ 
+ using namespace js::wasm;
+@@ -1210,6 +1231,10 @@ bool ModuleValidator::decodeTagSection() {
+   uint32_t numTags = 0;
+   if (!d_.readVarU32(&numTags)) {
+     return fail("failed to read number of tags");
+   }
++  if (ShouldClampPrismWasmTagSection() &&
++      ExceedsPrismWasmTagLimits(numTags, kPrismWasmMaxTagSectionEntries)) {
++    return fail("tag section entry count exceeds profile limit");
++  }
+   return decodeTagEntries(numTags);
+ }
+@@ -1678,6 +1703,11 @@ bool FunctionValidator::decodeThrow() {
+   uint32_t tagIndex = 0;
+   if (!iter_.readThrow(&tagIndex)) {
+     return false;
+   }
++  if (ShouldClampPrismWasmTagSection() &&
++      ExceedsPrismWasmTagLimits(iter_.controlStackDepth(),
++                                kPrismWasmMaxThrowTagDepth)) {
++    return fail("throw tag nesting depth exceeds profile limit");
++  }
+   return true;
+ }

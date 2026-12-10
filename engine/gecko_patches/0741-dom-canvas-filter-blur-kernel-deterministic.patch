@@ -1,0 +1,144 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 741/745] gfx/2d: enforce deterministic Gaussian blur kernel weights and separable radius quantization under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/2d/Blur.cpp b/gfx/2d/Blur.cpp
+index 3000741..4000741
+--- a/gfx/2d/Blur.cpp
++++ b/gfx/2d/Blur.cpp
+@@ -24,4 +24,47 @@
+ #include "Blur.h"
+ #include "Tools.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismBlurSigmaQuantScale = 16.0f;
++constexpr float kPrismBlurMaxSigma = 64.0f;
++constexpr int32_t kPrismBlurMaxRadiusPx = 120;
++
++[[nodiscard]] bool IsPrismBlurKernelAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismBlurSigma(float aSigma) noexcept {
++  if (!std::isfinite(aSigma) || aSigma <= 0.0f) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aSigma, 0.0f, kPrismBlurMaxSigma);
++  const float snapped =
++      std::nearbyintf(clamped * kPrismBlurSigmaQuantScale) /
++      kPrismBlurSigmaQuantScale;
++  return (snapped <= 0.0f) ? 0.0f : snapped;
++}
++
++[[nodiscard]] int32_t ComputePrismDeterministicBlurRadius(
++    float aSigma) noexcept {
++  const float qSigma = QuantizePrismBlurSigma(aSigma);
++  if (qSigma <= 0.0f) {
++    return 0;
++  }
++  // Canonical 3-pass box approximation: floor(sigma * 3 * sqrt(2*pi) / 4 + 0.5)
++  constexpr double kBoxRadiusFactor = 1.8799712059732503;
++  const double rawRadius =
++      std::floor(static_cast<double>(qSigma) * kBoxRadiusFactor + 0.5);
++  return std::clamp(static_cast<int32_t>(rawRadius), 0, kPrismBlurMaxRadiusPx);
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -162,4 +205,8 @@ IntSize AlphaBoxBlur::CalculateBlurRadius(const Point& aStd) {
++  if (IsPrismBlurKernelAnchorActive()) {
++    return IntSize(ComputePrismDeterministicBlurRadius(aStd.x),
++                   ComputePrismDeterministicBlurRadius(aStd.y));
++  }
+   IntSize size(static_cast<int32_t>(floor(aStd.x * 3 * sqrt(2 * M_PI) / 4 + 0.5)),
+                static_cast<int32_t>(floor(aStd.y * 3 * sqrt(2 * M_PI) / 4 + 0.5)));
+   return size;
+ }
+diff --git a/gfx/2d/FilterNodeSoftware.cpp b/gfx/2d/FilterNodeSoftware.cpp
+index 3000841..4000841
+--- a/gfx/2d/FilterNodeSoftware.cpp
++++ b/gfx/2d/FilterNodeSoftware.cpp
+@@ -28,4 +28,55 @@
+ #include "FilterNodeSoftware.h"
+ #include "Blur.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++namespace {
++
++constexpr float kPrismFilterStdDevQuantScale = 16.0f;
++constexpr float kPrismFilterMaxStdDev = 64.0f;
++constexpr float kPrismFilterWeightFlushFloor = 1.0e-6f;
++
++[[nodiscard]] bool IsPrismFilterBlurAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float CanonicalizePrismGaussianStdDev(float aStdDev) noexcept {
++  if (!std::isfinite(aStdDev) || aStdDev <= 0.0f) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aStdDev, 0.0f, kPrismFilterMaxStdDev);
++  const float quantized =
++      std::nearbyintf(clamped * kPrismFilterStdDevQuantScale) /
++      kPrismFilterStdDevQuantScale;
++  return (quantized <= 0.0f) ? 0.0f : quantized;
++}
++
++void NormalizePrismGaussianKernel1D(std::vector<float>& aKernel) noexcept {
++  double sum = 0.0;
++  for (float& tap : aKernel) {
++    if (!std::isfinite(tap) || tap < kPrismFilterWeightFlushFloor) {
++      tap = 0.0f;
++    }
++    sum += static_cast<double>(tap);
++  }
++  if (sum <= 0.0) {
++    if (!aKernel.empty()) {
++      aKernel[aKernel.size() / 2] = 1.0f;
++    }
++    return;
++  }
++  const double invSum = 1.0 / sum;
++  for (float& tap : aKernel) {
++    tap = static_cast<float>(static_cast<double>(tap) * invSum);
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -2910,5 +2961,9 @@ void FilterNodeGaussianBlurSoftware::SetAttribute(uint32_t aIndex,
+                                                   Float aValue) {
+   MOZ_ASSERT(aIndex == ATT_GAUSSIAN_BLUR_STD_DEVIATION);
+-  mStdDeviation = aValue;
++  if (IsPrismFilterBlurAnchorActive()) {
++    mStdDeviation = CanonicalizePrismGaussianStdDev(aValue);
++  } else {
++    mStdDeviation = aValue;
++  }
+   Invalidate();
+ }
+@@ -2952,3 +3007,6 @@ void FilterNodeGaussianBlurSoftware::BuildKernelWeights(
+     std::vector<float>& aOutKernel) const {
+   ComputeRawGaussianKernel(mStdDeviation, aOutKernel);
++  if (IsPrismFilterBlurAnchorActive()) {
++    NormalizePrismGaussianKernel1D(aOutKernel);
++  }
+ }

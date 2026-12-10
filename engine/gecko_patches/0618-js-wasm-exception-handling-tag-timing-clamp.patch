@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 618/620] js/src/wasm: clamp WebAssembly Exception Handling trap and unwind timing under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/wasm/WasmBuiltins.cpp b/js/src/wasm/WasmBuiltins.cpp
+index 3000618..4000618
+--- a/js/src/wasm/WasmBuiltins.cpp
++++ b/js/src/wasm/WasmBuiltins.cpp
+@@ -36,4 +36,37 @@
+ #include "wasm/WasmBuiltins.h"
+ #include "wasm/WasmException.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismWasmEhDefaultStepMs = 1.0;
++constexpr double kPrismWasmEhRfpStepMs = 2.0;
++constexpr uint32_t kPrismWasmEhMaxUnwindFrames = 512u;
++
++[[nodiscard]] bool IsPrismWasmEhTimingClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double ClampPrismWasmUnwindTimestampMs(double aRawMs,
++                                                     bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double step =
++      aRfpEnabled ? kPrismWasmEhRfpStepMs : kPrismWasmEhDefaultStepMs;
++  return std::floor(aRawMs / step) * step;
++}
++
++[[nodiscard]] uint32_t ClampPrismWasmUnwindDepth(uint32_t aFrames) noexcept {
++  return std::min(aFrames, kPrismWasmEhMaxUnwindFrames);
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -412,3 +445,12 @@ void* wasm::HandleThrow(JSContext* cx, WasmFrameIter& iter) {
+   void* resumePC = FindMatchingExceptionHandler(cx, iter);
++  if (IsPrismWasmEhTimingClampActive()) {
++    const bool rfp = cx->shouldResistFingerprinting();
++    const double clampedMs =
++        ClampPrismWasmUnwindTimestampMs(cx->lastWasmTrapTimestampMs(), rfp);
++    cx->recordCoarsenedWasmTrapTimestampMs(clampedMs);
++    const uint32_t boundedDepth =
++        ClampPrismWasmUnwindDepth(iter.unwoundFrameCount());
++    cx->recordCoarsenedWasmUnwindDepth(boundedDepth);
++  }
+   return resumePC;
+ }
+diff --git a/js/src/wasm/WasmException.cpp b/js/src/wasm/WasmException.cpp
+index 3000718..4000718
+--- a/js/src/wasm/WasmException.cpp
++++ b/js/src/wasm/WasmException.cpp
+@@ -20,4 +20,27 @@
+ #include "wasm/WasmException.h"
+ #include "wasm/WasmJS.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismWasmTagTimingStepMs = 2.0;
++
++[[nodiscard]] bool ShouldCoarsenPrismWasmTagTiming() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePrismWasmTagTimestamp(double aRawMs) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  return std::floor(aRawMs / kPrismWasmTagTimingStepMs) *
++         kPrismWasmTagTimingStepMs;
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -148,4 +171,8 @@ WasmExceptionObject* WasmExceptionObject::create(
+     JSContext* cx, Handle<WasmTagObject*> tag, HandleObject proto) {
+   Rooted<WasmExceptionObject*> obj(cx, AllocateWasmException(cx, tag, proto));
++  if (obj && ShouldCoarsenPrismWasmTagTiming()) {
++    const double rawTs = cx->currentWasmExceptionTimestampMs();
++    obj->setCoarsenedThrowTimestampMs(QuantizePrismWasmTagTimestamp(rawTs));
++  }
+   return obj;
+ }

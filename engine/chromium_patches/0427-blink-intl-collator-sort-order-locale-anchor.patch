@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 427/430] blink/wtf+v8/intl: anchor ICU Collator sort order and String.prototype.localeCompare to active Prism profile locale
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/wtf/text/collator_icu.cc b/third_party/blink/renderer/platform/wtf/text/collator_icu.cc
+index a000428..b000428
+--- a/third_party/blink/renderer/platform/wtf/text/collator_icu.cc
++++ b/third_party/blink/renderer/platform/wtf/text/collator_icu.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/platform/wtf/text/collator.h"
+ #include <unicode/ucol.h>
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstring>
+ 
+ namespace WTF {
+@@ -44,6 +46,19 @@ void Collator::CreateCollator() const {
+   DCHECK(!collator_);
+   UErrorCode status = U_ZERO_ERROR;
+   const char* effective_locale = locale_;
++  std::string anchored_locale;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor null, empty, or host-default collation requests to the active
++      // Prism profile locale so ICU sort weights never reflect host OS state.
++      if (!effective_locale || effective_locale[0] == '\0' ||
++          std::strcmp(effective_locale, "und") == 0 ||
++          std::strcmp(effective_locale, "default") == 0) {
++        anchored_locale = profile->locale;
++        effective_locale = anchored_locale.c_str();
++      }
++    }
++  }
+   collator_ = ucol_open(effective_locale, &status);
+   if (U_FAILURE(status)) {
+     status = U_ZERO_ERROR;
+@@ -64,6 +79,15 @@ void Collator::CreateCollator() const {
+   ucol_setAttribute(collator_, UCOL_CASE_FIRST,
+                     lower_first_ ? UCOL_LOWER_FIRST : UCOL_UPPER_FIRST,
+                     &status);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce canonical Unicode normalization mode for deterministic sort
++      // equivalence across host ICU build configurations.
++      UErrorCode norm_status = U_ZERO_ERROR;
++      ucol_setAttribute(collator_, UCOL_NORMALIZATION_MODE, UCOL_ON,
++                        &norm_status);
++    }
++  }
+ }
+ 
+ int Collator::Collate(const UChar* lhs,
+diff --git a/v8/src/objects/intl-objects.cc b/v8/src/objects/intl-objects.cc
+index a000429..b000429
+--- a/v8/src/objects/intl-objects.cc
++++ b/v8/src/objects/intl-objects.cc
+@@ -26,5 +26,6 @@
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-collator.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -1182,7 +1183,16 @@ MaybeDirectHandle<Smi> Intl::StringLocaleCompare(
+     DirectHandle<String> string2, DirectHandle<Object> locales,
+     DirectHandle<Object> options, const char* method_name) {
+   Factory* factory = isolate->factory();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor undefined/default localeCompare calls to the active Prism
++      // profile locale so JS sort order stays coherent with Intl.Collator.
++      if (IsUndefined(*locales, isolate)) {
++        locales = factory->NewStringFromAsciiChecked(profile->locale.c_str());
++      }
++    }
++  }
+   if (IsUndefined(*locales, isolate) && IsUndefined(*options, isolate)) {
+     return Smi::FromInt(
+         JSCollator::CompareStrings(isolate, *string1, *string2));
+   }

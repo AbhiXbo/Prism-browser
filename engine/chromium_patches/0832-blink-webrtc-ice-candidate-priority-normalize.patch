@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 832/835] blink/webrtc: normalize RTCIceCandidate priority local-preference bits and SDP candidate line priority
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc b/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc
+index a000833..b000833
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc
+@@ -28,4 +28,6 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.h"
+ #include "third_party/blink/renderer/platform/peerconnection/rtc_ice_candidate_platform.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -112,2 +114,18 @@ std::optional<uint32_t> RTCIceCandidate::priority() const {
+-  return platform_candidate_->Priority();
++  std::optional<uint32_t> raw_priority = platform_candidate_->Priority();
++  if (!raw_priority.has_value()) {
++    return raw_priority;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Per RFC 5245 Section 4.1.2.1:
++      // priority = (2^24)*(type_pref) + (2^8)*(local_pref) + (256 - comp_id).
++      // Normalize the middle 16-bit local_preference field to a canonical
++      // constant (0xFFFF) while preserving type_preference and component_id
++      // so local NIC enumeration counts and adapter ordering are not exposed.
++      constexpr uint32_t kTypeAndComponentMask = 0xFF0000FFu;
++      constexpr uint32_t kCanonicalLocalPrefBits = 0x00FFFF00u;
++      return (*raw_priority & kTypeAndComponentMask) | kCanonicalLocalPrefBits;
++    }
++  }
++  return raw_priority;
+ }
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.cc b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.cc
+index a000834..b000834
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.cc
+@@ -42,4 +42,9 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.h"
+ #include "third_party/blink/renderer/platform/peerconnection/rtc_ice_candidate_platform.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <sstream>
++#include <string>
++#include <vector>
+ 
+ namespace blink {
+@@ -1924,6 +1929,46 @@ void RTCPeerConnectionHandler::OnIceCandidate(
+     const std::string& sdp_mid,
+     int sdp_mline_index,
+     const std::string& sdp) {
++  std::string normalized_sdp = sdp;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !normalized_sdp.empty()) {
++      // Rewrite the 4th space-delimited token (priority) in the ICE candidate
++      // SDP attribute using the same canonical local_preference mask so the
++      // serialized SDP candidate string matches RTCIceCandidate::priority().
++      std::istringstream iss(normalized_sdp);
++      std::vector<std::string> tokens;
++      std::string tok;
++      while (iss >> tok) {
++        tokens.push_back(tok);
++      }
++      if (tokens.size() >= 4) {
++        uint64_t parsed = 0;
++        bool valid = !tokens[3].empty();
++        for (char c : tokens[3]) {
++          if (c < '0' || c > '9') {
++            valid = false;
++            break;
++          }
++          parsed = parsed * 10u + static_cast<uint64_t>(c - '0');
++        }
++        if (valid && parsed <= 0xFFFFFFFFull) {
++          constexpr uint32_t kTypeAndComponentMask = 0xFF0000FFu;
++          constexpr uint32_t kCanonicalLocalPrefBits = 0x00FFFF00u;
++          const uint32_t masked =
++              (static_cast<uint32_t>(parsed) & kTypeAndComponentMask) |
++              kCanonicalLocalPrefBits;
++          tokens[3] = std::to_string(masked);
++          std::ostringstream oss;
++          for (size_t i = 0; i < tokens.size(); ++i) {
++            if (i > 0) oss << ' ';
++            oss << tokens[i];
++          }
++          normalized_sdp = oss.str();
++        }
++      }
++    }
++  }
+   auto* candidate = MakeGarbageCollected<RTCIceCandidatePlatform>(
+-      String::FromUTF8(sdp), String::FromUTF8(sdp_mid), sdp_mline_index,
++      String::FromUTF8(normalized_sdp), String::FromUTF8(sdp_mid),
++      sdp_mline_index,
+       String::FromUTF8(username_fragment));

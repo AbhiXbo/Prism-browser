@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 185/185] dom/events + dom/permissions: enforce Clipboard read/write profile permission gate
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/events/Clipboard.cpp b/dom/events/Clipboard.cpp
+index 3000185..4000185
+--- a/dom/events/Clipboard.cpp
++++ b/dom/events/Clipboard.cpp
+@@ -28,4 +28,31 @@
+ #include "mozilla/dom/Clipboard.h"
+ #include "mozilla/dom/WindowContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool EvaluatePrismClipboardPermissionGate(
++    const prism::PrismRuntimeProfile& aProfile,
++    nsPIDOMWindowInner* aWindow,
++    bool aIsReadOperation) noexcept {
++  if (!aWindow) {
++    return false;
++  }
++  mozilla::dom::Document* doc = aWindow->GetExtantDoc();
++  if (!doc || !doc->IsSecureContext()) {
++    return false;
++  }
++  mozilla::dom::WindowContext* wc = aWindow->GetWindowContext();
++  if (!wc || !wc->HasValidTransientUserGestureActivation()) {
++    return false;
++  }
++  if (aIsReadOperation && aProfile.profile_id.empty() &&
++      aProfile.anchor_id.empty()) {
++    return false;
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -276,7 +303,14 @@ already_AddRefed<Promise> Clipboard::ReadText(nsIPrincipal& aSubjectPrincipal,
+                                               ErrorResult& aRv) {
+   RefPtr<Promise> p = CreatePromise(aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!EvaluatePrismClipboardPermissionGate(*profile, GetOwnerWindow(),
++                                              /*aIsReadOperation=*/true)) {
++      p->MaybeReject(NS_ERROR_DOM_NOT_ALLOWED_ERR);
++      return p.forget();
++    }
++  }
+   return ReadTextInternal(aSubjectPrincipal, p.forget(), aRv);
+ }
+@@ -392,8 +426,15 @@ already_AddRefed<Promise> Clipboard::WriteText(const nsAString& aData,
+                                                nsIPrincipal& aSubjectPrincipal,
+                                                ErrorResult& aRv) {
+   RefPtr<Promise> p = CreatePromise(aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!EvaluatePrismClipboardPermissionGate(*profile, GetOwnerWindow(),
++                                              /*aIsReadOperation=*/false)) {
++      p->MaybeReject(NS_ERROR_DOM_NOT_ALLOWED_ERR);
++      return p.forget();
++    }
++  }
+   return WriteTextInternal(aData, aSubjectPrincipal, p.forget(), aRv);
+ }
+diff --git a/dom/permissions/Permissions.cpp b/dom/permissions/Permissions.cpp
+index 3000285..4000285
+--- a/dom/permissions/Permissions.cpp
++++ b/dom/permissions/Permissions.cpp
+@@ -26,4 +26,6 @@
+ #include "mozilla/dom/Permissions.h"
+ #include "mozilla/dom/PermissionStatus.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "nsString.h"
+ 
+ namespace mozilla::dom {
+@@ -134,8 +136,19 @@ already_AddRefed<Promise> Permissions::QueryClipboardPermissionState(
+     const nsAString& aPermissionName, ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (aPermissionName.EqualsLiteral("clipboard-read")) {
++      return ResolvePermissionStatus(PermissionState::Prompt, p.forget(), aRv);
++    }
++    if (aPermissionName.EqualsLiteral("clipboard-write")) {
++      const PermissionState state =
++          !profile->profile_id.empty() ? PermissionState::Prompt
++                                       : PermissionState::Denied;
++      return ResolvePermissionStatus(state, p.forget(), aRv);
++    }
++  }
+   return QueryClipboardPermissionStateInternal(aPermissionName, p.forget(),
+                                                aRv);
+ }

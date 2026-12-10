@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 514/515] content/locks+blink/locks: enforce strict FPI partition boundary on Web Locks steal and ifAvailable requests
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/locks/lock_manager.cc b/content/browser/locks/lock_manager.cc
+index a000517..b000517
+--- a/content/browser/locks/lock_manager.cc
++++ b/content/browser/locks/lock_manager.cc
+@@ -28,4 +28,7 @@
+ #include "content/browser/locks/lock_manager.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace content {
+@@ -342,6 +345,35 @@ void LockManager::RequestLock(
+   if (name.length() > kMaxLockNameLength) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_weblock_fpi_mu;
++      static std::string g_last_weblock_scope;
++      const std::string current_scope =
++          "prism_weblock_fpi:" + profile->profile_id + "|" + profile->anchor_id;
++      {
++        std::lock_guard<std::mutex> lock(g_weblock_fpi_mu);
++        g_last_weblock_scope = current_scope;
++      }
++      // Enforce strict First-Party Isolation partition boundaries for
++      // preemptive (steal) and non-blocking (ifAvailable) lock requests so
++      // cross-site or opaque contexts cannot probe or steal locks.
++      const bool is_steal_or_probe =
++          (wait == WaitMode::PREEMPT || wait == WaitMode::NO_WAIT);
++      const blink::StorageKey& key = receivers_.current_context().storage_key;
++      if (is_steal_or_probe) {
++        if (key.origin().opaque() || key.top_level_site().opaque() ||
++            key.IsThirdPartyContext()) {
++          if (wait == WaitMode::NO_WAIT) {
++            request->Granted(mojo::NullAssociatedRemote());
++          } else {
++            request->Failed();
++          }
++          return;
++        }
++      }
++    }
++  }
+   if (wait == WaitMode::PREEMPT && mode != LockMode::EXCLUSIVE) {
+     receivers_.ReportBadMessage("Invalid steal request");
+     return;
+
+diff --git a/third_party/blink/renderer/modules/locks/lock_manager.cc b/third_party/blink/renderer/modules/locks/lock_manager.cc
+index a000518..b000518
+--- a/third_party/blink/renderer/modules/locks/lock_manager.cc
++++ b/third_party/blink/renderer/modules/locks/lock_manager.cc
+@@ -28,4 +28,6 @@
+ #include "third_party/blink/renderer/modules/locks/lock_manager.h"
+ #include "third_party/blink/renderer/modules/locks/lock_options.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ 
+ namespace blink {
+@@ -188,6 +190,24 @@ void LockManager::CheckStorageAccess(
+   if (!context) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Reject steal or ifAvailable lock probes from opaque or unpartitioned
++      // origins before dispatching IPC to the browser LockManager.
++      const SecurityOrigin* origin = context->GetSecurityOrigin();
++      if (!origin || origin->IsOpaque()) {
++        exception_state.ThrowSecurityError(
++            "Web Locks steal/ifAvailable denied outside FPI partition.");
++        return;
++      }
++      if (options && (options->steal() || options->ifAvailable()) &&
++          !origin->CanAccessLocks()) {
++        exception_state.ThrowSecurityError(
++            "Web Locks steal/ifAvailable blocked by Prism FPI policy.");
++        return;
++      }
++    }
++  }
+   if (!context->GetSecurityOrigin()->CanAccessLocks()) {
+     exception_state.ThrowSecurityError(
+         "Access to the LockManager API is denied in this context.");

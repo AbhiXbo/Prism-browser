@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 258/260] security/manager/ssl: enforce NSS TLS ALPN protocol list profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/manager/ssl/nsNSSIOLayer.cpp b/security/manager/ssl/nsNSSIOLayer.cpp
+index 3000258..4000258
+--- a/security/manager/ssl/nsNSSIOLayer.cpp
++++ b/security/manager/ssl/nsNSSIOLayer.cpp
+@@ -38,4 +38,41 @@
+ #include "nsNSSIOLayer.h"
+ #include "ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
++
++namespace {
++
++void ApplyPrismAlpnProtocolList(PRFileDesc* aFd,
++                                const prism::PrismRuntimeProfile& aProfile) {
++  prism::tls::ProfileSynthesisOptions opts;
++  opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++  opts.seed = aProfile.canvas_seed != 0
++                  ? prism::PrismProfileLoader::DeriveSubsystemSeed(
++                        aProfile.canvas_seed, 0x544C53414C504E31ULL, 0)
++                  : 0x505249534d373030ULL;
++  opts.has_sni_domain = true;
++  opts.enable_grease = true;
++  opts.permute_extensions = true;
++  const auto synthesized = prism::tls::SynthesizeChromiumProfile(opts);
++  if (!prism::tls::VerifyTlsHttp2Parity(synthesized).ok ||
++      synthesized.tls.alpn_protocols.empty()) {
++    return;
++  }
++  nsTArray<uint8_t> wireAlpn;
++  for (const auto& proto : synthesized.tls.alpn_protocols) {
++    if (proto.empty() || proto.size() > 255U) {
++      continue;
++    }
++    wireAlpn.AppendElement(static_cast<uint8_t>(proto.size()));
++    wireAlpn.AppendElements(
++        reinterpret_cast<const uint8_t*>(proto.data()), proto.size());
++  }
++  if (!wireAlpn.IsEmpty()) {
++    (void)SSL_SetNextProtoNego(aFd, wireAlpn.Elements(),
++                               static_cast<unsigned int>(wireAlpn.Length()));
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -1690,5 +1727,8 @@ nsresult nsSSLIOLayerSetOptions(PRFileDesc* fd, bool forSTARTTLS,
+   if (NS_FAILED(rv)) {
+     return rv;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    ApplyPrismAlpnProtocolList(fd, *profile);
++  }
+   return NS_OK;
+ }
+diff --git a/security/manager/ssl/nsNSSSocketInfo.cpp b/security/manager/ssl/nsNSSSocketInfo.cpp
+index 3000358..4000358
+--- a/security/manager/ssl/nsNSSSocketInfo.cpp
++++ b/security/manager/ssl/nsNSSSocketInfo.cpp
+@@ -26,4 +26,6 @@
+ #include "nsNSSSocketInfo.h"
+ #include "ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace mozilla::psm {
+@@ -412,3 +414,22 @@ nsresult nsNSSSocketInfo::SetNPNList(nsTArray<nsCString>& aNPNList) {
+   nsTArray<nsCString> effectiveList = aNPNList.Clone();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::tls::ProfileSynthesisOptions opts;
++    opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++    opts.seed = profile->canvas_seed != 0
++                    ? prism::PrismProfileLoader::DeriveSubsystemSeed(
++                          profile->canvas_seed, 0x544C53414C504E31ULL, 0)
++                    : 0x505249534d373030ULL;
++    const auto synthesized = prism::tls::SynthesizeChromiumProfile(opts);
++    if (prism::tls::VerifyTlsHttp2Parity(synthesized).ok &&
++        !synthesized.tls.alpn_protocols.empty()) {
++      effectiveList.Clear();
++      for (const auto& proto : synthesized.tls.alpn_protocols) {
++        if (!proto.empty()) {
++          effectiveList.AppendElement(
++              nsCString(proto.data(), proto.size()));
++        }
++      }
++    }
++  }
+   return SetNPNListInternal(effectiveList);
+ }

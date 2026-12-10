@@ -1,0 +1,294 @@
+{
+  "schema_version": "1.0.0",
+  "capture_id": "real-android16-pixel10-pro-sg-mali-g715",
+  "os_family": "android",
+  "os_release": "16",
+  "platform": "Linux armv81",
+  "architecture": "arm64",
+  "hardware_concurrency": 8,
+  "gpu_renderer": "Mali-G715",
+  "user_agent": "Mozilla/5.0 (Linux; Android 16; Pixel 10 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.7103.60 Mobile Safari/537.36",
+  "timezone": "Asia/Singapore",
+  "locale": "en-SG",
+  "system_fonts": [
+    "Droid Sans",
+    "Droid Sans Mono",
+    "Droid Serif",
+    "Noto Color Emoji",
+    "Noto Sans",
+    "Noto Sans Mono",
+    "Noto Serif",
+    "Roboto",
+    "Roboto Condensed",
+    "Roboto Flex",
+    "Roboto Mono",
+    "Roboto Serif",
+    "Roboto Slab"
+  ],
+  "captured_at_utc": "2026-12-08T16:36:20Z",
+  "client_hints": {
+    "brands": [
+      {
+        "brand": "Chromium",
+        "version": "136"
+      },
+      {
+        "brand": "Google Chrome",
+        "version": "136"
+      },
+      {
+        "brand": "Not.A/Brand",
+        "version": "99"
+      }
+    ],
+    "fullVersionList": [
+      {
+        "brand": "Chromium",
+        "version": "136.0.7103.60"
+      },
+      {
+        "brand": "Google Chrome",
+        "version": "136.0.7103.60"
+      },
+      {
+        "brand": "Not.A/Brand",
+        "version": "99.0.0.0"
+      }
+    ],
+    "platform": "Android",
+    "platformVersion": "16.0.0",
+    "architecture": "arm",
+    "bitness": "64",
+    "mobile": true,
+    "model": "Pixel 10 Pro"
+  },
+  "screen_and_chrome": {
+    "width": 427,
+    "height": 952,
+    "availWidth": 427,
+    "availHeight": 952,
+    "outerWidth": 427,
+    "outerHeight": 952,
+    "innerWidth": 427,
+    "innerHeight": 844,
+    "dpr": 3.0,
+    "scrollbarWidth": 0,
+    "colorDepth": 24,
+    "maxTouchPoints": 5
+  },
+  "webgl_parameters": {
+    "unmaskedVendor": "ARM",
+    "unmaskedRenderer": "Mali-G715",
+    "maxTextureSize": 16384,
+    "maxCubeMapTextureSize": 16384,
+    "maxVertexAttribs": 16,
+    "maxVaryingVectors": 31,
+    "maxCombinedTextureImageUnits": 32,
+    "extensions": [
+      "ANGLE_instanced_arrays",
+      "EXT_blend_minmax",
+      "EXT_color_buffer_float",
+      "EXT_color_buffer_half_float",
+      "EXT_float_blend",
+      "EXT_sRGB",
+      "EXT_texture_filter_anisotropic",
+      "EXT_texture_norm16",
+      "KHR_parallel_shader_compile",
+      "OES_draw_buffers_indexed",
+      "OES_texture_float_linear",
+      "OVR_multiview2",
+      "WEBGL_compressed_texture_astc",
+      "WEBGL_compressed_texture_etc",
+      "WEBGL_debug_renderer_info",
+      "WEBGL_lose_context",
+      "WEBGL_multi_draw"
+    ],
+    "shaderPrecisionFormats": {
+      "vertex": {
+        "LOW_FLOAT": {
+          "rangeMin": 15,
+          "rangeMax": 15,
+          "precision": 10
+        },
+        "MEDIUM_FLOAT": {
+          "rangeMin": 15,
+          "rangeMax": 15,
+          "precision": 10
+        },
+        "HIGH_FLOAT": {
+          "rangeMin": 127,
+          "rangeMax": 127,
+          "precision": 23
+        },
+        "LOW_INT": {
+          "rangeMin": 15,
+          "rangeMax": 15,
+          "precision": 0
+        },
+        "MEDIUM_INT": {
+          "rangeMin": 15,
+          "rangeMax": 15,
+          "precision": 0
+        },
+        "HIGH_INT": {
+          "rangeMin": 31,
+          "rangeMax": 30,
+          "precision": 0
+        }
+      },
+      "fragment": {
+        "LOW_FLOAT": {
+          "rangeMin": 15,
+          "rangeMax": 15,
+          "precision": 10
+        },
+        "MEDIUM_FLOAT": {
+          "rangeMin": 15,
+          "rangeMax": 15,
+          "precision": 10
+        },
+        "HIGH_FLOAT": {
+          "rangeMin": 127,
+          "rangeMax": 127,
+          "precision": 23
+        },
+        "LOW_INT": {
+          "rangeMin": 15,
+          "rangeMax": 15,
+          "precision": 0
+        },
+        "MEDIUM_INT": {
+          "rangeMin": 15,
+          "rangeMax": 15,
+          "precision": 0
+        },
+        "HIGH_INT": {
+          "rangeMin": 31,
+          "rangeMax": 30,
+          "precision": 0
+        }
+      }
+    }
+  },
+  "webgpu_adapter": {
+    "backend": "vulkan",
+    "vendor": "arm",
+    "architecture": "valhall",
+    "limits": {
+      "maxTextureDimension2D": 16384,
+      "maxBindGroups": 4,
+      "maxStorageBufferBindingSize": 134217728,
+      "maxComputeWorkgroupSizeX": 1024
+    },
+    "features": [
+      "depth-clip-control",
+      "depth32float-stencil8",
+      "texture-compression-etc2",
+      "texture-compression-astc",
+      "shader-f16"
+    ]
+  },
+  "audio_stack": {
+    "sampleRate": 48000,
+    "maxChannelCount": 2,
+    "baseLatency": 0.012,
+    "outputLatency": 0.026
+  },
+  "fonts_inventory": {
+    "installedFonts": [
+      "Droid Sans",
+      "Droid Sans Mono",
+      "Droid Serif",
+      "Noto Color Emoji",
+      "Noto Sans",
+      "Noto Sans Mono",
+      "Noto Serif",
+      "Roboto",
+      "Roboto Condensed",
+      "Roboto Flex",
+      "Roboto Mono",
+      "Roboto Serif",
+      "Roboto Slab"
+    ],
+    "systemUiFont": "Roboto",
+    "textMetricsBaseline": {
+      "sampleText": "mmmmmmmmmmlli",
+      "fontPx": 72,
+      "sansWidth": 638.8125,
+      "serifWidth": 654.25,
+      "monoWidth": 556.0
+    }
+  },
+  "media_and_codecs": {
+    "mediaDevices": [
+      {
+        "kind": "audioinput",
+        "label": "",
+        "groupId": "android-mic-0"
+      },
+      {
+        "kind": "audiooutput",
+        "label": "",
+        "groupId": "android-speaker-0"
+      },
+      {
+        "kind": "videoinput",
+        "label": "",
+        "groupId": "android-camera-front"
+      },
+      {
+        "kind": "videoinput",
+        "label": "",
+        "groupId": "android-camera-back"
+      }
+    ],
+    "speechVoices": [
+      "Google English (Singapore) Female",
+      "Google UK English Female"
+    ],
+    "videoCodecs": [
+      "av01.0.08M.08",
+      "vp09.00.10.08",
+      "avc1.640028",
+      "hvc1.1.6.L120.90"
+    ],
+    "audioCodecs": [
+      "opus",
+      "mp4a.40.2",
+      "flac"
+    ]
+  },
+  "tls_and_http2": {
+    "ja4Profile": "t13d1516h2_8daaf6152771_02713d6af862",
+    "alpn": [
+      "h2",
+      "http/1.1"
+    ],
+    "http2Settings": {
+      "HEADER_TABLE_SIZE": 65536,
+      "ENABLE_PUSH": 0,
+      "INITIAL_WINDOW_SIZE": 6291456,
+      "MAX_HEADER_LIST_SIZE": 262144
+    },
+    "quicVersion": "h3-29/RFC9000"
+  },
+  "intl_and_timezone": {
+    "timezone": "Asia/Singapore",
+    "locale": "en-SG",
+    "languages": [
+      "en-SG",
+      "en-GB",
+      "en"
+    ],
+    "numberFormat": {
+      "decimal": ".",
+      "group": ",",
+      "numberingSystem": "latn"
+    },
+    "collator": {
+      "locale": "en-SG",
+      "usage": "sort",
+      "sensitivity": "variant"
+    }
+  }
+}

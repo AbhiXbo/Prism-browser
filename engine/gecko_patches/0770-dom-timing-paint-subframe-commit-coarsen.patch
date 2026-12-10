@@ -1,0 +1,121 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 770/770] layout/base + dom/performance: coarsen subframe paint-commit and presentation timestamps under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/base/nsRefreshDriver.cpp b/layout/base/nsRefreshDriver.cpp
+index 3000770..4000770
+--- a/layout/base/nsRefreshDriver.cpp
++++ b/layout/base/nsRefreshDriver.cpp
+@@ -34,4 +34,39 @@
+ #include "nsRefreshDriver.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismSubframeCommitRfpStepMs = 100.0;
++constexpr double kPrismSubframeCommitDefaultStepMs = 16.0;
++constexpr double kPrismSubframeCommitCrossOriginStepMs = 32.0;
++constexpr double kPrismSubframeCommitCeilingMs = 86400000.0;
++
++[[nodiscard]] bool IsPrismSubframePaintCommitGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismSubframeCommitMs(
++    double aRawCommitMs, bool aIsCrossOriginSubframe,
++    bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawCommitMs) || aRawCommitMs <= 0.0) {
++    return 0.0;
++  }
++  const double clamped = std::min(aRawCommitMs, kPrismSubframeCommitCeilingMs);
++  double step = kPrismSubframeCommitDefaultStepMs;
++  if (aRfpEnabled) {
++    step = kPrismSubframeCommitRfpStepMs;
++  } else if (aIsCrossOriginSubframe) {
++    step = kPrismSubframeCommitCrossOriginStepMs;
++  }
++  return std::floor(clamped / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -2642,5 +2677,12 @@ void nsRefreshDriver::NotifySubframePaintCommit(
+     dom::Document* aSubframeDoc, DOMHighResTimeStamp aCommitTimeMs,
+     bool aIsCrossOriginSubframe) {
+   MOZ_ASSERT(aSubframeDoc);
++  DOMHighResTimeStamp effectiveCommitMs = aCommitTimeMs;
++  const bool rfp =
++      aSubframeDoc->ShouldResistFingerprinting(RFPTarget::ReduceTimerPrecision);
++  if (rfp || IsPrismSubframePaintCommitGuardActive()) {
++    effectiveCommitMs = CoarsenPrismSubframeCommitMs(
++        aCommitTimeMs, aIsCrossOriginSubframe, rfp);
++  }
+-  DispatchSubframePaintCommitToPerformance(aSubframeDoc, aCommitTimeMs);
++  DispatchSubframePaintCommitToPerformance(aSubframeDoc, effectiveCommitMs);
+ }
+diff --git a/dom/performance/PerformancePaintTiming.cpp b/dom/performance/PerformancePaintTiming.cpp
+index 3000870..4000870
+--- a/dom/performance/PerformancePaintTiming.cpp
++++ b/dom/performance/PerformancePaintTiming.cpp
+@@ -20,4 +20,33 @@
+ #include "PerformancePaintTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismSubframePresentationRfpStepMs = 100.0;
++constexpr double kPrismSubframePresentationDefaultStepMs = 16.0;
++constexpr double kPrismSubframePresentationMaxMs = 86400000.0;
++
++[[nodiscard]] bool ShouldCoarsenPrismSubframePresentation() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] DOMHighResTimeStamp QuantizePrismSubframePresentationMs(
++    DOMHighResTimeStamp aRawMs, bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double clamped = std::min(aRawMs, kPrismSubframePresentationMaxMs);
++  const double step = aRfpEnabled ? kPrismSubframePresentationRfpStepMs
++                                  : kPrismSubframePresentationDefaultStepMs;
++  return std::floor(clamped / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,3 +141,19 @@ DOMHighResTimeStamp PerformancePaintTiming::PresentationTime() const {
+   const DOMHighResTimeStamp rawPresentation = mPresentationTime;
++  const bool rfp =
++      mPerformance && mPerformance->ShouldResistFingerprinting(
++                          RFPTarget::ReduceTimerPrecision);
++  if (rfp || ShouldCoarsenPrismSubframePresentation()) {
++    return QuantizePrismSubframePresentationMs(rawPresentation, rfp);
++  }
+   return rawPresentation;
+ }
++
++void PerformancePaintTiming::ReportSubframePaintCommit(
++    DOMHighResTimeStamp aCommitTimeMs) {
++  const bool rfp =
++      mPerformance && mPerformance->ShouldResistFingerprinting(
++                          RFPTarget::ReduceTimerPrecision);
++  mPresentationTime = (rfp || ShouldCoarsenPrismSubframePresentation())
++                          ? QuantizePrismSubframePresentationMs(aCommitTimeMs, rfp)
++                          : aCommitTimeMs;
++}

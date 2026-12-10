@@ -1,0 +1,54 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 104/105] net/http: normalize DNT and Sec-GPC privacy headers and Navigator.doNotTrack consistently with active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
+index a0000c2..b0000c2 100644
+--- a/net/url_request/url_request_http_job.cc
++++ b/net/url_request/url_request_http_job.cc
+@@ -52,5 +52,6 @@
+ #include "net/url_request/url_request_http_job.h"
+ #include "net/http/http_request_headers.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include "net/base/net_export.h"
+ 
+ namespace net {
+@@ -712,7 +713,18 @@ void URLRequestHttpJob::AddExtraHeaders() {
+       if (referrer.is_valid()) {
+         request_info_.extra_headers.SetHeader(HttpRequestHeaders::kReferer,
+                                               referrer.spec());
+       }
+     }
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool emit_gpc =
++        (profile->os_family_enum != prism::OsFamily::kUnknown);
++    if (emit_gpc) {
++      request_info_.extra_headers.SetHeader("Sec-GPC", "1");
++    } else {
++      request_info_.extra_headers.RemoveHeader("Sec-GPC");
++    }
++    // Keep DNT consistent across all subresources in the active profile.
++    request_info_.extra_headers.SetHeader("DNT", "1");
++  }
+ }
+diff --git a/third_party/blink/renderer/core/frame/navigator.cc b/third_party/blink/renderer/core/frame/navigator.cc
+index a0000c3..b0000c3 100644
+--- a/third_party/blink/renderer/core/frame/navigator.cc
++++ b/third_party/blink/renderer/core/frame/navigator.cc
+@@ -34,4 +34,5 @@
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -112,6 +113,9 @@ String Navigator::doNotTrack() {
+   if (!DomWindow()) {
+     return String();
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    return "1";
++  }
+   if (DomWindow()->GetFrame()->GetSettings()->GetDoNotTrack()) {
+     return "1";
+   }

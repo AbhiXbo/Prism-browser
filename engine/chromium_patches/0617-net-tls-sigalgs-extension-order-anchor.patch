@@ -1,0 +1,117 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 617/620] net/tls: anchor TLS 1.3 signature_algorithms extension order to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index a000618..b000618
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -34,4 +34,7 @@
+ #include "net/socket/ssl_client_socket_impl.h"
+ #include "third_party/boringssl/src/include/openssl/ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <vector>
+ 
+ namespace net {
+@@ -842,6 +845,44 @@ int SSLClientSocketImpl::Init() {
+   if (!context_->config().alps_enabled) {
+     SSL_set_alps_use_new_codepoint(ssl_.get(), 0);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce OS/engine-coherent TLS 1.3 signature_algorithms extension
++      // order in ClientHello so TCP TLS handshakes match the active Prism
++      // device anchor without leaking host crypto-policy variations.
++      const bool is_ios_anchor =
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      std::vector<uint16_t> anchored_sigalgs;
++      if (is_ios_anchor) {
++        anchored_sigalgs = {
++            SSL_SIGN_ECDSA_SECP256R1_SHA256,
++            SSL_SIGN_RSA_PSS_RSAE_SHA256,
++            SSL_SIGN_RSA_PKCS1_SHA256,
++            SSL_SIGN_ECDSA_SECP384R1_SHA384,
++            SSL_SIGN_RSA_PSS_RSAE_SHA384,
++            SSL_SIGN_RSA_PKCS1_SHA384,
++            SSL_SIGN_ECDSA_SECP521R1_SHA512,
++            SSL_SIGN_RSA_PSS_RSAE_SHA512,
++            SSL_SIGN_RSA_PKCS1_SHA512,
++        };
++      } else {
++        anchored_sigalgs = {
++            SSL_SIGN_ECDSA_SECP256R1_SHA256,
++            SSL_SIGN_RSA_PSS_RSAE_SHA256,
++            SSL_SIGN_RSA_PKCS1_SHA256,
++            SSL_SIGN_ECDSA_SECP384R1_SHA384,
++            SSL_SIGN_RSA_PSS_RSAE_SHA384,
++            SSL_SIGN_RSA_PKCS1_SHA384,
++            SSL_SIGN_RSA_PSS_RSAE_SHA512,
++            SSL_SIGN_RSA_PKCS1_SHA512,
++        };
++      }
++      if (!SSL_set_verify_algorithm_prefs(ssl_.get(), anchored_sigalgs.data(),
++                                          anchored_sigalgs.size())) {
++        return ERR_UNEXPECTED;
++      }
++    }
++  }
+   if (!SSL_set_tlsext_host_name(ssl_.get(), host_and_port_.host().c_str())) {
+     return ERR_UNEXPECTED;
+   }
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/tls_client_handshaker.cc b/net/third_party/quiche/src/quiche/quic/core/tls_client_handshaker.cc
+index a000619..b000619
+--- a/net/third_party/quiche/src/quiche/quic/core/tls_client_handshaker.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/tls_client_handshaker.cc
+@@ -22,4 +22,7 @@
+ #include "quiche/quic/core/tls_client_handshaker.h"
+ #include "third_party/boringssl/src/include/openssl/ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <vector>
+ 
+ namespace quic {
+@@ -152,6 +155,41 @@ bool TlsClientHandshaker::CryptoConnect() {
+   if (!SetTransportParameters()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Keep QUIC TLS 1.3 signature_algorithms extension order strictly
++      // coherent with TCP TLS 1.3 for the active Prism OS/engine anchor.
++      const bool is_ios_anchor =
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      std::vector<uint16_t> quic_sigalgs;
++      if (is_ios_anchor) {
++        quic_sigalgs = {
++            SSL_SIGN_ECDSA_SECP256R1_SHA256,
++            SSL_SIGN_RSA_PSS_RSAE_SHA256,
++            SSL_SIGN_RSA_PKCS1_SHA256,
++            SSL_SIGN_ECDSA_SECP384R1_SHA384,
++            SSL_SIGN_RSA_PSS_RSAE_SHA384,
++            SSL_SIGN_RSA_PKCS1_SHA384,
++            SSL_SIGN_ECDSA_SECP521R1_SHA512,
++            SSL_SIGN_RSA_PSS_RSAE_SHA512,
++            SSL_SIGN_RSA_PKCS1_SHA512,
++        };
++      } else {
++        quic_sigalgs = {
++            SSL_SIGN_ECDSA_SECP256R1_SHA256,
++            SSL_SIGN_RSA_PSS_RSAE_SHA256,
++            SSL_SIGN_RSA_PKCS1_SHA256,
++            SSL_SIGN_ECDSA_SECP384R1_SHA384,
++            SSL_SIGN_RSA_PSS_RSAE_SHA384,
++            SSL_SIGN_RSA_PKCS1_SHA384,
++            SSL_SIGN_RSA_PSS_RSAE_SHA512,
++            SSL_SIGN_RSA_PKCS1_SHA512,
++        };
++      }
++      SSL_set_verify_algorithm_prefs(ssl(), quic_sigalgs.data(),
++                                     quic_sigalgs.size());
++    }
++  }
+   AdvanceHandshake();
+   return true;
+ }

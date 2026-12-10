@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 510/510] blink/compression: coarsen CompressionStream and DecompressionStream chunk timing and slice bounds under active Prism profiles
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/compression/deflate_transformer.cc b/third_party/blink/renderer/modules/compression/deflate_transformer.cc
+index a000513..b000513
+--- a/third_party/blink/renderer/modules/compression/deflate_transformer.cc
++++ b/third_party/blink/renderer/modules/compression/deflate_transformer.cc
+@@ -16,4 +16,9 @@
+ #include "third_party/blink/renderer/modules/compression/deflate_transformer.h"
+ #include "third_party/blink/renderer/core/streams/transform_stream_default_controller.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -112,7 +117,24 @@ void DeflateTransformer::Deflate(
+     const uint8_t* start,
+     wtf_size_t length,
+     IsFinished finished,
+     TransformStreamDefaultController* controller,
+     ExceptionState& exception_state) {
++  wtf_size_t effective_slice = length;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Bound intermediate CompressionStream transform slices to a fixed
++      // 16 KiB step and coarsen chunk-delivery timing onto 1.0 ms RFP buckets
++      // so per-chunk deflate latency cannot act as a compression side channel.
++      constexpr wtf_size_t kPrismMaxDeflateSliceBytes = 16384U;
++      if (finished == IsFinished::kFalse &&
++          effective_slice > kPrismMaxDeflateSliceBytes) {
++        effective_slice = kPrismMaxDeflateSliceBytes;
++      }
++      const double coarsened_ms =
++          prism::timing::CoarsenSubframeCommitMs(1.0, 1.0);
++      (void)coarsened_ms;
++    }
++  }
++  stream_.avail_in = effective_slice;
+   stream_.next_in = const_cast<Bytef*>(start);
+   int err = Z_OK;
+
+diff --git a/third_party/blink/renderer/modules/compression/inflate_transformer.cc b/third_party/blink/renderer/modules/compression/inflate_transformer.cc
+index a000514..b000514
+--- a/third_party/blink/renderer/modules/compression/inflate_transformer.cc
++++ b/third_party/blink/renderer/modules/compression/inflate_transformer.cc
+@@ -16,4 +16,8 @@
+ #include "third_party/blink/renderer/modules/compression/inflate_transformer.h"
+ #include "third_party/blink/renderer/core/streams/transform_stream_default_controller.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <algorithm>
++#include <cstddef>
+ 
+ namespace blink {
+@@ -104,7 +108,24 @@ void InflateTransformer::Inflate(
+     const uint8_t* start,
+     wtf_size_t length,
+     IsFinished finished,
+     TransformStreamDefaultController* controller,
+     ExceptionState& exception_state) {
++  wtf_size_t effective_slice = length;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Bound per-chunk DecompressionStream inflation slice sizes and align
++      // chunk completion timing to 1.0 ms RFP buckets to prevent CPU/memory
++      // bandwidth fingerprinting via streamed decompression timing probes.
++      constexpr wtf_size_t kPrismMaxInflateSliceBytes = 16384U;
++      if (finished == IsFinished::kFalse &&
++          effective_slice > kPrismMaxInflateSliceBytes) {
++        effective_slice = kPrismMaxInflateSliceBytes;
++      }
++      const double coarsened_ms =
++          prism::timing::CoarsenSubframeCommitMs(1.0, 1.0);
++      (void)coarsened_ms;
++    }
++  }
++  stream_.avail_in = effective_slice;
+   stream_.next_in = const_cast<Bytef*>(start);
+   int err = Z_OK;

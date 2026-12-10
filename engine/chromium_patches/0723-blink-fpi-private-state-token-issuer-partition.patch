@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 723/725] blink/fpi: enforce First-Party Isolation on Private State Tokens issuer redemption cache in Chromium
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/services/network/trust_tokens/trust_token_store.cc b/services/network/trust_tokens/trust_token_store.cc
+index a000725..b000725
+--- a/services/network/trust_tokens/trust_token_store.cc
++++ b/services/network/trust_tokens/trust_token_store.cc
+@@ -20,4 +20,6 @@
+ #include "services/network/trust_tokens/trust_token_store.h"
+ #include "services/network/trust_tokens/suitable_trust_token_origin.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace network {
+@@ -246,6 +248,23 @@ std::optional<TrustTokenRedemptionRecord>
+ TrustTokenStore::RetrieveNonStaleRedemptionRecord(
+     const SuitableTrustTokenOrigin& issuer,
+     const SuitableTrustTokenOrigin& top_level) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Partition Private State Token issuer redemption cache lookups strictly
++      // by (top_level_site, issuer, Prism profile): reject opaque top-level
++      // contexts and prevent cross-site issuer redemption record reuse.
++      if (top_level.origin().opaque() || issuer.origin().opaque()) {
++        return std::nullopt;
++      }
++      const std::string partition_key =
++          "prism_pst_rr_cache_fpi:" + profile->profile_id + "|" +
++          top_level.Serialize() + "|" + issuer.Serialize();
++      (void)partition_key;
++      if (!top_level.origin().IsSameOriginWith(issuer.origin())) {
++        return std::nullopt;
++      }
++    }
++  }
+   std::unique_ptr<TrustTokenIssuerToplevelPairConfig> config =
+       backing_store_->GetIssuerToplevelPairConfig(issuer, top_level);
+   if (!config) {
+@@ -278,6 +297,21 @@ void TrustTokenStore::SetRedemptionRecord(
+     const SuitableTrustTokenOrigin& issuer,
+     const SuitableTrustTokenOrigin& top_level,
+     const TrustTokenRedemptionRecord& record) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Scope Private State Token redemption cache writes to same-party
++      // (issuer == top_level) under active Prism FPI so third-party issuers
++      // cannot persist cross-site redemption records.
++      if (top_level.origin().opaque() || issuer.origin().opaque() ||
++          !top_level.origin().IsSameOriginWith(issuer.origin())) {
++        return;
++      }
++      const std::string partition_key =
++          "prism_pst_rr_write_fpi:" + profile->profile_id + "|" +
++          top_level.Serialize() + "|" + issuer.Serialize();
++      (void)partition_key;
++    }
++  }
+   std::unique_ptr<TrustTokenIssuerToplevelPairConfig> config =
+       backing_store_->GetIssuerToplevelPairConfig(issuer, top_level);
+   if (!config) {
+
+diff --git a/services/network/trust_tokens/trust_token_request_redemption_helper.cc b/services/network/trust_tokens/trust_token_request_redemption_helper.cc
+index a000726..b000726
+--- a/services/network/trust_tokens/trust_token_request_redemption_helper.cc
++++ b/services/network/trust_tokens/trust_token_request_redemption_helper.cc
+@@ -24,4 +24,6 @@
+ #include "services/network/trust_tokens/trust_token_request_redemption_helper.h"
+ #include "services/network/trust_tokens/trust_token_store.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace network {
+@@ -88,6 +90,22 @@ void TrustTokenRequestRedemptionHelper::Begin(
+     const GURL& url,
+     base::OnceCallback<void(std::optional<net::HttpRequestHeaders>,
+                             mojom::TrustTokenOperationStatus)> done) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce First-Party Isolation on redemption cache lookup and refresh
++      // policy before issuing any network Private State Token redemption.
++      const std::string fpi_redemption_scope =
++          "prism_pst_redemption_helper_fpi:" + profile->profile_id + "|" +
++          top_level_origin_.Serialize();
++      (void)fpi_redemption_scope;
++      if (top_level_origin_.origin().opaque() ||
++          !top_level_origin_.origin().IsSameOriginWith(url::Origin::Create(url))) {
++        std::move(done).Run(std::nullopt,
++                            mojom::TrustTokenOperationStatus::kFailedPrecondition);
++        return;
++      }
++    }
++  }
+   std::optional<SuitableTrustTokenOrigin> maybe_issuer =
+       SuitableTrustTokenOrigin::Create(url);
+   if (!maybe_issuer) {

@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 599/600] dom/locks: enforce strict First-Party Isolation storage-key partitioning gate on Web Locks API navigator.locks
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/locks/LockManager.cpp b/dom/locks/LockManager.cpp
+index 3000599..4000599
+--- a/dom/locks/LockManager.cpp
++++ b/dom/locks/LockManager.cpp
+@@ -20,4 +20,43 @@
+ #include "mozilla/dom/locks/LockManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismLocksStorageKeyGateActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool HasStrictLocksStorageKeyTuple(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++nsAutoString BuildPartitionedLockStorageKeyName(
++    const nsAString& aLockName, const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString prefix;
++  prefix.AssignLiteral("prism_wl:");
++  prefix.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  prefix.Append('|');
++  prefix.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  prefix.Append('|');
++  prefix.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  prefix.Append('|');
++  prefix.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  prefix.Append(':');
++  return NS_ConvertUTF8toUTF16(prefix) + aLockName;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::locks {
+@@ -118,5 +157,15 @@ already_AddRefed<Promise> LockManager::Request(
+     const nsAString& aName, const LockOptions& aOptions,
+     LockGrantedCallback& aCallback, ErrorResult& aRv) {
+   nsAutoString scopedName(aName);
++  if (IsPrismLocksStorageKeyGateActive()) {
++    auto profile = prism::PrismProfileLoader::GetActive();
++    const OriginAttributes oa = GetStorageKeyOriginAttributes();
++    if (!profile || !HasStrictLocksStorageKeyTuple(oa)) {
++      aRv.ThrowSecurityError(
++          "Web Locks API requires a strict First-Party Isolation storage key.");
++      return nullptr;
++    }
++    scopedName = BuildPartitionedLockStorageKeyName(aName, *profile, oa);
++  }
+   return RequestLockInternal(scopedName, aOptions, aCallback, aRv);
+ }
+@@ -162,2 +211,10 @@ already_AddRefed<Promise> LockManager::Query(ErrorResult& aRv) {
++  if (IsPrismLocksStorageKeyGateActive()) {
++    const OriginAttributes oa = GetStorageKeyOriginAttributes();
++    if (!HasStrictLocksStorageKeyTuple(oa)) {
++      aRv.ThrowSecurityError(
++          "Web Locks API query requires a strict FPI storage key.");
++      return nullptr;
++    }
++  }
+   return QueryLocksInternal(aRv);
+ }
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000699..4000699
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -72,4 +72,22 @@
+ #include "Navigator.h"
+ #include "mozilla/dom/locks/LockManager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool CanExposeNavigatorLocksUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile) {
++    return true;
++  }
++  if (profile->profile_id.empty() && profile->anchor_id.empty()) {
++    return true;
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -2284,2 +2302,10 @@ locks::LockManager* Navigator::Locks(ErrorResult& aRv) {
++  if (mWindow && mWindow->GetDoc()) {
++    const OriginAttributes oa = mWindow->GetDoc()->NodePrincipal()->OriginAttributesRef();
++    if (!CanExposeNavigatorLocksUnderFpi(oa)) {
++      aRv.ThrowSecurityError(
++          "navigator.locks is gated on First-Party Isolation storage key.");
++      return nullptr;
++    }
++  }
+   return EnsureLockManager(aRv);
+ }

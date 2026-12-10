@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 119/120] netwerk/protocol/http: normalize Sec-CH-UA-Form-Factors and Sec-CH-UA-Mobile client hints to active Prism OS profile
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000119..4000119 100644
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -54,4 +54,29 @@
+ #include "nsHttpChannel.h"
+ #include "nsHttp.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsLiteralCString ResolvePrismFormFactorsHint(prism::OsFamily aOsFamily) {
++  switch (aOsFamily) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return "\"Mobile\""_ns;
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    default:
++      return "\"Desktop\""_ns;
++  }
++}
++
++nsLiteralCString ResolvePrismMobileHint(prism::OsFamily aOsFamily) {
++  return (aOsFamily == prism::OsFamily::kAndroid ||
++          aOsFamily == prism::OsFamily::kIOS)
++             ? "?1"_ns
++             : "?0"_ns;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -4210,5 +4235,19 @@ nsresult nsHttpChannel::ApplyFormFactorClientHints() {
+   if (!gHttpHandler) {
+     return NS_OK;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const nsHttpAtom formFactorsAtom =
++        nsHttp::ResolveAtom("Sec-CH-UA-Form-Factors");
++    if (mRequestHead.HasHeader(formFactorsAtom)) {
++      (void)mRequestHead.SetHeader(
++          formFactorsAtom,
++          ResolvePrismFormFactorsHint(profile->os_family_enum));
++    }
++    const nsHttpAtom mobileAtom = nsHttp::ResolveAtom("Sec-CH-UA-Mobile");
++    if (mRequestHead.HasHeader(mobileAtom)) {
++      (void)mRequestHead.SetHeader(
++          mobileAtom, ResolvePrismMobileHint(profile->os_family_enum));
++    }
++  }
+   return ApplyFormFactorClientHintsInternal();
+ }
+diff --git a/netwerk/protocol/http/HttpBaseChannel.cpp b/netwerk/protocol/http/HttpBaseChannel.cpp
+index 3000219..4000219 100644
+--- a/netwerk/protocol/http/HttpBaseChannel.cpp
++++ b/netwerk/protocol/http/HttpBaseChannel.cpp
+@@ -34,4 +34,5 @@
+ #include "HttpBaseChannel.h"
+ #include "nsHttp.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+@@ -2310,5 +2311,18 @@ nsresult HttpBaseChannel::SetRequestHeader(const nsACString& aHeader,
+   if (aHeader.IsEmpty()) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (aHeader.LowerCaseEqualsLiteral("sec-ch-ua-form-factors")) {
++      return SetRequestHeaderInternal(
++          aHeader, isMobile ? "\"Mobile\""_ns : "\"Desktop\""_ns, aMerge);
++    }
++    if (aHeader.LowerCaseEqualsLiteral("sec-ch-ua-mobile")) {
++      return SetRequestHeaderInternal(aHeader, isMobile ? "?1"_ns : "?0"_ns,
++                                      aMerge);
++    }
++  }
+   return SetRequestHeaderInternal(aHeader, aValue, aMerge);
+ }

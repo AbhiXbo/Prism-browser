@@ -1,0 +1,132 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 739/740] js/src/builtin/intl + intl/components: anchor Intl.DurationFormat formatToParts locale and digital separator pattern resolution under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/DurationFormat.cpp b/js/src/builtin/intl/DurationFormat.cpp
+index 3000739..4000739
+--- a/js/src/builtin/intl/DurationFormat.cpp
++++ b/js/src/builtin/intl/DurationFormat.cpp
+@@ -32,4 +32,55 @@
+ #include "builtin/intl/DurationFormat.h"
+ #include "mozilla/intl/DurationFormat.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string CanonicalizePrismDurationLocaleTag(
++    std::string_view aRawLocale) {
++  std::string out(aRawLocale);
++  std::replace(out.begin(), out.end(), '_', '-');
++  const auto extPos = out.find("-u-");
++  if (extPos != std::string::npos) {
++    out.erase(extPos);
++  }
++  const auto dash = out.find('-');
++  for (size_t i = 0; i < out.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(out[i]);
++    if (dash == std::string::npos || i < dash) {
++      out[i] = static_cast<char>(std::tolower(ch));
++    } else if (i > dash && out.size() - dash - 1 == 2) {
++      out[i] = static_cast<char>(std::toupper(ch));
++    }
++  }
++  return out.empty() ? "en-US" : out;
++}
++
++[[nodiscard]] bool ResolvePrismDurationPartsAnchorLocale(
++    std::string& aOutLocale) {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile) {
++    return false;
++  }
++  if (!profile->locale.empty()) {
++    aOutLocale = CanonicalizePrismDurationLocaleTag(profile->locale);
++    return true;
++  }
++  if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++    aOutLocale = "en-US";
++    return true;
++  }
++  return false;
++}
++
++[[nodiscard]] std::string_view ResolvePrismDurationNumberingSystem(
++    std::string_view aRequestedNu) noexcept {
++  return aRequestedNu.empty() ? "latn" : aRequestedNu;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -628,6 +679,14 @@ bool js::intl_FormatDurationToParts(JSContext* cx,
+                                     unsigned argc,
+                                     Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<DurationFormatObject*> df(cx, &args[0].toObject().as<DurationFormatObject>());
++  std::string anchoredLocale;
++  if (ResolvePrismDurationPartsAnchorLocale(anchoredLocale) &&
++      df->usedDefaultLocale()) {
++    const std::string_view nu =
++        ResolvePrismDurationNumberingSystem(df->numberingSystemAscii());
++    return FormatDurationToPartsWithAnchor(cx, df, anchoredLocale, nu,
++                                           args[1], args.rval());
++  }
+   return FormatDurationToParts(cx, df, args[1], args.rval());
+ }
+diff --git a/intl/components/src/DurationFormat.cpp b/intl/components/src/DurationFormat.cpp
+index 3000839..4000839
+--- a/intl/components/src/DurationFormat.cpp
++++ b/intl/components/src/DurationFormat.cpp
+@@ -22,4 +22,38 @@
+ #include "mozilla/intl/DurationFormat.h"
+ #include "ScopedICUObject.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismDurationDigitalAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] std::string StripPrismDurationUnicodeExt(
++    std::string_view aLocale) {
++  std::string clean(aLocale);
++  std::replace(clean.begin(), clean.end(), '_', '-');
++  const auto extPos = clean.find("-u-");
++  if (extPos != std::string::npos) {
++    clean.erase(extPos);
++  }
++  return clean.empty() ? "en-US" : clean;
++}
++
++[[nodiscard]] char16_t ResolvePrismCanonicalTimeSeparator(
++    std::string_view aBaseLocale) noexcept {
++  if (aBaseLocale.rfind("fi", 0) == 0 || aBaseLocale.rfind("da", 0) == 0) {
++    return u'.';
++  }
++  return u':';
++}
++
++}  // namespace
+ 
+ namespace mozilla::intl {
+@@ -276,3 +310,8 @@ Result<char16_t, ICUError> DurationFormat::ResolveDigitalTimeSeparator(
+     Span<const char> aLocale) {
++  if (IsPrismDurationDigitalAnchorActive()) {
++    const std::string cleanLocale =
++        StripPrismDurationUnicodeExt(std::string_view(aLocale.data(), aLocale.size()));
++    return ResolvePrismCanonicalTimeSeparator(cleanLocale);
++  }
+   return QueryIcuTimeSeparator(aLocale);
+ }

@@ -1,0 +1,96 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 803/805] gfx/thebes: anchor font-variant-ligatures OpenType shaping features to bundled font policy in gfxHarfBuzzShaper and gfxFont under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxHarfBuzzShaper.cpp b/gfx/thebes/gfxHarfBuzzShaper.cpp
+index 3000803..4000803
+--- a/gfx/thebes/gfxHarfBuzzShaper.cpp
++++ b/gfx/thebes/gfxHarfBuzzShaper.cpp
+@@ -26,4 +26,32 @@
+ #include "gfxHarfBuzzShaper.h"
+ #include "harfbuzz/hb.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr hb_tag_t kPrismTagDlig = HB_TAG('d', 'l', 'i', 'g');
++constexpr hb_tag_t kPrismTagHlig = HB_TAG('h', 'l', 'i', 'g');
++constexpr hb_tag_t kPrismTagLiga = HB_TAG('l', 'i', 'g', 'a');
++constexpr hb_tag_t kPrismTagClig = HB_TAG('c', 'l', 'i', 'g');
++
++[[nodiscard]] bool IsPrismLigatureBundledAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void NormalizePrismLigatureFeature(hb_feature_t& aFeature) noexcept {
++  if (aFeature.tag == kPrismTagDlig || aFeature.tag == kPrismTagHlig) {
++    aFeature.value = 0u;
++    return;
++  }
++  if (aFeature.tag == kPrismTagLiga || aFeature.tag == kPrismTagClig) {
++    aFeature.value = aFeature.value != 0u ? 1u : 0u;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1420,5 +1448,14 @@ bool gfxHarfBuzzShaper::ShapeText(DrawTarget* aDrawTarget,
+   AutoTArray<hb_feature_t, 20> features;
+   MergeFontFeatures(style, mFont->GetFontEntry()->mFeatureSettings,
+                     aShapedText->DisableLigatures(), features);
++  if (IsPrismLigatureBundledAnchorActive()) {
++    for (hb_feature_t& feat : features) {
++      NormalizePrismLigatureFeature(feat);
++    }
++    features.AppendElement(
++        hb_feature_t{kPrismTagDlig, 0u, 0u, static_cast<unsigned int>(-1)});
++    features.AppendElement(
++        hb_feature_t{kPrismTagHlig, 0u, 0u, static_cast<unsigned int>(-1)});
++  }
+   hb_shape(mHBFont, mBuffer, features.Elements(), features.Length());
+ }
+diff --git a/gfx/thebes/gfxFont.cpp b/gfx/thebes/gfxFont.cpp
+index 3000803..4000803
+--- a/gfx/thebes/gfxFont.cpp
++++ b/gfx/thebes/gfxFont.cpp
+@@ -30,4 +30,24 @@
+ #include "gfxFont.h"
+ #include "gfxFontConstants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismFontLigatureStyleGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint16_t SanitizePrismLigatureVariantFlags(
++    uint16_t aVariantLigatures) noexcept {
++  constexpr uint16_t kDiscretionaryMask =
++      NS_FONT_VARIANT_LIGATURES_DISCRETIONARY |
++      NS_FONT_VARIANT_LIGATURES_HISTORICAL;
++  return static_cast<uint16_t>(aVariantLigatures & ~kDiscretionaryMask);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -3120,5 +3140,9 @@ void gfxFont::MergeFontFeatures(const gfxFontStyle* aStyle,
+   if (!aStyle) {
+     return;
+   }
++  uint16_t variantLigatures = aStyle->variantLigatures;
++  if (IsPrismFontLigatureStyleGuardActive()) {
++    variantLigatures = SanitizePrismLigatureVariantFlags(variantLigatures);
++  }
+   AddLigatureFeatures(variantLigatures, aFeatures);
+ }

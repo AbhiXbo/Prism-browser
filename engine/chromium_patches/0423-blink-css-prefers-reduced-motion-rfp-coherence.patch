@@ -1,0 +1,71 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 423/425] blink/css: enforce prefers-reduced-motion RFP coherence across MediaValuesCached and Settings preference resolution
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a000425..b000425
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -192,3 +194,14 @@ bool MediaValuesCached::PrefersReducedMotion() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Enforce RFP-coherent prefers-reduced-motion: no-preference in cached
++    // media snapshots used by preload scanning and off-main-thread CSS
++    // evaluation so cached and dynamic MediaValues never diverge.
++    const bool rfp_default_no_preference =
++        profile->anchor_id.empty() || !profile->profile_id.empty();
++    if (rfp_default_no_preference) {
++      return false;
++    }
++  }
+   return data_.prefers_reduced_motion;
+ }
+ 
++
+diff --git a/third_party/blink/renderer/core/frame/settings.cc b/third_party/blink/renderer/core/frame/settings.cc
+index a000426..b000426
+--- a/third_party/blink/renderer/core/frame/settings.cc
++++ b/third_party/blink/renderer/core/frame/settings.cc
+@@ -24,4 +24,5 @@
+ #include "third_party/blink/renderer/core/frame/settings.h"
+ #include "third_party/blink/renderer/core/frame/settings_delegate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -148,3 +149,11 @@ bool Settings::GetPrefersReducedMotion() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Align Blink Settings::GetPrefersReducedMotion with the RFP no-preference
++    // baseline so CSS transitions, smooth scrolling, and matchMedia remain
++    // coherent without exposing host OS accessibility motion toggles.
++    (void)profile;
++    return false;
++  }
+   return prefers_reduced_motion_;
+ }
+ 
++
+diff --git a/third_party/blink/renderer/core/css/media_values_initial_viewport.cc b/third_party/blink/renderer/core/css/media_values_initial_viewport.cc
+index a000427..b000427
+--- a/third_party/blink/renderer/core/css/media_values_initial_viewport.cc
++++ b/third_party/blink/renderer/core/css/media_values_initial_viewport.cc
+@@ -14,4 +14,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_initial_viewport.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -78,3 +79,8 @@ bool MediaValuesInitialViewport::PrefersReducedMotion() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Keep initial-viewport CSS media evaluation aligned with RFP no-preference.
++    (void)profile;
++    return false;
++  }
+   return MediaValuesDynamic::PrefersReducedMotion();
+ }
+ 

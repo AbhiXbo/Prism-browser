@@ -1,0 +1,60 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 265/265] netwerk/protocol/http: enforce profile isolation guard on Reporting API and NEL headers
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000265..4000265
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -42,4 +42,19 @@
+ #include "nsHttpChannel.h"
+ #include "nsHttpResponseHead.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++void StripReportingAndNelHeaders(mozilla::net::nsHttpResponseHead* aHead) {
++  if (!aHead) {
++    return;
++  }
++  (void)aHead->ClearHeader(mozilla::net::nsHttp::ResolveAtom("NEL"));
++  (void)aHead->ClearHeader(mozilla::net::nsHttp::ResolveAtom("Report-To"));
++  (void)aHead->ClearHeader(
++      mozilla::net::nsHttp::ResolveAtom("Reporting-Endpoints"));
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -2280,5 +2295,10 @@ nsresult nsHttpChannel::ProcessResponse() {
+   if (!mResponseHead) {
+     return NS_ERROR_UNEXPECTED;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      StripReportingAndNelHeaders(mResponseHead.get());
++    }
++  }
+   return ProcessResponseInternal();
+ }
+diff --git a/dom/reporting/ReportingHeader.cpp b/dom/reporting/ReportingHeader.cpp
+index 3000365..4000365
+--- a/dom/reporting/ReportingHeader.cpp
++++ b/dom/reporting/ReportingHeader.cpp
+@@ -18,4 +18,5 @@
+ #include "ReportingHeader.h"
+ #include "nsIHttpChannel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -112,4 +113,9 @@ void ReportingHeader::ParseReportingEndpointsHeader(
+     nsIHttpChannel* aChannel, nsIURI* aURI,
+     const nsACString& aHeaderValue) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return;
++    }
++  }
+   ParseReportingEndpointsHeaderInternal(aChannel, aURI, aHeaderValue);
+ }

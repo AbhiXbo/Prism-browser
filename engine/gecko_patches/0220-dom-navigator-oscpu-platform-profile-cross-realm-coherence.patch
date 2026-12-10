@@ -1,0 +1,123 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 220/220] dom/base + dom/workers: enforce Navigator oscpu and platform profile cross-realm coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000220..4000220
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,44 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++struct PrismPlatformOscpu {
++  std::string_view platform;
++  std::string_view oscpu;
++};
++
++PrismPlatformOscpu ResolvePrismPlatformAndOscpu(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  PrismPlatformOscpu result{"Win32", "Windows NT 10.0; Win64; x64"};
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++      result = {"Win32", "Windows NT 10.0; Win64; x64"};
++      break;
++    case prism::OsFamily::kMacOS:
++      result = {"MacIntel", "Intel Mac OS X 10.15"};
++      break;
++    case prism::OsFamily::kLinux:
++      result = {"Linux x86_64", "Linux x86_64"};
++      break;
++    case prism::OsFamily::kAndroid:
++      result = {"Linux armv81", "Linux armv81"};
++      break;
++    case prism::OsFamily::kIOS:
++      result = {"iPhone", "CPU iPhone OS 17_0 like Mac OS X"};
++      break;
++    case prism::OsFamily::kUnknown:
++    default:
++      break;
++  }
++  if (!aProfile.platform.empty()) {
++    result.platform = std::string_view(aProfile.platform);
++  }
++  return result;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -486,8 +526,21 @@ void Navigator::GetOscpu(nsAString& aOscpu, CallerType aCallerType,
+                          ErrorResult& aRv) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismPlatformOscpu info = ResolvePrismPlatformAndOscpu(*profile);
++    CopyUTF8toUTF16(nsDependentCSubstring(info.oscpu.data(), info.oscpu.size()),
++                    aOscpu);
++    return;
++  }
+   GetOscpuInternal(aOscpu, aCallerType, aRv);
+ }
+ 
+ void Navigator::GetPlatform(nsAString& aPlatform, CallerType aCallerType,
+                             ErrorResult& aRv) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismPlatformOscpu info = ResolvePrismPlatformAndOscpu(*profile);
++    CopyUTF8toUTF16(
++        nsDependentCSubstring(info.platform.data(), info.platform.size()),
++        aPlatform);
++    return;
++  }
+   GetPlatformInternal(aPlatform, aCallerType, aRv);
+ }
+diff --git a/dom/workers/WorkerNavigator.cpp b/dom/workers/WorkerNavigator.cpp
+index 3000320..4000320
+--- a/dom/workers/WorkerNavigator.cpp
++++ b/dom/workers/WorkerNavigator.cpp
+@@ -28,4 +28,32 @@
+ #include "mozilla/dom/WorkerNavigator.h"
+ #include "mozilla/dom/WorkerPrivate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++std::string_view ResolvePrismWorkerPlatform(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (!aProfile.platform.empty()) {
++    return std::string_view(aProfile.platform);
++  }
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++      return "Win32";
++    case prism::OsFamily::kMacOS:
++      return "MacIntel";
++    case prism::OsFamily::kLinux:
++      return "Linux x86_64";
++    case prism::OsFamily::kAndroid:
++      return "Linux armv81";
++    case prism::OsFamily::kIOS:
++      return "iPhone";
++    case prism::OsFamily::kUnknown:
++    default:
++      return "Win32";
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -162,3 +190,9 @@ void WorkerNavigator::GetPlatform(nsString& aPlatform, CallerType aCallerType,
+                                   ErrorResult& aRv) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view platform = ResolvePrismWorkerPlatform(*profile);
++    CopyUTF8toUTF16(nsDependentCSubstring(platform.data(), platform.size()),
++                    aPlatform);
++    return;
++  }
+   GetPlatformInternal(aPlatform, aCallerType, aRv);
+ }

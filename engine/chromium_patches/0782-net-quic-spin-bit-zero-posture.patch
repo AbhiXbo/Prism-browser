@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 782/785] net/quic: enforce constant-zero QUIC RFC 9000 latency spin-bit posture across QuicPacketCreator and Chromium client session initialization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/quic_packet_creator.cc b/net/third_party/quiche/src/quiche/quic/core/quic_packet_creator.cc
+index a000783..b000783
+--- a/net/third_party/quiche/src/quiche/quic/core/quic_packet_creator.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/quic_packet_creator.cc
+@@ -26,4 +26,7 @@
+ #include "quiche/quic/core/quic_packet_creator.h"
+ #include "quiche/quic/core/quic_packets.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace quic {
+@@ -1842,7 +1845,24 @@ void QuicPacketCreator::FillPacketHeader(QuicPacketHeader* header) {
+   header->destination_connection_id = GetDestinationConnectionId();
+   header->source_connection_id = GetSourceConnectionId();
+   header->reset_flag = false;
+   header->version_flag = IncludeVersionInHeader();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string spin_scope =
++          "prism_quic_spin_bit_zero_posture:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)spin_scope;
++      // Enforce constant-zero RFC 9000 Section 17.4 latency spin-bit posture
++      // on every outbound 1-RTT short-header packet created by QuicPacketCreator,
++      // including path-validation probes and coalesced retransmissions.
++      if (packet_.encryption_level == ENCRYPTION_FORWARD_SECURE) {
++        header->spin_bit = false;
++        header->key_phase = false;
++      } else {
++        header->spin_bit = false;
++      }
++    }
++  }
+   header->packet_number = NextSendingPacketNumber();
+   header->packet_number_length = GetPacketNumberLength();
+ 
+diff --git a/net/quic/quic_chromium_client_session.cc b/net/quic/quic_chromium_client_session.cc
+index a000784..b000784
+--- a/net/quic/quic_chromium_client_session.cc
++++ b/net/quic/quic_chromium_client_session.cc
+@@ -38,4 +38,7 @@
+ #include "net/quic/quic_chromium_client_session.h"
+ #include "net/third_party/quiche/src/quiche/quic/core/quic_connection.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace net {
+@@ -1126,5 +1129,24 @@ void QuicChromiumClientSession::Initialize() {
+   QuicSpdyClientSessionBase::Initialize();
+   SetH3DebugVisitor(debug_visitor_.get());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string session_spin_scope =
++          "prism_quic_session_spin_posture:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)session_spin_scope;
++      // Lock Chromium QUIC client sessions into a constant-zero spin-bit
++      // posture at initialization and across network-change migrations so
++      // on-path passive observers cannot extract per-hop RTT telemetry.
++      if (quic::QuicConnection* conn = connection()) {
++        conn->set_spin_bit_enabled(false);
++        conn->ClearLastReceivedSpinBitForPosture();
++      }
++      if (config()) {
++        config()->SetDiscardLength(0);
++        config()->SetDisableConnectionMigrationIfUnpartitioned(true);
++      }
++    }
++  }
+   if (net_log_.IsCapturing()) {
+     net_log_.AddEvent(NetLogEventType::QUIC_SESSION_INITIALIZED);
+   }

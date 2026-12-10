@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 537/540] blink/webgpu: clamp GPURenderBundleEncoder color-format attachments and draw-command ceilings to active profile anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_render_bundle_encoder.cc b/third_party/blink/renderer/modules/webgpu/gpu_render_bundle_encoder.cc
+index a00053b..b00053b
+--- a/third_party/blink/renderer/modules/webgpu/gpu_render_bundle_encoder.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_render_bundle_encoder.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_render_bundle_encoder.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -64,6 +67,30 @@ GPURenderBundleEncoder* GPURenderBundleEncoder::Create(
+     ExceptionState& exception_state) {
+   DCHECK(device);
+   DCHECK(webgpu_desc);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor GPURenderBundleEncoder colorFormats ceiling and MSAA sample
++      // count to the active profile's mobile/desktop WebGPU tier so host GPU
++      // attachment limits and exotic sample counts cannot be probed.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::uint32_t max_color_formats = is_mobile ? 4u : 8u;
++      if (webgpu_desc->colorFormats().size() > max_color_formats) {
++        device->InjectError(
++            wgpu::ErrorType::Validation,
++            "colorFormats length exceeds anchored render bundle attachment limit");
++        return MakeGarbageCollected<GPURenderBundleEncoder>(device, nullptr);
++      }
++      const std::uint32_t sample_count = webgpu_desc->sampleCount();
++      if (sample_count != 1u && sample_count != 4u) {
++        device->InjectError(
++            wgpu::ErrorType::Validation,
++            "sampleCount exceeds anchored render bundle MSAA set");
++        return MakeGarbageCollected<GPURenderBundleEncoder>(device, nullptr);
++      }
++    }
++  }
+   wgpu::RenderBundleEncoderDescriptor dawn_desc = {};
+   std::string label;
+   if (webgpu_desc->hasLabel()) {
+@@ -178,5 +205,22 @@ void GPURenderBundleEncoder::draw(uint32_t vertex_count,
+                                   uint32_t first_vertex,
+                                   uint32_t first_instance) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce a deterministic per-bundle draw-call ceiling so host driver
++      // secondary command-buffer capacity differences are not observable.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::uint32_t max_bundle_draws = is_mobile ? 4096u : 16384u;
++      if (recorded_draw_count_ >= max_bundle_draws) {
++        device()->InjectError(
++            wgpu::ErrorType::Validation,
++            "render bundle draw count exceeds anchored profile ceiling");
++        return;
++      }
++      ++recorded_draw_count_;
++    }
++  }
+   GetHandle().Draw(vertex_count, instance_count, first_vertex, first_instance);
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_device.cc b/third_party/blink/renderer/modules/webgpu/gpu_device.cc
+index a00053c..b00053c
+--- a/third_party/blink/renderer/modules/webgpu/gpu_device.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_device.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_render_bundle_encoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -542,5 +544,19 @@ GPURenderBundleEncoder* GPUDevice::createRenderBundleEncoder(
+     const GPURenderBundleEncoderDescriptor* descriptor,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && descriptor) {
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::uint32_t max_color_formats = is_mobile ? 4u : 8u;
++      if (descriptor->colorFormats().size() > max_color_formats) {
++        InjectError(
++            wgpu::ErrorType::Validation,
++            "createRenderBundleEncoder colorFormats exceeds anchored limit");
++        return MakeGarbageCollected<GPURenderBundleEncoder>(this, nullptr);
++      }
++    }
++  }
+   return GPURenderBundleEncoder::Create(this, descriptor, exception_state);
+ }
+ 

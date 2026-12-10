@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 186/190] dom/quota: enforce StorageManager.estimate profile-partitioned quota isolation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/quota/StorageManager.cpp b/dom/quota/StorageManager.cpp
+index 3000186..4000186
+--- a/dom/quota/StorageManager.cpp
++++ b/dom/quota/StorageManager.cpp
+@@ -26,4 +26,36 @@
+ #include "mozilla/dom/StorageManager.h"
+ #include "mozilla/dom/StorageManagerBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismQuotaBucketBytes = 64ULL * 1024ULL * 1024ULL;
++
++uint64_t ComputePrismProfileQuotaBudget(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile =
++      aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++      aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const double memGb =
++      (aProfile.device_memory_gb > 0.0) ? aProfile.device_memory_gb : 4.0;
++  const uint64_t baseGiB = isMobile ? 2ULL : (memGb >= 8.0 ? 10ULL : 4ULL);
++  const uint64_t rawQuota = baseGiB * 1024ULL * 1024ULL * 1024ULL;
++  return (rawQuota / kPrismQuotaBucketBytes) * kPrismQuotaBucketBytes;
++}
++
++uint64_t QuantizePrismStorageUsage(uint64_t aUsage, uint64_t aQuota) noexcept {
++  constexpr uint64_t kUsageQuantum = 64ULL * 1024ULL;
++  const uint64_t clamped = std::min(aUsage, aQuota);
++  if (clamped == 0) {
++    return 0;
++  }
++  const uint64_t rounded = ((clamped + kUsageQuantum - 1) / kUsageQuantum) *
++                           kUsageQuantum;
++  return std::min(rounded, aQuota);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -164,7 +196,13 @@ void StorageManager::ResolveEstimateResult(Promise* aPromise,
+                                            uint64_t aUsage,
+                                            uint64_t aQuota) {
+   StorageEstimate estimate;
++  uint64_t finalUsage = aUsage;
++  uint64_t finalQuota = aQuota;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    finalQuota = ComputePrismProfileQuotaBudget(*profile);
++    finalUsage = QuantizePrismStorageUsage(aUsage, finalQuota);
++  }
+-  estimate.mUsage.Construct(aUsage);
+-  estimate.mQuota.Construct(aQuota);
++  estimate.mUsage.Construct(finalUsage);
++  estimate.mQuota.Construct(finalQuota);
+   aPromise->MaybeResolve(estimate);
+ }
+diff --git a/dom/quota/QuotaManager.cpp b/dom/quota/QuotaManager.cpp
+index 3000286..4000286
+--- a/dom/quota/QuotaManager.cpp
++++ b/dom/quota/QuotaManager.cpp
+@@ -34,4 +34,30 @@
+ #include "mozilla/dom/quota/QuotaManager.h"
+ #include "mozilla/dom/quota/OriginMetadata.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismQuotaOriginPartitionPrefix(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& rawScope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : rawScope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString prefix("prism_quota_");
++  prefix.Append(sanitized);
++  prefix.AppendLiteral("::");
++  return prefix;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::quota {
+@@ -412,6 +438,11 @@ nsresult QuotaManager::GetOriginUsageAndQuota(
+     const nsACString& aOriginKey, uint64_t* aUsageOut, uint64_t* aQuotaOut) {
+   if (aOriginKey.IsEmpty() || !aUsageOut || !aQuotaOut) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString scopedKey = BuildPrismQuotaOriginPartitionPrefix(*profile);
++    scopedKey.Append(aOriginKey);
++    return GetOriginUsageAndQuotaInternal(scopedKey, aUsageOut, aQuotaOut);
++  }
+   return GetOriginUsageAndQuotaInternal(aOriginKey, aUsageOut, aQuotaOut);
+ }

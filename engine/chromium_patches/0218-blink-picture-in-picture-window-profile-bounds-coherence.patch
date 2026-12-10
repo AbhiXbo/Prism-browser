@@ -1,0 +1,84 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 218/220] blink/picture_in_picture+content: enforce Picture-in-Picture window profile bounds coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.cc b/third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.cc
+index a0001a8..b0001a8 100644
+--- a/third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.cc
++++ b/third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.cc
+@@ -12,4 +12,7 @@
+ #include "third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -34,5 +37,24 @@ void PictureInPictureWindow::OnResize(const gfx::Size& size) {
+   if (size_ == size) {
+     return;
+   }
++  gfx::Size coherent_size = size;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    const int max_w = std::max(
++        1, (profile->screen_width > 0 ? static_cast<int>(profile->screen_width)
++                                      : metrics.width) / 2);
++    const int max_h = std::max(
++        1, (profile->screen_height > 0 ? static_cast<int>(profile->screen_height)
++                                       : metrics.height) / 2);
++    coherent_size.set_width(std::clamp(size.width(), 1, max_w));
++    coherent_size.set_height(std::clamp(size.height(), 1, max_h));
++  }
++  size_ = coherent_size;
+   DispatchEvent(*Event::Create(event_type_names::kResize));
+ }
+diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+index a0001a9..b0001a9 100644
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -16,4 +16,7 @@
+ #include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
+ #include "ui/gfx/geometry/size.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
++#include <algorithm>
+ 
+ namespace content {
+@@ -186,5 +189,25 @@ void VideoPictureInPictureWindowControllerImpl::UpdateLayerBounds() {
+   if (!window_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    const int max_w = std::max(
++        1, (profile->screen_width > 0 ? static_cast<int>(profile->screen_width)
++                                      : metrics.width) / 2);
++    const int max_h = std::max(
++        1, (profile->screen_height > 0 ? static_cast<int>(profile->screen_height)
++                                       : metrics.height) / 2);
++    gfx::Rect bounds = window_->GetBounds();
++    bounds.set_width(std::clamp(bounds.width(), 1, max_w));
++    bounds.set_height(std::clamp(bounds.height(), 1, max_h));
++    window_->SetSize(bounds.size());
++  }
+   window_->UpdateVideoSize(surface_id_.is_valid() ? natural_size_ : gfx::Size());
+ }

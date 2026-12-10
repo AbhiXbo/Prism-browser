@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 149/150] dom/media/webspeech/synth: anchor SpeechSynthesis::GetVoices to deterministic OS voice catalog
+License: MIT OR Apache-2.0
+
+diff --git a/dom/media/webspeech/synth/SpeechSynthesis.cpp b/dom/media/webspeech/synth/SpeechSynthesis.cpp
+index 3000149..4000149
+--- a/dom/media/webspeech/synth/SpeechSynthesis.cpp
++++ b/dom/media/webspeech/synth/SpeechSynthesis.cpp
+@@ -28,4 +28,49 @@
+ #include "SpeechSynthesis.h"
+ #include "SpeechSynthesisVoice.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++struct PrismCanonicalVoice {
++  const char* uri;
++  const char* name;
++  const char* lang;
++  bool is_default;
++};
++
++PrismCanonicalVoice ResolvePrismCanonicalVoice(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string_view loc(aProfile.locale);
++  const bool isEnGb = loc.starts_with("en-GB");
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++      return isEnGb
++                 ? PrismCanonicalVoice{"urn:prism:tts:win:en-gb",
++                                       "Microsoft George - English (United Kingdom)",
++                                       "en-GB", true}
++                 : PrismCanonicalVoice{"urn:prism:tts:win:en-us",
++                                       "Microsoft David - English (United States)",
++                                       "en-US", true};
++    case prism::OsFamily::kMacOS:
++      return isEnGb
++                 ? PrismCanonicalVoice{"urn:prism:tts:mac:en-gb", "Daniel",
++                                       "en-GB", true}
++                 : PrismCanonicalVoice{"urn:prism:tts:mac:en-us", "Samantha",
++                                       "en-US", true};
++    case prism::OsFamily::kAndroid:
++      return PrismCanonicalVoice{"urn:prism:tts:android:en-us",
++                                 "English United States", "en-US", true};
++    case prism::OsFamily::kIOS:
++      return PrismCanonicalVoice{"urn:prism:tts:ios:en-us", "Samantha",
++                                 "en-US", true};
++    case prism::OsFamily::kLinux:
++    default:
++      return PrismCanonicalVoice{"urn:prism:tts:linux:en-us",
++                                 "English (America)", "en-US", true};
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -264,4 +309,14 @@ void SpeechSynthesis::GetVoices(
+     nsTArray<RefPtr<SpeechSynthesisVoice>>& aResult) {
+   aResult.Clear();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismCanonicalVoice spec = ResolvePrismCanonicalVoice(*profile);
++    nsAutoString uri = NS_ConvertUTF8toUTF16(spec.uri);
++    nsAutoString name = NS_ConvertUTF8toUTF16(spec.name);
++    nsAutoString lang = NS_ConvertUTF8toUTF16(spec.lang);
++    RefPtr<SpeechSynthesisVoice> voice =
++        new SpeechSynthesisVoice(this, uri, name, lang, true, spec.is_default);
++    aResult.AppendElement(voice.forget());
++    return;
++  }
+   GetVoicesInternal(aResult);
+ }
+diff --git a/dom/media/webspeech/synth/nsSynthVoiceRegistry.cpp b/dom/media/webspeech/synth/nsSynthVoiceRegistry.cpp
+index 3000249..4000249
+--- a/dom/media/webspeech/synth/nsSynthVoiceRegistry.cpp
++++ b/dom/media/webspeech/synth/nsSynthVoiceRegistry.cpp
+@@ -24,4 +24,5 @@
+ #include "nsSynthVoiceRegistry.h"
+ #include "mozilla/dom/SpeechSynthesis.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -340,4 +341,8 @@ NS_IMETHODIMP nsSynthVoiceRegistry::GetVoiceCount(uint32_t* aRetval) {
+   NS_ENSURE_ARG_POINTER(aRetval);
++  if (prism::PrismProfileLoader::GetActive()) {
++    *aRetval = 1u;
++    return NS_OK;
++  }
+   *aRetval = mVoices.Length();
+   return NS_OK;
+ }

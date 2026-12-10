@@ -1,0 +1,68 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 255/255] netwerk/dns: enforce profile-scoped DNS-over-HTTPS (TRR) resolver isolation guard
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/dns/nsDNSService2.cpp b/netwerk/dns/nsDNSService2.cpp
+index 3000255..4000255
+--- a/netwerk/dns/nsDNSService2.cpp
++++ b/netwerk/dns/nsDNSService2.cpp
+@@ -36,4 +36,20 @@
+ #include "nsDNSService2.h"
+ #include "TRRService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool ShouldDisableDirectDohForPrismProfile(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns;
++}
++
++nsCString BuildPrismDnsIsolationPartition(
++    const prism::PrismRuntimeProfile& aProfile) {
++  return nsCString(aProfile.profile_id.data(), aProfile.profile_id.size());
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1120,4 +1136,12 @@ nsIDNSService::ResolverMode nsDNSService::GetEffectiveTRRMode(
+     const nsACString& aHost) {
+   MOZ_ASSERT(!aHost.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (ShouldDisableDirectDohForPrismProfile(*profile)) {
++      return nsIDNSService::MODE_TRROFF;
++    }
++    if (!profile->profile_id.empty()) {
++      mPrismIsolationPartition = BuildPrismDnsIsolationPartition(*profile);
++    }
++  }
+   return GetEffectiveTRRModeInternal(aHost);
+ }
+diff --git a/netwerk/dns/TRRServiceChannel.cpp b/netwerk/dns/TRRServiceChannel.cpp
+index 3000355..4000355
+--- a/netwerk/dns/TRRServiceChannel.cpp
++++ b/netwerk/dns/TRRServiceChannel.cpp
+@@ -28,4 +28,5 @@
+ #include "TRRServiceChannel.h"
+ #include "nsIRequest.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+@@ -512,4 +513,16 @@ nsresult TRRServiceChannel::AsyncOpen(nsIStreamListener* aListener) {
+   MOZ_ASSERT(aListener);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->socks5_auth.enabled) {
++      if (profile->socks5_auth.remote_dns) {
++        return NS_ERROR_PROXY_CONNECTION_REFUSED;
++      }
++      nsLoadFlags loadFlags = 0;
++      if (NS_SUCCEEDED(GetLoadFlags(&loadFlags))) {
++        loadFlags &= ~nsIRequest::LOAD_BYPASS_PROXY;
++        (void)SetLoadFlags(loadFlags);
++      }
++    }
++  }
+   return AsyncOpenInternal(aListener);
+ }

@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 60/62] netwerk/cookie + security/manager/ssl: isolate cookies.sqlite and NSS key/cert DB paths per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/cookie/CookiePersistentStorage.cpp b/netwerk/cookie/CookiePersistentStorage.cpp
+index 3000060..4000060 100644
+--- a/netwerk/cookie/CookiePersistentStorage.cpp
++++ b/netwerk/cookie/CookiePersistentStorage.cpp
+@@ -28,6 +28,26 @@
+ #include "CookiePersistentStorage.h"
+ #include "nsIFile.h"
+ #include "nsDirectoryServiceDefs.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoString SanitizePrismCookieProfileSegment(std::string_view profileId) {
++  nsAutoCString clean;
++  for (const char ch : profileId) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      clean.Append(ch);
++    }
++  }
++  if (clean.IsEmpty()) {
++    clean.AssignLiteral("default");
++  }
++  return NS_ConvertUTF8toUTF16(clean);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+ 
+@@ -164,8 +184,20 @@ nsresult CookiePersistentStorage::InitDBConn() {
+   nsCOMPtr<nsIFile> cookieFile;
+   nsresult rv = NS_GetSpecialDirectory(NS_APP_USER_PROFILE_50_DIR,
+                                        getter_AddRefs(cookieFile));
+   NS_ENSURE_SUCCESS(rv, rv);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->profile_id.empty()) {
++    const nsAutoString segment =
++        SanitizePrismCookieProfileSegment(profile->profile_id);
++    rv = cookieFile->Append(u"prism_profiles"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = cookieFile->Append(segment);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = cookieFile->Append(u"cookies"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    (void)cookieFile->Create(nsIFile::DIRECTORY_TYPE, 0700);
++  }
+   rv = cookieFile->Append(u"cookies.sqlite"_ns);
+   NS_ENSURE_SUCCESS(rv, rv);
+   return InitDBConnInternal(cookieFile);
+ }
+diff --git a/security/manager/ssl/nsNSSComponent.cpp b/security/manager/ssl/nsNSSComponent.cpp
+index 3000160..4000160 100644
+--- a/security/manager/ssl/nsNSSComponent.cpp
++++ b/security/manager/ssl/nsNSSComponent.cpp
+@@ -42,6 +42,7 @@
+ #include "nsNSSComponent.h"
+ #include "nsDirectoryServiceDefs.h"
+ #include "nsIFile.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::psm {
+ 
+@@ -1842,8 +1843,28 @@ nsresult nsNSSComponent::GetProfilePath(nsCString& aProfilePath) {
+   nsCOMPtr<nsIFile> profileDir;
+   nsresult rv = NS_GetSpecialDirectory(NS_APP_USER_PROFILE_50_DIR,
+                                        getter_AddRefs(profileDir));
+   if (NS_FAILED(rv) || !profileDir) {
+     return rv;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->profile_id.empty()) {
++    nsAutoCString cleanId;
++    for (const char ch : profile->profile_id) {
++      if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++          (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++        cleanId.Append(ch);
++      }
++    }
++    if (cleanId.IsEmpty()) {
++      cleanId.AssignLiteral("default");
++    }
++    rv = profileDir->Append(u"prism_profiles"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = profileDir->Append(NS_ConvertUTF8toUTF16(cleanId));
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = profileDir->Append(u"nss"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    (void)profileDir->Create(nsIFile::DIRECTORY_TYPE, 0700);
++  }
+   return profileDir->GetNativePath(aProfilePath);
+ }

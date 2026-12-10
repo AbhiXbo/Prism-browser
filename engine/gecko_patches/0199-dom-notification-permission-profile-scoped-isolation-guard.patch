@@ -1,0 +1,129 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 199/200] dom/notification + dom/permissions: enforce Notification permission profile-scoped isolation guard
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/notification/Notification.cpp b/dom/notification/Notification.cpp
+index 3000199..4000199
+--- a/dom/notification/Notification.cpp
++++ b/dom/notification/Notification.cpp
+@@ -26,4 +26,41 @@
+ #include "mozilla/dom/Notification.h"
+ #include "mozilla/dom/Promise.h"
++#include "mozilla/dom/Document.h"
++#include "mozilla/dom/WindowContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismNotificationScope(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& rawScope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : rawScope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString scope("prism_notif_perm_");
++  scope.Append(sanitized);
++  return scope;
++}
++
++bool CanRequestPrismNotificationPermission(
++    nsPIDOMWindowInner* aWindow) noexcept {
++  if (!aWindow) {
++    return false;
++  }
++  mozilla::dom::Document* doc = aWindow->GetExtantDoc();
++  if (!doc || !doc->IsSecureContext() || doc->Hidden()) {
++    return false;
++  }
++  mozilla::dom::WindowContext* wc = aWindow->GetWindowContext();
++  return wc && wc->HasValidTransientUserGestureActivation();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -418,5 +455,11 @@ NotificationPermission Notification::GetPermission(
+     const GlobalObject& aGlobal, ErrorResult& aRv) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const nsAutoCString scopeToken = BuildPrismNotificationScope(*profile);
++    return GetProfileScopedPermissionInternal(aGlobal, scopeToken, aRv);
++  }
+   return GetPermissionInternal(aGlobal, aRv);
+ }
+@@ -492,7 +535,17 @@ already_AddRefed<Promise> Notification::RequestPermission(
+     const GlobalObject& aGlobal,
+     const Optional<OwningNonNull<NotificationPermissionCallback>>& aCallback,
+     ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(aGlobal.GetAsSupports(), aRv);
+   if (NS_WARN_IF(aRv.Failed())) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!CanRequestPrismNotificationPermission(GetOwnerWindow(aGlobal))) {
++      p->MaybeResolve(NotificationPermission::Default);
++      return p.forget();
++    }
++    const nsAutoCString scopeToken = BuildPrismNotificationScope(*profile);
++    return RequestProfileScopedPermissionInternal(
++        p.forget(), aGlobal, scopeToken, aCallback, aRv);
++  }
+   return RequestPermissionInternal(p, aGlobal, aCallback, aRv);
+ }
+diff --git a/dom/permissions/Permissions.cpp b/dom/permissions/Permissions.cpp
+index 3000299..4000299
+--- a/dom/permissions/Permissions.cpp
++++ b/dom/permissions/Permissions.cpp
+@@ -24,4 +24,29 @@
+ #include "mozilla/dom/Permissions.h"
+ #include "mozilla/dom/PermissionStatus.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismNotificationPermissionScope(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& rawScope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : rawScope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString scope("prism_notif_perm_");
++  scope.Append(sanitized);
++  return scope;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -242,7 +267,12 @@ already_AddRefed<Promise> Permissions::QueryNotificationState(
+     nsPIDOMWindowInner* aWindow, ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const nsAutoCString scopeToken =
++        BuildPrismNotificationPermissionScope(*profile);
++    return QueryProfileScopedNotificationPermissionInternal(
++        aWindow, scopeToken, p.forget(), aRv);
++  }
+   return QueryNotificationStateInternal(aWindow, p.forget(), aRv);
+ }

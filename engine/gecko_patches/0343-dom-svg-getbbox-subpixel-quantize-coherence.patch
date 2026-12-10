@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 343/345] dom/svg: apply deterministic subpixel quantization to SVGGraphicsElement::GetBBox and SVGTextContentElement metrics
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/svg/SVGGraphicsElement.cpp b/dom/svg/SVGGraphicsElement.cpp
+index 3000343..4000343
+--- a/dom/svg/SVGGraphicsElement.cpp
++++ b/dom/svg/SVGGraphicsElement.cpp
+@@ -22,4 +22,34 @@
+ #include "mozilla/dom/SVGGraphicsElement.h"
+ #include "mozilla/dom/SVGRect.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/rects/prism_client_rects.h"
++#include <cmath>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr double kPrismSvgSubpixelQuantum = 64.0;
++
++double QuantizeSvgSubpixel(double aValue) noexcept {
++  if (!std::isfinite(aValue)) {
++    return aValue;
++  }
++  return std::round(aValue * kPrismSvgSubpixelQuantum) /
++         kPrismSvgSubpixelQuantum;
++}
++
++uint64_t ComputeSvgElementPathHash(std::string_view aTagName,
++                                   uint32_t aChildIndex) noexcept {
++  uint64_t hash = 14695981039346656037ULL;
++  for (const unsigned char ch : aTagName) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  hash ^= static_cast<uint64_t>(aChildIndex);
++  return prism::privacy::SplitMix64::Mix64(hash);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -164,3 +194,25 @@ already_AddRefed<SVGIRect> SVGGraphicsElement::GetBBox(
+   gfxRect bbox = nsSVGUtils::GetBBox(frame, flags);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->rects_seed != 0) {
++    const prism::privacy::DomRect orig = prism::privacy::DomRect::FromXYWH(
++        bbox.X(), bbox.Y(), bbox.Width(), bbox.Height());
++    if (!orig.IsZeroSized()) {
++      const nsAutoCString origin = GetDocumentOriginAscii();
++      const nsAutoCString tagName = GetTagNameAscii();
++      prism::privacy::FarbleKey key;
++      key.profile_seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->rects_seed, prism::seed_domain::kClientRects, 343u);
++      key.origin = std::string_view(origin.BeginReading(), origin.Length());
++      key.dom_path_hash = ComputeSvgElementPathHash(
++          std::string_view(tagName.BeginReading(), tagName.Length()),
++          GetElementChildIndex());
++      const prism::privacy::DomRect adjusted =
++          prism::privacy::FarbleBoundingClientRect(key, orig, 0.0025);
++      bbox = gfxRect(QuantizeSvgSubpixel(adjusted.left),
++                     QuantizeSvgSubpixel(adjusted.top),
++                     QuantizeSvgSubpixel(adjusted.width),
++                     QuantizeSvgSubpixel(adjusted.height));
++    }
++  }
+   return NS_NewSVGRect(this, bbox.X(), bbox.Y(), bbox.Width(), bbox.Height());
+ }
+diff --git a/dom/svg/SVGTextContentElement.cpp b/dom/svg/SVGTextContentElement.cpp
+index 3000443..4000443
+--- a/dom/svg/SVGTextContentElement.cpp
++++ b/dom/svg/SVGTextContentElement.cpp
+@@ -20,4 +20,8 @@
+ #include "mozilla/dom/SVGTextContentElement.h"
+ #include "SVGTextFrame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/rects/prism_client_rects.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -118,3 +122,17 @@ float SVGTextContentElement::GetComputedTextLength(ErrorResult& aRv) {
+   float length = textFrame->GetComputedTextLength();
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->rects_seed != 0 && std::isfinite(length) &&
++      length > 0.0f) {
++    const uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->rects_seed, prism::seed_domain::kClientRects, 343u);
++    prism::privacy::SplitMix64 rng(
++        seed ^ static_cast<uint64_t>(GetTextLengthUtf16()));
++    const double delta = rng.NextSignedUnitDouble() * 0.0025;
++    const double quantized =
++        std::round((static_cast<double>(length) + delta) * 64.0) / 64.0;
++    if (quantized > 0.0) {
++      length = static_cast<float>(quantized);
++    }
++  }
+   return length;
+ }

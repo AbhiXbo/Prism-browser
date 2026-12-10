@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 675/675] blink/svg: quantize SVG feDisplacementMap scale and crop bounds for cross-GPU determinism
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/graphics/filters/fe_displacement_map.cc b/third_party/blink/renderer/platform/graphics/filters/fe_displacement_map.cc
+index a000678..b000678
+--- a/third_party/blink/renderer/platform/graphics/filters/fe_displacement_map.cc
++++ b/third_party/blink/renderer/platform/graphics/filters/fe_displacement_map.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/platform/graphics/filters/fe_displacement_map.h"
+ #include "third_party/blink/renderer/platform/graphics/filters/filter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -118,7 +121,36 @@ sk_sp<PaintFilter> FEDisplacementMap::CreateImageFilter() {
+   sk_sp<PaintFilter> color(CreateInputFilter(0));
+   sk_sp<PaintFilter> displace(CreateInputFilter(1));
+   float scale = GetFilter()->ApplyHorizontalScale(scale_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize feDisplacementMap displacement scale onto a canonical 1/32-px
++      // subpixel lattice and snap the primitive crop rect to 1/16-px increments
++      // so Skia Ganesh/Graphite/CPU backends sample identical texel coordinates.
++      constexpr float kScaleLattice = 32.0f;
++      constexpr float kMaxScalePx = 256.0f;
++      if (!std::isfinite(scale)) {
++        scale = 0.0f;
++      } else {
++        const float clamped = std::clamp(scale, -kMaxScalePx, kMaxScalePx);
++        scale = static_cast<float>(
++            std::floor(clamped * kScaleLattice + 0.5f) / kScaleLattice);
++      }
++      constexpr float kCropLattice = 16.0f;
++      auto snap_coord = [](float v) -> float {
++        if (!std::isfinite(v)) {
++          return 0.0f;
++        }
++        return static_cast<float>(
++            std::floor(v * kCropLattice + 0.5f) / kCropLattice);
++      };
++      if (crop_rect.has_value()) {
++        crop_rect = SkRect::MakeLTRB(
++            snap_coord(crop_rect->fLeft), snap_coord(crop_rect->fTop),
++            snap_coord(crop_rect->fRight), snap_coord(crop_rect->fBottom));
++      }
++    }
++  }
+   return sk_make_sp<DisplacementMapEffectPaintFilter>(
+       ToColorChannel(x_channel_selector_), ToColorChannel(y_channel_selector_),
+       scale, std::move(displace), std::move(color), &crop_rect);
+ }
+
+diff --git a/third_party/blink/renderer/core/svg/svg_fe_displacement_map_element.cc b/third_party/blink/renderer/core/svg/svg_fe_displacement_map_element.cc
+index a000679..b000679
+--- a/third_party/blink/renderer/core/svg/svg_fe_displacement_map_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_fe_displacement_map_element.cc
+@@ -20,4 +20,7 @@
+ #include "third_party/blink/renderer/core/svg/svg_fe_displacement_map_element.h"
+ #include "third_party/blink/renderer/platform/graphics/filters/fe_displacement_map.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -110,10 +113,25 @@ FilterEffect* SVGFEDisplacementMapElement::Build(
+   if (!input1 || !input2) {
+     return nullptr;
+   }
+-  auto* effect = MakeGarbageCollected<FEDisplacementMap>(
+-      filter, x_channel_selector_->CurrentValue()->EnumValue(),
+-      y_channel_selector_->CurrentValue()->EnumValue(),
+-      scale_->CurrentValue()->Value());
++  float scale = scale_->CurrentValue()->Value();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Canonicalize DOM-supplied feDisplacementMap scale onto the 1/32-px
++      // subpixel lattice before constructing the filter primitive node.
++      constexpr float kScaleLattice = 32.0f;
++      constexpr float kMaxScalePx = 256.0f;
++      if (!std::isfinite(scale)) {
++        scale = 0.0f;
++      } else {
++        const float clamped = std::clamp(scale, -kMaxScalePx, kMaxScalePx);
++        scale = static_cast<float>(
++            std::floor(clamped * kScaleLattice + 0.5f) / kScaleLattice);
++      }
++    }
++  }
++  auto* effect = MakeGarbageCollected<FEDisplacementMap>(
++      filter, x_channel_selector_->CurrentValue()->EnumValue(),
++      y_channel_selector_->CurrentValue()->EnumValue(), scale);
+   effect->InputEffects().push_back(input1);
+   effect->InputEffects().push_back(input2);
+ 

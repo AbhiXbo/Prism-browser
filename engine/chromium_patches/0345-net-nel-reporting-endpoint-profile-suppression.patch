@@ -1,0 +1,65 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 345/345] net/reporting: suppress NEL and Reporting-Endpoints header ingestion and outbound report delivery per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/reporting/reporting_header_parser.cc b/net/reporting/reporting_header_parser.cc
+index a0002b4..b0002b4 100644
+--- a/net/reporting/reporting_header_parser.cc
++++ b/net/reporting/reporting_header_parser.cc
+@@ -24,4 +24,6 @@
+ #include "net/reporting/reporting_header_parser.h"
+ #include "net/reporting/reporting_cache.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -348,6 +350,20 @@ void ReportingHeaderParser::ParseReportingEndpoints(
+     const url::Origin& origin,
+     const structured_headers::Dictionary& header_value) {
+   DCHECK(context);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string nel_endpoint_scope =
++          "prism_nel_reporting_suppress:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)nel_endpoint_scope;
++      // Suppress Reporting-Endpoints and NEL endpoint registration while a
++      // Prism profile is active so origins cannot persist cross-session
++      // reporting beacons or probe proxy network errors.
++      context->cache()->RemoveEndpointsForOrigin(
++          isolation_info.network_anonymization_key(), origin);
++      return;
++    }
++  }
+   if (header_value.empty()) {
+     context->cache()->RemoveEndpointsForOrigin(
+         isolation_info.network_anonymization_key(), origin);
+diff --git a/net/reporting/reporting_delivery_agent.cc b/net/reporting/reporting_delivery_agent.cc
+index a0002b5..b0002b5 100644
+--- a/net/reporting/reporting_delivery_agent.cc
++++ b/net/reporting/reporting_delivery_agent.cc
+@@ -26,4 +26,6 @@
+ #include "net/reporting/reporting_delivery_agent.h"
+ #include "net/reporting/reporting_uploader.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -242,5 +244,17 @@ void ReportingDeliveryAgentImpl::SendReports() {
+   DCHECK(context_);
+   DCHECK(cache_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string delivery_suppress_scope =
++          "prism_nel_delivery_suppress:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)delivery_suppress_scope;
++      // Suppress outbound NEL and Reporting API POST uploads for active Prism
++      // profiles so background error beacons cannot leak proxy IP or timing.
++      cache_->RemoveAllReports(ReportingReport::Outcome::ERASED_OTHER);
++      return;
++    }
++  }
+   std::vector<const ReportingReport*> reports = cache_->GetReports();
+   if (reports.empty()) {
+     return;

@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 710/710] dom/performance: coarsen Event Timing First Input Delay processingStart/processingEnd at finalization and PerformanceObserver dispatch under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceEventTiming.cpp b/dom/performance/PerformanceEventTiming.cpp
+index 3000710..4000710
+--- a/dom/performance/PerformanceEventTiming.cpp
++++ b/dom/performance/PerformanceEventTiming.cpp
+@@ -26,4 +26,35 @@
+ #include "mozilla/dom/PerformanceEventTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismEventTimingRfpStepMs = 8.0;
++constexpr double kPrismEventTimingDefaultStepMs = 4.0;
++constexpr double kPrismEventTimingCeilingMs = 86400000.0;
++
++[[nodiscard]] bool IsPrismEventTimingFidCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePrismEventTimingMs(double aRawMs,
++                                                double aFloorMs,
++                                                bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return std::max(0.0, aFloorMs);
++  }
++  const double clamped = std::min(aRawMs, kPrismEventTimingCeilingMs);
++  const double step = aRfpEnabled ? kPrismEventTimingRfpStepMs
++                                  : kPrismEventTimingDefaultStepMs;
++  const double quantized = std::floor(clamped / step) * step;
++  return std::max(quantized, std::max(0.0, aFloorMs));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -164,6 +195,16 @@ void PerformanceEventTiming::FinalizeEventTiming(
+     DOMHighResTimeStamp aProcessingStart,
+     DOMHighResTimeStamp aProcessingEnd) {
+-  mProcessingStart = aProcessingStart;
+-  mProcessingEnd = aProcessingEnd;
++  if (ShouldResistFingerprinting() || IsPrismEventTimingFidCoarsenActive()) {
++    const bool rfp = ShouldResistFingerprinting();
++    const double startFloor = QuantizePrismEventTimingMs(mStartTime, 0.0, rfp);
++    mProcessingStart =
++        QuantizePrismEventTimingMs(aProcessingStart, startFloor, rfp);
++    mProcessingEnd =
++        QuantizePrismEventTimingMs(aProcessingEnd, mProcessingStart, rfp);
++    mDuration = std::max(0.0, mProcessingEnd - startFloor);
++    return;
++  }
++  mProcessingStart = aProcessingStart;
++  mProcessingEnd = aProcessingEnd;
+   mDuration = std::max(0.0, mProcessingEnd - mStartTime);
+ }
+diff --git a/dom/performance/PerformanceObserver.cpp b/dom/performance/PerformanceObserver.cpp
+index 3000810..4000810
+--- a/dom/performance/PerformanceObserver.cpp
++++ b/dom/performance/PerformanceObserver.cpp
+@@ -24,4 +24,33 @@
+ #include "PerformanceObserver.h"
+ #include "mozilla/dom/PerformanceEventTiming.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismObserverFidRfpStepMs = 8.0;
++constexpr double kPrismObserverFidDefaultStepMs = 4.0;
++
++[[nodiscard]] bool ShouldCoarsenPrismObserverEventTiming() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double SnapPrismObserverTimestampMs(double aRawMs,
++                                                  double aFloorMs,
++                                                  bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return std::max(0.0, aFloorMs);
++  }
++  const double step = aRfpEnabled ? kPrismObserverFidRfpStepMs
++                                  : kPrismObserverFidDefaultStepMs;
++  const double snapped = std::floor(aRawMs / step) * step;
++  return std::max(snapped, std::max(0.0, aFloorMs));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -218,3 +247,15 @@ void PerformanceObserver::QueueEntry(PerformanceEntry* aEntry) {
+   MOZ_ASSERT(aEntry);
++  if (auto* eventTiming = aEntry->AsPerformanceEventTiming()) {
++    const bool rfp = eventTiming->ShouldResistFingerprinting();
++    if (rfp || ShouldCoarsenPrismObserverEventTiming()) {
++      const double startMs =
++          SnapPrismObserverTimestampMs(eventTiming->StartTime(), 0.0, rfp);
++      const double procStartMs = SnapPrismObserverTimestampMs(
++          eventTiming->ProcessingStart(), startMs, rfp);
++      const double procEndMs = SnapPrismObserverTimestampMs(
++          eventTiming->ProcessingEnd(), procStartMs, rfp);
++      eventTiming->FinalizeEventTiming(procStartMs, procEndMs);
++    }
++  }
+   mQueuedEntries.AppendElement(aEntry);
+ }

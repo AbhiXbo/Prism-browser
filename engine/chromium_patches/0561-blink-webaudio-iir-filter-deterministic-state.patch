@@ -1,0 +1,119 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 561/565] blink/webaudio: enforce deterministic IIRFilterNode state-buffer flush and coefficient quantization per Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/iir_filter.cc b/third_party/blink/renderer/platform/audio/iir_filter.cc
+index a000561..b000561
+--- a/third_party/blink/renderer/platform/audio/iir_filter.cc
++++ b/third_party/blink/renderer/platform/audio/iir_filter.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/platform/audio/iir_filter.h"
+ #include "third_party/blink/renderer/platform/audio/vector_math.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -76,5 +79,26 @@ IIRFilter::IIRFilter(const AudioDoubleArray* feedforward_coef,
+   for (size_t k = 0; k < feedback_length; ++k) {
+     feedback_[k] = feedback[k] / scale;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->audio_seed != 0) {
++      // Quantize normalized IIR feedforward/feedback coefficients onto a
++      // deterministic 1e-9 double grid and flush denormals so cross-CPU
++      // FMA/SIMD rounding cannot fingerprint IIRFilterNode frequency curves.
++      constexpr double kCoefQuantum = 1e-9;
++      constexpr double kCoefSubnormalFloor = 1e-30;
++      auto stabilize_coef = [&](double* coeffs, size_t count) {
++        for (size_t i = 0; i < count; ++i) {
++          const double c = coeffs[i];
++          if (!std::isfinite(c) || std::fabs(c) < kCoefSubnormalFloor) {
++            coeffs[i] = 0.0;
++          } else {
++            coeffs[i] = std::nearbyint(c / kCoefQuantum) * kCoefQuantum;
++          }
++        }
++      };
++      stabilize_coef(feedforward_, feedforward_length);
++      stabilize_coef(feedback_, feedback_length);
++    }
++  }
+   Reset();
+ }
+@@ -154,4 +178,38 @@ void IIRFilter::Process(const float* source_p,
+     dest_p[n] = static_cast<float>(yn);
+   }
+   buffer_index_ = buffer_index;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->audio_seed != 0) {
++      // Flush subnormal entries in recursive IIR state buffers (x_buffer_ and
++      // y_buffer_) and quantize output samples with a profile-seeded micro-offset
++      // to eliminate denormal timing and x86_64/ARM64 FMA drift.
++      constexpr double kStateSubnormalFloor = 1e-30;
++      constexpr float kOutQuantum = 1e-6f;
++      constexpr float kOutSubnormalFloor = 1e-30f;
++      constexpr std::uint64_t kIirStateSalt = 0x49495246494C5452ULL;
++      const std::uint64_t derived =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->audio_seed, prism::seed_domain::kWebAudio,
++              kIirStateSalt);
++      const float unit =
++          static_cast<float>(derived & 0xFFFFULL) / 65535.0f - 0.5f;
++      const float eps = unit * 1e-5f;
++      for (size_t i = 0; i < kBufferLength; ++i) {
++        if (!std::isfinite(x_buffer_[i]) ||
++            std::fabs(x_buffer_[i]) < kStateSubnormalFloor) {
++          x_buffer_[i] = 0.0;
++        }
++        if (!std::isfinite(y_buffer_[i]) ||
++            std::fabs(y_buffer_[i]) < kStateSubnormalFloor) {
++          y_buffer_[i] = 0.0;
++        }
++      }
++      for (uint32_t n = 0; n < frames_to_process; ++n) {
++        const float s = dest_p[n];
++        dest_p[n] = (!std::isfinite(s) || std::fabs(s) < kOutSubnormalFloor)
++                        ? 0.0f
++                        : std::nearbyintf((s + eps) / kOutQuantum) * kOutQuantum;
++      }
++    }
++  }
+ }
+
+diff --git a/third_party/blink/renderer/modules/webaudio/iir_filter_handler.cc b/third_party/blink/renderer/modules/webaudio/iir_filter_handler.cc
+index a000562..b000562
+--- a/third_party/blink/renderer/modules/webaudio/iir_filter_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/iir_filter_handler.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/iir_filter_handler.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_node_input.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -118,3 +121,22 @@ void IIRFilterHandler::Process(uint32_t frames_to_process) {
+   AudioBus* destination_bus = Output(0).Bus();
+   AudioBasicProcessorHandler::Process(frames_to_process);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->audio_seed != 0 &&
++        destination_bus) {
++      // Canonicalize per-channel IIRFilterNode output bus samples onto a 1e-6
++      // grid and flush denormals for deterministic cross-architecture rendering.
++      constexpr float kBusQuantum = 1e-6f;
++      constexpr float kBusSubnormalFloor = 1e-30f;
++      const unsigned num_channels = destination_bus->NumberOfChannels();
++      for (unsigned ch = 0; ch < num_channels; ++ch) {
++        float* data = destination_bus->Channel(ch)->MutableData();
++        for (uint32_t i = 0; i < frames_to_process; ++i) {
++          const float s = data[i];
++          data[i] = (!std::isfinite(s) || std::fabs(s) < kBusSubnormalFloor)
++                        ? 0.0f
++                        : std::nearbyintf(s / kBusQuantum) * kBusQuantum;
++        }
++      }
++    }
++  }
+ }

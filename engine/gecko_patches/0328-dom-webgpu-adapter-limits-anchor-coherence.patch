@@ -1,0 +1,137 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 328/330] dom/webgpu: bind WebGPU adapter limits and feature set to profile hardware anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/Instance.cpp b/dom/webgpu/Instance.cpp
+index 3000328..4000328
+--- a/dom/webgpu/Instance.cpp
++++ b/dom/webgpu/Instance.cpp
+@@ -26,4 +26,53 @@
+ #include "Instance.h"
+ #include "Adapter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgpu/prism_webgpu_adapter.h"
++#include <optional>
++#include <string_view>
++
++namespace {
++
++prism::webgpu::OperatingSystem ResolvePrismWebGpuOs(
++    prism::OsFamily aFamily) noexcept {
++  switch (aFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return prism::webgpu::OperatingSystem::kMacOS;
++    case prism::OsFamily::kLinux:
++      return prism::webgpu::OperatingSystem::kLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::webgpu::OperatingSystem::kAndroid;
++    case prism::OsFamily::kWindows:
++    default:
++      return prism::webgpu::OperatingSystem::kWindows;
++  }
++}
++
++prism::webgpu::GpuPreset ResolvePrismGpuPreset(
++    const prism::PrismRuntimeProfile& aProfile,
++    prism::webgpu::OperatingSystem aOs) noexcept {
++  const std::string_view renderer(aProfile.webgl_renderer);
++  if (aOs == prism::webgpu::OperatingSystem::kMacOS) {
++    return renderer.find("M4") != std::string_view::npos
++               ? prism::webgpu::GpuPreset::kAppleM4
++               : prism::webgpu::GpuPreset::kAppleM3;
++  }
++  if (aOs == prism::webgpu::OperatingSystem::kAndroid) {
++    return prism::webgpu::GpuPreset::kQualcommAdreno750;
++  }
++  if (renderer.find("Radeon") != std::string_view::npos ||
++      renderer.find("AMD") != std::string_view::npos) {
++    return prism::webgpu::GpuPreset::kAmdRx7800Xt;
++  }
++  if (renderer.find("Intel") != std::string_view::npos) {
++    return prism::webgpu::GpuPreset::kIntelIrisXe;
++  }
++  if (renderer.find("4090") != std::string_view::npos) {
++    return prism::webgpu::GpuPreset::kNvidiaRtx4090;
++  }
++  return prism::webgpu::GpuPreset::kNvidiaRtx4070;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -168,4 +217,24 @@ already_AddRefed<dom::Promise> Instance::RequestAdapter(
+     const dom::GPURequestAdapterOptions& aOptions, ErrorResult& aRv) {
+   AdapterRequestDescriptor desc = BuildAdapterRequestDescriptor(aOptions);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::webgpu::OperatingSystem os =
++        ResolvePrismWebGpuOs(profile->os_family_enum);
++    const prism::webgpu::GpuPreset preset = ResolvePrismGpuPreset(*profile, os);
++    if (const std::optional<prism::webgpu::WebGpuProfile> anchored =
++            prism::webgpu::SynthesizeWebGpuProfile(preset, os, false);
++        anchored.has_value()) {
++      const prism::webgpu::ParityResult parity =
++          prism::webgpu::VerifyWebGpuWebGlParity(os, *anchored,
++                                                 profile->webgl_renderer);
++      desc.mAnchorId.Assign(profile->anchor_id.data(),
++                            profile->anchor_id.size());
++      desc.mForceFallbackAdapter = anchored->adapter_info.is_fallback_adapter;
++      desc.mMaxBufferSize = anchored->limits.max_buffer_size;
++      desc.mMaxBindGroups = anchored->limits.max_bind_groups;
++      desc.mMaxStorageBufferBindingSize =
++          anchored->limits.max_storage_buffer_binding_size;
++      desc.mParityVerified = parity.is_valid;
++    }
++  }
+   return RequestAdapterInternal(desc, aRv);
+ }
+diff --git a/dom/webgpu/Device.cpp b/dom/webgpu/Device.cpp
+index 3000428..4000428
+--- a/dom/webgpu/Device.cpp
++++ b/dom/webgpu/Device.cpp
+@@ -22,4 +22,7 @@
+ #include "Device.h"
+ #include "SupportedLimits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgpu/prism_webgpu_adapter.h"
++#include <algorithm>
+ 
+ namespace mozilla::webgpu {
+@@ -296,3 +299,36 @@ bool Device::ClampRequestedLimitsToAnchor(
+     ffi::WGPULimits& aRequestedLimits) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::webgpu::OperatingSystem os =
++        (profile->os_family_enum == prism::OsFamily::kMacOS ||
++         profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::webgpu::OperatingSystem::kMacOS
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::webgpu::OperatingSystem::kAndroid
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::webgpu::OperatingSystem::kLinux
++            : prism::webgpu::OperatingSystem::kWindows;
++    const prism::webgpu::GpuPreset preset =
++        (os == prism::webgpu::OperatingSystem::kMacOS)
++            ? prism::webgpu::GpuPreset::kAppleM3
++        : (os == prism::webgpu::OperatingSystem::kAndroid)
++            ? prism::webgpu::GpuPreset::kQualcommAdreno750
++            : prism::webgpu::GpuPreset::kNvidiaRtx4070;
++    if (const auto anchored =
++            prism::webgpu::SynthesizeWebGpuProfile(preset, os, false)) {
++      aRequestedLimits.max_buffer_size = std::min<uint64_t>(
++          aRequestedLimits.max_buffer_size, anchored->limits.max_buffer_size);
++      aRequestedLimits.max_storage_buffer_binding_size = std::min<uint64_t>(
++          aRequestedLimits.max_storage_buffer_binding_size,
++          anchored->limits.max_storage_buffer_binding_size);
++      aRequestedLimits.max_uniform_buffer_binding_size = std::min<uint64_t>(
++          aRequestedLimits.max_uniform_buffer_binding_size,
++          anchored->limits.max_uniform_buffer_binding_size);
++      aRequestedLimits.max_bind_groups = std::min<uint32_t>(
++          aRequestedLimits.max_bind_groups, anchored->limits.max_bind_groups);
++      aRequestedLimits.max_compute_workgroups_per_dimension = std::min<uint32_t>(
++          aRequestedLimits.max_compute_workgroups_per_dimension,
++          anchored->limits.max_compute_workgroups_per_dimension);
++    }
++  }
+   return ValidateLimitsInternal(aRequestedLimits);
+ }

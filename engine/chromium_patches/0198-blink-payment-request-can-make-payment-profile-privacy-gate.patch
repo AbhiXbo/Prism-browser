@@ -1,0 +1,65 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 198/200] blink/payments+components: enforce PaymentRequest canMakePayment profile privacy gate
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/payments/payment_request.cc b/third_party/blink/renderer/modules/payments/payment_request.cc
+index a000180..b000180 100644
+--- a/third_party/blink/renderer/modules/payments/payment_request.cc
++++ b/third_party/blink/renderer/modules/payments/payment_request.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/modules/payments/payment_request.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -1012,8 +1014,19 @@ ScriptPromise<IDLBoolean> PaymentRequest::canMakePayment(
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string& scope_id = !profile->profile_id.empty()
++                                      ? profile->profile_id
++                                      : profile->anchor_id;
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<IDLBoolean>>(script_state);
++    if (scope_id.empty() || profile->canvas_seed != 0ULL) {
++      resolver->Resolve(false);
++      return resolver->Promise();
++    }
++  }
+   if (payment_provider_.is_bound()) {
+     can_make_payment_resolver_ =
+         MakeGarbageCollected<ScriptPromiseResolver<IDLBoolean>>(script_state);
+diff --git a/components/payments/content/payment_request.cc b/components/payments/content/payment_request.cc
+index a000181..b000181 100644
+--- a/components/payments/content/payment_request.cc
++++ b/components/payments/content/payment_request.cc
+@@ -26,4 +26,6 @@
+ #include "components/payments/content/payment_request.h"
+ #include "components/payments/content/payment_request_state.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace payments {
+@@ -542,6 +544,18 @@ void PaymentRequest::CanMakePayment() {
+   if (!IsInitialized()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string& scope_id = !profile->profile_id.empty()
++                                      ? profile->profile_id
++                                      : profile->anchor_id;
++    if (scope_id.empty() || profile->canvas_seed != 0ULL) {
++      if (client_.is_bound()) {
++        client_->OnCanMakePayment(
++            mojom::CanMakePaymentQueryResult::CANNOT_MAKE_PAYMENT);
++      }
++      return;
++    }
++  }
+   if (!state_) {
+     return;
+   }

@@ -1,0 +1,100 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 128/130] dom/network: enforce profile-consistent NetworkInformation connection metrics and suppress host HAL link broadcasts
+License: MIT OR Apache-2.0
+
+diff --git a/dom/network/Connection.cpp b/dom/network/Connection.cpp
+index 3000128..4000128 100644
+--- a/dom/network/Connection.cpp
++++ b/dom/network/Connection.cpp
+@@ -20,4 +20,40 @@
+ #include "mozilla/dom/Connection.h"
+ #include "mozilla/dom/NetworkInformationBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++struct PrismNetworkMetrics {
++  mozilla::dom::ConnectionType type;
++  double downlink_mbps;
++  double downlink_max_mbps;
++  uint32_t rtt_ms;
++  bool save_data;
++};
++
++PrismNetworkMetrics DerivePrismNetworkMetrics(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                         aProfile.os_family_enum == prism::OsFamily::kIOS);
++  const uint64_t bucket = (aProfile.canvas_seed ^ 0x4E4554574F524BULL) & 0x3ULL;
++  if (isMobile) {
++    const double downlink = 5.0 + static_cast<double>(bucket) * 1.25;
++    const uint32_t rtt = 50u + static_cast<uint32_t>(bucket) * 25u;
++    return {mozilla::dom::ConnectionType::Cellular, downlink, 10.0, rtt, false};
++  }
++  const mozilla::dom::ConnectionType medium =
++      aProfile.os_family_enum == prism::OsFamily::kMacOS
++          ? mozilla::dom::ConnectionType::Wifi
++          : mozilla::dom::ConnectionType::Ethernet;
++  const double rawDownlink = 10.0 - static_cast<double>(bucket % 2u) * 0.5;
++  const double quantizedDownlink =
++      std::round(std::clamp(rawDownlink, 0.05, 10.0) * 20.0) / 20.0;
++  return {medium, quantizedDownlink, 10.0, 50u, false};
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,5 +148,28 @@ ConnectionType Connection::Type() const {
+   if (auto profile = prism::PrismProfileLoader::GetActive()) {
+     return DerivePrismNetworkMetrics(*profile).type;
+   }
+   return mType;
+ }
++
++double Connection::DownlinkMax() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return DerivePrismNetworkMetrics(*profile).downlink_max_mbps;
++  }
++  return mDownlinkMax;
++}
++
++void Connection::GetEffectiveType(nsAString& aEffectiveType) const {
++  if (prism::PrismProfileLoader::GetActive()) {
++    aEffectiveType.AssignLiteral(u"4g");
++    return;
++  }
++  GetEffectiveTypeInternal(aEffectiveType);
++}
++
++void Connection::UpdateFromHostMetrics(ConnectionType aType, bool aIsWifi,
++                                       uint32_t aDhcpGateway) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    return;
++  }
++  UpdateFromHostMetricsInternal(aType, aIsWifi, aDhcpGateway);
++}
+diff --git a/dom/network/ConnectionMainThread.cpp b/dom/network/ConnectionMainThread.cpp
+index 3000228..4000228 100644
+--- a/dom/network/ConnectionMainThread.cpp
++++ b/dom/network/ConnectionMainThread.cpp
+@@ -18,4 +18,5 @@
+ #include "ConnectionMainThread.h"
+ #include "mozilla/Hal.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom::network {
+@@ -84,6 +85,11 @@ void ConnectionMainThread::Notify(
+     const hal::NetworkInformation& aNetworkInfo) {
+   if (!GetOwnerWindow()) {
+     return;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    // Keep NetworkInformation locked to the active Prism profile and
++    // suppress host OS link-state transitions from firing onchange events.
++    return;
++  }
+   NotifyInternal(aNetworkInfo);
+ }

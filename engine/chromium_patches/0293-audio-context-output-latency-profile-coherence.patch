@@ -1,0 +1,66 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 293/295] webaudio: enforce AudioContext outputLatency hardware-profile coherence and quantization per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_context.cc b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+index a000240..b000240 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+@@ -30,4 +30,5 @@
+ #include "third_party/blink/renderer/modules/webaudio/audio_context.h"
+ #include "third_party/blink/renderer/modules/webaudio/realtime_audio_destination_node.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -612,5 +613,22 @@ double AudioContext::outputLatency() const {
+   DCHECK(IsMainThread());
+   if (ContextState() == kClosed) {
+     return 0.0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Quantize AudioContext.outputLatency to an OS-coherent hardware latency
++    // bucket so host DAC buffer jitter cannot fingerprint the physical device.
++    switch (profile->os_family_enum) {
++      case prism::OsFamily::kMacOS:
++        return 0.012;
++      case prism::OsFamily::kIOS:
++        return 0.015;
++      case prism::OsFamily::kWindows:
++        return 0.020;
++      case prism::OsFamily::kLinux:
++        return 0.025;
++      case prism::OsFamily::kAndroid:
++        return 0.032;
++      case prism::OsFamily::kUnknown:
++        break;
++    }
++  }
+   return output_latency_;
+ }
+
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc b/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
+index a000241..b000241 100644
+--- a/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
+@@ -22,4 +22,5 @@
+ #include "third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.h"
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -198,5 +199,14 @@ double RealtimeAudioDestinationHandler::GetOutputLatency() const {
+   base::AutoLock locker(output_latency_lock_);
++  double reported_latency = output_latency_.InSecondsF();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Snap raw audio sink latency to 5ms increments coherent with the active
++      // Prism profile to suppress fine-grained audio driver timing leaks.
++      constexpr double kLatencyQuantumSeconds = 0.005;
++      reported_latency =
++          std::round(reported_latency / kLatencyQuantumSeconds) *
++          kLatencyQuantumSeconds;
++    }
++  }
+-  return output_latency_.InSecondsF();
++  return reported_latency;
+ }

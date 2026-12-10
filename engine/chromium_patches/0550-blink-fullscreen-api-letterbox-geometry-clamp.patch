@@ -1,0 +1,114 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 550/550] blink/fullscreen: clamp Fullscreen API screen and innerWidth/innerHeight transitions to letterboxed profile geometry
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/fullscreen/fullscreen.cc b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
+index a00054e..b00054e
+--- a/third_party/blink/renderer/core/fullscreen/fullscreen.cc
++++ b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
+@@ -34,4 +34,7 @@
+ #include "third_party/blink/renderer/core/fullscreen/fullscreen.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -782,5 +785,31 @@ void Fullscreen::DidEnterFullscreen() {
+   if (!GetDocument()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp fullscreen viewport geometry to the active Prism profile's
++      // letterboxed screen dimensions so entering fullscreen cannot expose
++      // the physical host monitor resolution.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const int max_w = static_cast<int>(profile->screen_width);
++      const int max_h = static_cast<int>(profile->screen_height);
++      if (LocalFrame* frame = GetDocument()->GetFrame()) {
++        if (LocalFrameView* view = frame->View()) {
++          gfx::Size size = view->Size();
++          if (!is_mobile && max_w > 0 && max_h > 0) {
++            constexpr int kStepX = 200;
++            constexpr int kStepY = 100;
++            const int clamped_w = (std::min(size.width(), max_w) / kStepX) * kStepX;
++            const int clamped_h = (std::min(size.height(), max_h) / kStepY) * kStepY;
++            view->Resize(std::max(kStepX, clamped_w), std::max(kStepY, clamped_h));
++          } else if (max_w > 0 && max_h > 0) {
++            view->Resize(std::min(size.width(), max_w), std::min(size.height(), max_h));
++          }
++        }
++      }
++    }
++  }
+   ContinueEventQueue();
+ }
+
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index a00054f..b00054f
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -52,4 +52,7 @@
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/fullscreen/fullscreen.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -1418,5 +1421,25 @@ int LocalDOMWindow::innerWidth() const {
+   int width = AdjustForAbsoluteZoom::AdjustInt(
+       view->LayoutViewport()->VisibleContentRect().width(),
+       GetFrame()->PageZoomFactor());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && document() &&
++        Fullscreen::FullscreenElementFrom(*document())) {
++      // Clamp window.innerWidth during Fullscreen API transitions to the
++      // active Prism profile's letterboxed screen width.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const int max_w = static_cast<int>(profile->screen_width);
++      if (max_w > 0) {
++        if (!is_mobile) {
++          constexpr int kStepX = 200;
++          const int bounded = std::min(width, max_w);
++          width = std::max(kStepX, (bounded / kStepX) * kStepX);
++        } else {
++          width = std::min(width, max_w);
++        }
++      }
++    }
++  }
+   return width;
+ }
+@@ -1434,5 +1457,25 @@ int LocalDOMWindow::innerHeight() const {
+   int height = AdjustForAbsoluteZoom::AdjustInt(
+       view->LayoutViewport()->VisibleContentRect().height(),
+       GetFrame()->PageZoomFactor());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && document() &&
++        Fullscreen::FullscreenElementFrom(*document())) {
++      // Clamp window.innerHeight during Fullscreen API transitions to the
++      // active Prism profile's letterboxed screen height.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const int max_h = static_cast<int>(profile->screen_height);
++      if (max_h > 0) {
++        if (!is_mobile) {
++          constexpr int kStepY = 100;
++          const int bounded = std::min(height, max_h);
++          height = std::max(kStepY, (bounded / kStepY) * kStepY);
++        } else {
++          height = std::min(height, max_h);
++        }
++      }
++    }
++  }
+   return height;
+ }

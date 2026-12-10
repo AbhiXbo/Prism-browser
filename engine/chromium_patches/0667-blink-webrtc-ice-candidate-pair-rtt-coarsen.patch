@@ -1,0 +1,88 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 667/670] blink/webrtc: coarsen RTCIceCandidatePairStats::currentRoundTripTime under Prism RFP
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/webrtc/pc/rtc_stats_collector.cc b/third_party/webrtc/pc/rtc_stats_collector.cc
+index a000668..b000668
+--- a/third_party/webrtc/pc/rtc_stats_collector.cc
++++ b/third_party/webrtc/pc/rtc_stats_collector.cc
+@@ -30,4 +30,7 @@
+ #include "pc/rtc_stats_collector.h"
+ #include "api/stats/rtcstats_objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace webrtc {
+@@ -1482,6 +1485,28 @@ void RTCStatsCollector::ProduceIceCandidateAndPairStats_n(
+         candidate_pair_stats->current_round_trip_time =
+             static_cast<double>(info.rtt) / rtc::kNumMillisecsPerSec;
+       }
++      if (auto profile = prism::PrismProfileLoader::GetActive()) {
++        if (!profile->profile_id.empty()) {
++          // Coarsen ICE candidate pair RTT metrics onto a 5 ms (0.005 s) RFP
++          // grid so sub-millisecond STUN/ICE round-trip timing cannot leak
++          // local LAN topology, proxy/VPN hop latency, or host proximity.
++          constexpr double kRttQuantumSec = 0.005;
++          auto quantize_rtt = [](double seconds) -> double {
++            if (!std::isfinite(seconds) || seconds <= 0.0) {
++              return 0.0;
++            }
++            return std::floor(seconds / kRttQuantumSec) * kRttQuantumSec;
++          };
++          if (candidate_pair_stats->current_round_trip_time.has_value()) {
++            candidate_pair_stats->current_round_trip_time =
++                quantize_rtt(*candidate_pair_stats->current_round_trip_time);
++          }
++          if (candidate_pair_stats->total_round_trip_time.has_value()) {
++            candidate_pair_stats->total_round_trip_time =
++                quantize_rtt(*candidate_pair_stats->total_round_trip_time);
++          }
++        }
++      }
+       report->AddStats(std::move(candidate_pair_stats));
+     }
+   }
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_stats_report.cc b/third_party/blink/renderer/modules/peerconnection/rtc_stats_report.cc
+index a000669..b000669
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_stats_report.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_stats_report.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_stats_report.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_ice_candidate_pair_stats.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -418,6 +421,28 @@ RTCIceCandidatePairStats* ToV8Stat(
+   if (webrtc_stat.current_round_trip_time.has_value()) {
+     v8_stat->setCurrentRoundTripTime(*webrtc_stat.current_round_trip_time);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Mirror the 5 ms RFP RTT quantization at the Blink V8 dictionary
++      // boundary so JS RTCPeerConnection::getStats() callers observe coherent
++      // coarsened currentRoundTripTime and totalRoundTripTime values.
++      constexpr double kRttQuantumSec = 0.005;
++      auto quantize_rtt = [](double seconds) -> double {
++        if (!std::isfinite(seconds) || seconds <= 0.0) {
++          return 0.0;
++        }
++        return std::floor(seconds / kRttQuantumSec) * kRttQuantumSec;
++      };
++      if (webrtc_stat.current_round_trip_time.has_value()) {
++        v8_stat->setCurrentRoundTripTime(
++            quantize_rtt(*webrtc_stat.current_round_trip_time));
++      }
++      if (webrtc_stat.total_round_trip_time.has_value()) {
++        v8_stat->setTotalRoundTripTime(
++            quantize_rtt(*webrtc_stat.total_round_trip_time));
++      }
++    }
++  }
+   if (webrtc_stat.available_outgoing_bitrate.has_value()) {
+     v8_stat->setAvailableOutgoingBitrate(
+         *webrtc_stat.available_outgoing_bitrate);

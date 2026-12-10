@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 33/34] blink/service_worker: enforce HTTP Sec-CH-UA and NavigatorUAData parity across ServiceWorker realms
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
+index 1000056..2000056 100644
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
+@@ -48,5 +48,7 @@
+ #include "third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
+ 
+ namespace blink {
+ 
+@@ -1624,3 +1626,30 @@ UserAgentMetadata ServiceWorkerGlobalScope::GetUserAgentMetadata() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::ua::PrismProfileConfig cfg;
++    cfg.platform = profile->platform.empty() ? "Windows" : profile->platform;
++    cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                  profile->os_family_enum == prism::OsFamily::kIOS);
++    const auto prism_meta = prism::ua::BuildUserAgentMetadata(cfg);
++    const auto snapshot = prism::ua::BuildNavigatorUADataSnapshot(prism_meta);
++    UserAgentMetadata out = WorkerGlobalScope::GetUserAgentMetadata();
++    out.brand_version_list.clear();
++    for (const auto& bv : snapshot.brands) {
++      out.brand_version_list.emplace_back(bv.brand, bv.version);
++    }
++    out.brand_full_version_list.clear();
++    for (const auto& bv : snapshot.full_version_list) {
++      out.brand_full_version_list.emplace_back(bv.brand, bv.version);
++    }
++    out.full_version = snapshot.ua_full_version;
++    out.platform = snapshot.platform;
++    out.platform_version = snapshot.platform_version;
++    out.architecture = snapshot.architecture;
++    out.bitness = snapshot.bitness;
++    out.model = snapshot.model;
++    out.mobile = snapshot.mobile;
++    out.wow64 = snapshot.wow64;
++    out.form_factors = snapshot.form_factors;
++    return out;
++  }
+   return WorkerGlobalScope::GetUserAgentMetadata();
+ }
+ 
+diff --git a/content/browser/service_worker/service_worker_main_resource_loader.cc b/content/browser/service_worker/service_worker_main_resource_loader.cc
+index 1000057..2000057 100644
+--- a/content/browser/service_worker/service_worker_main_resource_loader.cc
++++ b/content/browser/service_worker/service_worker_main_resource_loader.cc
+@@ -36,5 +36,7 @@
+ #include "content/browser/service_worker/service_worker_main_resource_loader.h"
+ #include "services/network/public/cpp/resource_request.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
+ 
+ namespace content {
+ 
+@@ -284,6 +286,37 @@ void ServiceWorkerMainResourceLoader::StartRequest(
+     const network::ResourceRequest& resource_request,
+     mojo::PendingReceiver<network::mojom::URLLoader> receiver,
+     mojo::PendingRemote<network::mojom::URLLoaderClient> client) {
++  network::ResourceRequest effective_request = resource_request;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::ua::PrismProfileConfig cfg;
++    cfg.platform = profile->platform.empty() ? "Windows" : profile->platform;
++    cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                  profile->os_family_enum == prism::OsFamily::kIOS);
++    const auto prism_meta = prism::ua::BuildUserAgentMetadata(cfg);
++    const auto ch_headers = prism::ua::BuildHttpClientHintHeaders(prism_meta);
++    const auto js_snapshot =
++        prism::ua::BuildNavigatorUADataSnapshot(prism_meta);
++    if (prism::ua::VerifyHttpJsParity(prism_meta, ch_headers, js_snapshot)) {
++      auto& hdrs = effective_request.headers;
++      hdrs.SetHeader("Sec-CH-UA", ch_headers.sec_ch_ua);
++      hdrs.SetHeader("Sec-CH-UA-Mobile", ch_headers.sec_ch_ua_mobile);
++      hdrs.SetHeader("Sec-CH-UA-Platform", ch_headers.sec_ch_ua_platform);
++      if (hdrs.HasHeader("Sec-CH-UA-Full-Version-List")) {
++        hdrs.SetHeader("Sec-CH-UA-Full-Version-List",
++                       ch_headers.sec_ch_ua_full_version_list);
++      }
++      if (hdrs.HasHeader("Sec-CH-UA-Platform-Version")) {
++        hdrs.SetHeader("Sec-CH-UA-Platform-Version",
++                       ch_headers.sec_ch_ua_platform_version);
++      }
++      if (hdrs.HasHeader("Sec-CH-UA-Arch")) {
++        hdrs.SetHeader("Sec-CH-UA-Arch", ch_headers.sec_ch_ua_arch);
++      }
++      if (hdrs.HasHeader("Sec-CH-UA-Bitness")) {
++        hdrs.SetHeader("Sec-CH-UA-Bitness", ch_headers.sec_ch_ua_bitness);
++      }
++    }
++  }
+   DispatchFetchEventForMainResource(effective_request, std::move(receiver),
+                                     std::move(client));
+ }

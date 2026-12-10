@@ -1,0 +1,147 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 675/675] dom/fetch + dom/base: enforce first-party partition quota and isolation on fetchLater and keepalive beacons
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/fetch/FetchLater.cpp b/dom/fetch/FetchLater.cpp
+index 3000675..4000675
+--- a/dom/fetch/FetchLater.cpp
++++ b/dom/fetch/FetchLater.cpp
+@@ -24,4 +24,67 @@
+ #include "mozilla/dom/FetchLater.h"
+ #include "mozilla/OriginAttributes.h"
++#include "mozilla/StaticMutex.h"
++#include "nsTHashMap.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismFetchLaterPartitionQuotaBytes = 64u * 1024u;
++mozilla::StaticMutex sPrismFetchLaterQuotaMutex;
++nsTHashMap<nsCStringHashKey, uint64_t>* sPrismFetchLaterBytesByPartition =
++    nullptr;
++
++nsTHashMap<nsCStringHashKey, uint64_t>& GetFetchLaterPartitionMapLocked() {
++  if (!sPrismFetchLaterBytesByPartition) {
++    sPrismFetchLaterBytesByPartition =
++        new nsTHashMap<nsCStringHashKey, uint64_t>();
++  }
++  return *sPrismFetchLaterBytesByPartition;
++}
++
++[[nodiscard]] bool IsPrismFetchLaterFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++nsAutoCString BuildFetchLaterPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs) {
++  const std::string_view scope = !aProfile.profile_id.empty()
++                                     ? std::string_view(aProfile.profile_id)
++                                     : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_fetchlater:");
++  key.Append(scope.data(), static_cast<uint32_t>(scope.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttrs.mUserContextId);
++  return key;
++}
++
++bool TryReserveFetchLaterPartitionBytes(const nsACString& aPartitionKey,
++                                        uint64_t aBytes) {
++  if (aPartitionKey.IsEmpty() || aBytes > kPrismFetchLaterPartitionQuotaBytes) {
++    return false;
++  }
++  mozilla::StaticMutexAutoLock lock(sPrismFetchLaterQuotaMutex);
++  auto& table = GetFetchLaterPartitionMapLocked();
++  const uint64_t current = table.Get(aPartitionKey);
++  if (current > kPrismFetchLaterPartitionQuotaBytes ||
++      aBytes > (kPrismFetchLaterPartitionQuotaBytes - current)) {
++    return false;
++  }
++  table.InsertOrUpdate(aPartitionKey, current + aBytes);
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -188,6 +251,22 @@ nsresult FetchLaterManager::ScheduleDeferredBeacon(
+     uint64_t aPayloadBytes, const OriginAttributes& aOriginAttrs) {
+   if (aPayloadBytes > kPrismFetchLaterPartitionQuotaBytes) {
+     return NS_ERROR_DOM_QUOTA_EXCEEDED_ERR;
+   }
++  if (IsPrismFetchLaterFpiActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++          aOriginAttrs.mPartitionKey.IsEmpty()) {
++        return NS_ERROR_DOM_QUOTA_EXCEEDED_ERR;
++      }
++      const nsAutoCString partitionKey =
++          BuildFetchLaterPartitionKey(*profile, aOriginAttrs);
++      if (!TryReserveFetchLaterPartitionBytes(partitionKey, aPayloadBytes)) {
++        return NS_ERROR_DOM_QUOTA_EXCEEDED_ERR;
++      }
++      mPrismFetchLaterPartitionKey = partitionKey;
++      mPrismFetchLaterReservedBytes = aPayloadBytes;
++      return QueueDeferredBeaconInternal(aPayloadBytes, aOriginAttrs);
++    }
++  }
+   return QueueDeferredBeaconInternal(aPayloadBytes, aOriginAttrs);
+ }
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000775..4000775
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,24 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismBeaconPartitionQuotaBytes = 64u * 1024u;
++
++[[nodiscard]] bool ShouldPartitionBeaconUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1312,7 +1332,17 @@ bool Navigator::SendBeaconInternal(const nsAString& aUrl,
+     const Nullable<fetch::BodyInit>& aData, uint64_t aPayloadBytes,
+     const OriginAttributes& aOriginAttrs, ErrorResult& aRv) {
+   if (aPayloadBytes > kPrismBeaconPartitionQuotaBytes) {
+     return false;
+   }
++  if (ShouldPartitionBeaconUnderFpi(aOriginAttrs)) {
++    if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++        aOriginAttrs.mPartitionKey.IsEmpty()) {
++      aRv.ThrowSecurityError(
++          "Unpartitioned keepalive beacon blocked under FPI.");
++      return false;
++    }
++    return DispatchPartitionedBeaconInternal(aUrl, aData, aPayloadBytes,
++                                             aOriginAttrs, aRv);
++  }
+   return DispatchBeaconInternal(aUrl, aData, aPayloadBytes, aOriginAttrs, aRv);
+ }

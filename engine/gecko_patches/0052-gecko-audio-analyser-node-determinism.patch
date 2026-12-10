@@ -1,0 +1,130 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 52/56] dom/media/webaudio: deterministic seeded farbling for AnalyserNode frequency and time-domain readbacks
+License: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/AnalyserNode.cpp b/dom/media/webaudio/AnalyserNode.cpp
+index 3000052..4000052 100644
+--- a/dom/media/webaudio/AnalyserNode.cpp
++++ b/dom/media/webaudio/AnalyserNode.cpp
+@@ -24,6 +24,33 @@
+ #include "AnalyserNode.h"
+ #include "AudioContext.h"
++#include "nsIPrincipal.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <span>
++
++namespace {
++
++prism::audio::FarbleContext BuildPrismAnalyserContext(
++    const prism::PrismRuntimeProfile& profile, double sampleRate,
++    uint32_t channelIndex, nsACString& originStorage) {
++  originStorage.Truncate();
++  prism::audio::FarbleContext ctx;
++  ctx.profile_seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      profile.audio_seed, prism::seed_domain::kWebAudio, channelIndex);
++  ctx.sample_rate = sampleRate > 0.0 ? sampleRate : 48000.0;
++  ctx.channel_index = channelIndex;
++  return ctx;
++}
++
++void AttachPrincipalOrigin(mozilla::dom::AudioContext* context,
++                           nsACString& originStorage,
++                           prism::audio::FarbleContext& ctx) {
++  if (context && context->GetPrincipal()) {
++    context->GetPrincipal()->GetOrigin(originStorage);
++    ctx.origin =
++        std::string_view(originStorage.BeginReading(), originStorage.Length());
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+ 
+@@ -264,6 +291,18 @@ void AnalyserNode::GetFloatFrequencyData(const Float32Array& aArray) {
+   GetFloatFrequencyDataInternal(aArray);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->audio_seed != 0) {
++    aArray.ProcessFixedData([&](const Span<float>& aData) {
++      if (aData.IsEmpty()) {
++        return;
++      }
++      nsAutoCString originUtf8;
++      auto ctx = BuildPrismAnalyserContext(*profile, Context()->SampleRate(),
++                                           0u, originUtf8);
++      AttachPrincipalOrigin(Context(), originUtf8, ctx);
++      prism::audio::AudioFarbler farbler;
++      farbler.FarbleFloatFrequencyData(
++          std::span<float>(aData.Elements(), aData.Length()), ctx,
++          static_cast<float>(mMinDecibels), static_cast<float>(mMaxDecibels));
++    });
++  }
+ }
+ 
+@@ -298,6 +337,17 @@ void AnalyserNode::GetByteFrequencyData(const Uint8Array& aArray) {
+   GetByteFrequencyDataInternal(aArray);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->audio_seed != 0) {
++    aArray.ProcessFixedData([&](const Span<uint8_t>& aData) {
++      if (aData.IsEmpty()) {
++        return;
++      }
++      nsAutoCString originUtf8;
++      auto ctx = BuildPrismAnalyserContext(*profile, Context()->SampleRate(),
++                                           0u, originUtf8);
++      AttachPrincipalOrigin(Context(), originUtf8, ctx);
++      prism::audio::AudioFarbler farbler;
++      farbler.FarbleByteFrequencyData(
++          std::span<uint8_t>(aData.Elements(), aData.Length()), ctx);
++    });
++  }
+ }
+ 
+@@ -332,6 +382,17 @@ void AnalyserNode::GetFloatTimeDomainData(const Float32Array& aArray) {
+   GetFloatTimeDomainDataInternal(aArray);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->audio_seed != 0) {
++    aArray.ProcessFixedData([&](const Span<float>& aData) {
++      if (aData.IsEmpty()) {
++        return;
++      }
++      nsAutoCString originUtf8;
++      auto ctx = BuildPrismAnalyserContext(*profile, Context()->SampleRate(),
++                                           1u, originUtf8);
++      AttachPrincipalOrigin(Context(), originUtf8, ctx);
++      prism::audio::AudioFarbler farbler;
++      farbler.FarbleChannelData(
++          std::span<float>(aData.Elements(), aData.Length()), ctx);
++    });
++  }
+ }
+ 
+@@ -366,6 +427,28 @@ void AnalyserNode::GetByteTimeDomainData(const Uint8Array& aArray) {
+   GetByteTimeDomainDataInternal(aArray);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->audio_seed != 0) {
++    aArray.ProcessFixedData([&](const Span<uint8_t>& aData) {
++      if (aData.IsEmpty()) {
++        return;
++      }
++      nsAutoCString originUtf8;
++      auto ctx = BuildPrismAnalyserContext(*profile, Context()->SampleRate(),
++                                           1u, originUtf8);
++      AttachPrincipalOrigin(Context(), originUtf8, ctx);
++      const uint64_t seed = prism::audio::AudioFarbler::DeriveSeed(
++          ctx, prism::audio::FarbleDomain::kChannelData);
++      uint8_t* bytes = aData.Elements();
++      for (size_t i = 0; i < aData.Length(); ++i) {
++        const uint64_t bits = prism::audio::SplitMix64::At(seed, i);
++        if (prism::audio::SplitMix64::ToUnitDouble(bits) <
++            prism::audio::kDefaultBytePerturbationRate) {
++          const int delta = (bits & 1ULL) ? 1 : -1;
++          const int next = std::clamp(static_cast<int>(bytes[i]) + delta, 0, 255);
++          bytes[i] = static_cast<uint8_t>(next);
++        }
++      }
++    });
++  }
+ }

@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 338/340] security/certverifier: isolate OCSP response cache and responder requests per profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/certverifier/NSSCertDBTrustDomain.cpp b/security/certverifier/NSSCertDBTrustDomain.cpp
+index 3000338..4000338
+--- a/security/certverifier/NSSCertDBTrustDomain.cpp
++++ b/security/certverifier/NSSCertDBTrustDomain.cpp
+@@ -32,4 +32,31 @@
+ #include "NSSCertDBTrustDomain.h"
+ #include "OCSPCache.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++mozilla::OriginAttributes BuildPrismOcspOriginAttributes(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aBaseOriginAttributes) {
++  mozilla::OriginAttributes isolated = aBaseOriginAttributes;
++  nsAutoString partitionTag;
++  partitionTag.AssignLiteral(u"prism_ocsp:");
++  partitionTag.Append(NS_ConvertUTF8toUTF16(
++      nsDependentCSubstring(aProfile.profile_id.data(), aProfile.profile_id.size())));
++  if (!aBaseOriginAttributes.mPartitionKey.IsEmpty()) {
++    partitionTag.Append(u'|');
++    partitionTag.Append(aBaseOriginAttributes.mPartitionKey);
++  }
++  isolated.mPartitionKey = partitionTag;
++  return isolated;
++}
++
++bool ShouldIsolateOcspCacheEntry(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -814,7 +841,16 @@ Result NSSCertDBTrustDomain::CheckRevocation(
+     EndEntityOrCA aEndEntityOrCA, const CertID& aCertID, Time aTime,
+     Duration aValidityDuration, const Input* aStapledOCSPResponse,
+     const Input* aSctList) {
++  OriginAttributes effectiveOA = mOriginAttributes;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (ShouldIsolateOcspCacheEntry(*profile)) {
++      effectiveOA = BuildPrismOcspOriginAttributes(*profile, mOriginAttributes);
++      return CheckRevocationWithPartitionedCache(
++          aEndEntityOrCA, aCertID, aTime, aValidityDuration,
++          aStapledOCSPResponse, aSctList, effectiveOA);
++    }
++  }
+   return CheckRevocationInternal(aEndEntityOrCA, aCertID, aTime,
+                                  aValidityDuration, aStapledOCSPResponse,
+                                  aSctList);
+ }
+diff --git a/security/certverifier/OCSPRequestor.cpp b/security/certverifier/OCSPRequestor.cpp
+index 3000438..4000438
+--- a/security/certverifier/OCSPRequestor.cpp
++++ b/security/certverifier/OCSPRequestor.cpp
+@@ -24,4 +24,6 @@
+ #include "OCSPRequestor.h"
+ #include "nsIRequest.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace mozilla::psm {
+@@ -162,6 +164,16 @@ nsresult DoOCSPRequest(
+     const nsCString& aAIA, const OriginAttributes& aOriginAttributes,
+     const uint8_t* aRequestBytes, size_t aRequestLength,
+     PRIntervalTime aTimeout, Vector<uint8_t>& aResponseOut) {
++  OriginAttributes requestOA = aOriginAttributes;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      nsAutoString scope;
++      scope.AssignLiteral(u"prism_ocsp_req:");
++      scope.Append(NS_ConvertUTF8toUTF16(
++          nsDependentCSubstring(profile->profile_id.data(), profile->profile_id.size())));
++      requestOA.mPartitionKey = scope;
++    }
++  }
+-  return DispatchOcspHttpPost(aAIA, aOriginAttributes, aRequestBytes,
++  return DispatchOcspHttpPost(aAIA, requestOA, aRequestBytes,
+                               aRequestLength, aTimeout, aResponseOut);
+ }

@@ -1,0 +1,91 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 698/700] v8/wasm: coarsen WebAssembly Memory::grow allocation latency and OOM probe timing under Prism RFP
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/wasm/wasm-objects.cc b/v8/src/wasm/wasm-objects.cc
+index a00069a..b00069a
+--- a/v8/src/wasm/wasm-objects.cc
++++ b/v8/src/wasm/wasm-objects.cc
+@@ -28,4 +28,8 @@
+ #include "src/wasm/wasm-objects.h"
+ #include "src/wasm/wasm-engine.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <chrono>
++#include <thread>
+ 
+ namespace v8 {
+@@ -1148,7 +1152,31 @@ int32_t WasmMemoryObject::Grow(Isolate* isolate,
+   uint32_t old_pages = static_cast<uint32_t>(old_size / kWasmPageSize);
+   uint32_t max_pages = memory_object->maximum_pages();
+   if (delta > max_pages - old_pages) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Coarsen immediate OOM/bounds rejection latency onto a 5 ms RFP floor
++        // so fast-fail vs. OS mmap failure timing cannot probe host RAM limits.
++        std::this_thread::sleep_for(std::chrono::milliseconds(5));
++      }
++    }
+     return -1;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce a profile-anchored virtual-memory ceiling derived from
++      // device_memory_gb so Memory::grow OOM thresholds reflect the anchored
++      // hardware profile rather than leaking physical host RAM capacity.
++      const double mem_gb = std::clamp(profile->device_memory_gb, 2.0, 8.0);
++      const uint64_t anchored_max_bytes =
++          static_cast<uint64_t>(mem_gb * 0.25 * 1024.0 * 1024.0 * 1024.0);
++      const uint64_t anchored_max_pages =
++          anchored_max_bytes / kWasmPageSize;
++      if (static_cast<uint64_t>(old_pages) + static_cast<uint64_t>(delta) >
++          anchored_max_pages) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(5));
++        return -1;
++      }
++    }
++  }
+   std::shared_ptr<BackingStore> old_backing_store =
+       memory_object->array_buffer()->GetBackingStore();
+
+diff --git a/v8/src/wasm/wasm-js.cc b/v8/src/wasm/wasm-js.cc
+index a00069b..b00069b
+--- a/v8/src/wasm/wasm-js.cc
++++ b/v8/src/wasm/wasm-js.cc
+@@ -34,4 +34,7 @@
+ #include "src/wasm/wasm-js.h"
+ #include "src/wasm/wasm-objects-inl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <chrono>
++#include <thread>
+ 
+ namespace v8 {
+@@ -2492,8 +2495,27 @@ void WebAssemblyMemoryGrow(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   uint32_t delta = static_cast<uint32_t>(delta_size);
++  const auto start_tp = std::chrono::steady_clock::now();
+   int32_t ret = WasmMemoryObject::Grow(i_isolate, receiver, delta);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Pad WebAssembly.Memory.prototype.grow() wall-clock duration to a
++      // 5 ms RFP quantum on both success and OOM failure paths so allocator
++      // page-fault and mmap latency cannot fingerprint host OS or memory speed.
++      constexpr int64_t kGrowQuantumMs = 5;
++      const auto elapsed_ms =
++          std::chrono::duration_cast<std::chrono::milliseconds>(
++              std::chrono::steady_clock::now() - start_tp)
++              .count();
++      const int64_t target_ms =
++          ((elapsed_ms / kGrowQuantumMs) + 1) * kGrowQuantumMs;
++      const int64_t pad_ms = target_ms - elapsed_ms;
++      if (pad_ms > 0 && pad_ms <= kGrowQuantumMs) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(pad_ms));
++      }
++    }
++  }
+   if (ret == -1) {
+     thrower.RangeError("Unable to grow instance memory");
+     return;
+   }
+   info.GetReturnValue().Set(ret);
+ }

@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 805/805] dom/canvas: clamp WebGL2 transformFeedbackVaryings count and active varying bindings in HostWebGLContext and WebGLTransformFeedback under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/HostWebGLContext.cpp b/dom/canvas/HostWebGLContext.cpp
+index 3000805..4000805
+--- a/dom/canvas/HostWebGLContext.cpp
++++ b/dom/canvas/HostWebGLContext.cpp
+@@ -24,4 +24,33 @@
+ #include "HostWebGLContext.h"
+ #include "WebGLProgram.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++#include <cstdint>
++
++namespace {
++
++constexpr size_t kPrismMaxTransformFeedbackSeparateAttribs = 4u;
++constexpr size_t kPrismMaxTransformFeedbackInterleavedVaryings = 64u;
++
++[[nodiscard]] bool IsPrismHostTfVaryingsClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] size_t ResolvePrismTfVaryingsCap(GLenum aBufferMode) noexcept {
++  if (aBufferMode == LOCAL_GL_SEPARATE_ATTRIBS) {
++    return kPrismMaxTransformFeedbackSeparateAttribs;
++  }
++  return kPrismMaxTransformFeedbackInterleavedVaryings;
++}
++
++[[nodiscard]] bool ExceedsPrismTfVaryingsCap(size_t aCount,
++                                             GLenum aBufferMode) noexcept {
++  return aCount > ResolvePrismTfVaryingsCap(aBufferMode);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -884,5 +913,11 @@ void HostWebGLContext::TransformFeedbackVaryings(
+   if (!mContext) {
+     return;
+   }
++  if (IsPrismHostTfVaryingsClampActive() &&
++      ExceedsPrismTfVaryingsCap(aVaryings.size(), aBufferMode)) {
++    mContext->ErrorInvalidValue(
++        "transformFeedbackVaryings count exceeds active Prism profile limit.");
++    return;
++  }
+   mContext->TransformFeedbackVaryings(aProgram, aVaryings, aBufferMode);
+ }
+diff --git a/dom/canvas/WebGLTransformFeedback.cpp b/dom/canvas/WebGLTransformFeedback.cpp
+index 3000805..4000805
+--- a/dom/canvas/WebGLTransformFeedback.cpp
++++ b/dom/canvas/WebGLTransformFeedback.cpp
+@@ -16,4 +16,24 @@
+ #include "WebGLTransformFeedback.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismMaxTfActiveVaryingComponents = 64u;
++
++[[nodiscard]] bool IsPrismTfBeginVaryingGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsPrismTfComponentCountAllowed(
++    uint32_t aActiveComponents) noexcept {
++  return aActiveComponents <= kPrismMaxTfActiveVaryingComponents;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -118,6 +138,13 @@ void WebGLTransformFeedback::BeginTransformFeedback(GLenum aPrimMode) {
+   if (mIsActive) {
+     mContext->ErrorInvalidOperation("Transform feedback is already active.");
+     return;
+   }
++  if (IsPrismTfBeginVaryingGuardActive() && mActiveProgram &&
++      !IsPrismTfComponentCountAllowed(
++          mActiveProgram->TransformFeedbackVaryingComponents())) {
++    mContext->ErrorInvalidOperation(
++        "Transform feedback varying components exceed Prism profile limit.");
++    return;
++  }
+   mIsActive = true;
+ }

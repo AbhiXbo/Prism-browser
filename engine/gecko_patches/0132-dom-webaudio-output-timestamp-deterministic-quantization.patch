@@ -1,0 +1,108 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 132/135] dom/media/webaudio: enforce deterministic render-quantum quantization on AudioContext::GetOutputTimestamp
+License: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/AudioContext.cpp b/dom/media/webaudio/AudioContext.cpp
+index 3000132..4000132 100644
+--- a/dom/media/webaudio/AudioContext.cpp
++++ b/dom/media/webaudio/AudioContext.cpp
+@@ -30,4 +30,52 @@
+ #include "AudioContext.h"
+ #include "AudioDestinationNode.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++double ResolvePrismAudioQuantumSeconds(
++    const prism::PrismRuntimeProfile& aProfile, double aSampleRate) noexcept {
++  const double sr = aSampleRate > 0.0 ? aSampleRate : 48000.0;
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return 256.0 / sr;
++    case prism::OsFamily::kAndroid:
++      return 192.0 / sr;
++    case prism::OsFamily::kLinux:
++      return 512.0 / sr;
++    case prism::OsFamily::kWindows:
++    default:
++      return 480.0 / sr;
++  }
++}
++
++double QuantizePrismAudioContextTime(double aRawSeconds,
++                                     double aQuantumSeconds) noexcept {
++  if (!std::isfinite(aRawSeconds) || aRawSeconds <= 0.0) {
++    return 0.0;
++  }
++  const double step = std::max(aQuantumSeconds, 128.0 / 48000.0);
++  return std::floor(aRawSeconds / step) * step;
++}
++
++double QuantizePrismPerformanceTimeMs(double aRawMs,
++                                      uint64_t aAudioSeed) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  constexpr double kGridMs = 0.1;
++  const uint64_t token = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aAudioSeed, prism::seed_domain::kWebAudio, 2u);
++  const double phaseOffsetMs =
++      static_cast<double>(token & 0x3ULL) * kGridMs;
++  const double quantized = std::floor(aRawMs / kGridMs) * kGridMs;
++  return std::max(0.0, quantized + phaseOffsetMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -842,2 +890,18 @@ void AudioContext::GetOutputTimestamp(AudioTimestamp& aResult) {
+   GetOutputTimestampInternal(aResult);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const double quantum = ResolvePrismAudioQuantumSeconds(
++        *profile, static_cast<double>(SampleRate()));
++    if (aResult.mContextTime.WasPassed()) {
++      const double quantizedContext =
++          QuantizePrismAudioContextTime(aResult.mContextTime.Value(), quantum);
++      aResult.mContextTime.Value() = quantizedContext;
++    }
++    if (aResult.mPerformanceTime.WasPassed()) {
++      const uint64_t seed =
++          profile->audio_seed != 0 ? profile->audio_seed : profile->canvas_seed;
++      const double quantizedPerf = QuantizePrismPerformanceTimeMs(
++          aResult.mPerformanceTime.Value(), seed);
++      aResult.mPerformanceTime.Value() = quantizedPerf;
++    }
++  }
+ }
+diff --git a/dom/media/webaudio/AudioDestinationNode.cpp b/dom/media/webaudio/AudioDestinationNode.cpp
+index 3000232..4000232 100644
+--- a/dom/media/webaudio/AudioDestinationNode.cpp
++++ b/dom/media/webaudio/AudioDestinationNode.cpp
+@@ -24,4 +24,6 @@
+ #include "AudioDestinationNode.h"
+ #include "AudioContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace mozilla::dom {
+@@ -418,3 +420,16 @@ double AudioDestinationNode::GetCurrentOutputTimeSeconds() const {
+   const double rawTime = GetCurrentOutputTimeSecondsInternal();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const double sr =
++        mContext && mContext->SampleRate() > 0.0
++            ? static_cast<double>(mContext->SampleRate())
++            : 48000.0;
++    const double quantumFrames =
++        (profile->os_family_enum == prism::OsFamily::kMacOS ||
++         profile->os_family_enum == prism::OsFamily::kIOS) ? 256.0 :
++        (profile->os_family_enum == prism::OsFamily::kAndroid) ? 192.0 :
++        (profile->os_family_enum == prism::OsFamily::kLinux) ? 512.0 : 480.0;
++    const double step = quantumFrames / sr;
++    return rawTime > 0.0 ? std::floor(rawTime / step) * step : 0.0;
++  }
+   return rawTime;
+ }

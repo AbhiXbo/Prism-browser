@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 440/440] blink/webgpu: anchor GPUSupportedLimits compute workgroup ceilings and dispatchWorkgroups bounds to active profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+index a00043e..b00043e
+--- a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h"
+ #include "third_party/blink/renderer/modules/webgpu/dawn_conversions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -42,4 +45,37 @@ GPUSupportedLimits::GPUSupportedLimits(const wgpu::Limits& limits)
+     : limits_(limits) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor WebGPU compute workgroup ceilings on GPUSupportedLimits so
++    // discrete host GPUs exposing 1024 invocations/workgroup or 64 KiB
++    // workgroup storage do not diverge from the active OS/GPU profile tier.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const std::uint32_t max_storage_bytes = is_mobile ? 16384u : 32768u;
++    constexpr std::uint32_t kMaxInvocationsPerWorkgroup = 256u;
++    constexpr std::uint32_t kMaxWorkgroupSizeX = 256u;
++    constexpr std::uint32_t kMaxWorkgroupSizeY = 256u;
++    constexpr std::uint32_t kMaxWorkgroupSizeZ = 64u;
++    constexpr std::uint32_t kMaxWorkgroupsPerDimension = 65535u;
++
++    limits_.maxComputeWorkgroupStorageSize =
++        std::min<std::uint32_t>(limits_.maxComputeWorkgroupStorageSize,
++                                max_storage_bytes);
++    limits_.maxComputeInvocationsPerWorkgroup =
++        std::min<std::uint32_t>(limits_.maxComputeInvocationsPerWorkgroup,
++                                kMaxInvocationsPerWorkgroup);
++    limits_.maxComputeWorkgroupSizeX =
++        std::min<std::uint32_t>(limits_.maxComputeWorkgroupSizeX,
++                                kMaxWorkgroupSizeX);
++    limits_.maxComputeWorkgroupSizeY =
++        std::min<std::uint32_t>(limits_.maxComputeWorkgroupSizeY,
++                                kMaxWorkgroupSizeY);
++    limits_.maxComputeWorkgroupSizeZ =
++        std::min<std::uint32_t>(limits_.maxComputeWorkgroupSizeZ,
++                                kMaxWorkgroupSizeZ);
++    limits_.maxComputeWorkgroupsPerDimension =
++        std::min<std::uint32_t>(limits_.maxComputeWorkgroupsPerDimension,
++                                kMaxWorkgroupsPerDimension);
++  }
+ }
+ 
+ uint32_t GPUSupportedLimits::maxComputeWorkgroupStorageSize() const {
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_compute_pass_encoder.cc b/third_party/blink/renderer/modules/webgpu/gpu_compute_pass_encoder.cc
+index a00043f..b00043f
+--- a/third_party/blink/renderer/modules/webgpu/gpu_compute_pass_encoder.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_compute_pass_encoder.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_compute_pass_encoder.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -68,6 +70,20 @@ void GPUComputePassEncoder::dispatchWorkgroups(
+     uint32_t workgroup_count_x,
+     uint32_t workgroup_count_y,
+     uint32_t workgroup_count_z) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    // Enforce the anchored maxComputeWorkgroupsPerDimension ceiling before
++    // forwarding to Dawn so out-of-range dispatch probes produce identical
++    // validation errors across host GPU drivers.
++    constexpr std::uint32_t kAnchoredMaxWorkgroupsPerDimension = 65535u;
++    if (workgroup_count_x > kAnchoredMaxWorkgroupsPerDimension ||
++        workgroup_count_y > kAnchoredMaxWorkgroupsPerDimension ||
++        workgroup_count_z > kAnchoredMaxWorkgroupsPerDimension) {
++      device_->InjectError(
++          wgpu::ErrorType::Validation,
++          "dispatchWorkgroups exceeds anchored maxComputeWorkgroupsPerDimension");
++      return;
++    }
++  }
+   GetProcs().computePassEncoderDispatchWorkgroups(
+       GetHandle(), workgroup_count_x, workgroup_count_y, workgroup_count_z);
+ }

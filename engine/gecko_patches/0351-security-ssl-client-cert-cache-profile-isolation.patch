@@ -1,0 +1,116 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 351/355] security/manager/ssl: isolate SSL client certificate decision cache per profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/manager/ssl/nsClientAuthRemember.cpp b/security/manager/ssl/nsClientAuthRemember.cpp
+index 3000351..4000351
+--- a/security/manager/ssl/nsClientAuthRemember.cpp
++++ b/security/manager/ssl/nsClientAuthRemember.cpp
+@@ -28,4 +28,36 @@
+ #include "nsClientAuthRemember.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsCString BuildPrismClientCertCacheKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aHostName,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsCString oaSuffix;
++  aOriginAttributes.CreateSuffix(oaSuffix);
++  nsCString partitioned;
++  partitioned.AssignLiteral("prism_client_cert:");
++  partitioned.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  partitioned.Append('|');
++  partitioned.Append(aHostName);
++  partitioned.Append('|');
++  partitioned.Append(oaSuffix);
++  return partitioned;
++}
++
++bool IsCrossProfileClientCertEntryMismatch(
++    const nsACString& aEntryKey,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  nsCString expectedPrefix;
++  expectedPrefix.AssignLiteral("prism_client_cert:");
++  expectedPrefix.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  expectedPrefix.Append('|');
++  return !StringBeginsWith(aEntryKey, expectedPrefix);
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -214,7 +246,15 @@ nsresult nsClientAuthRememberService::RememberDecision(
+     const nsACString& aHostName, const OriginAttributes& aOriginAttributes,
+     nsIX509Cert* aClientCert, Duration aDuration) {
+   nsCString entryKey;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      entryKey = BuildPrismClientCertCacheKey(*profile, aHostName,
++                                              aOriginAttributes);
++      MutexAutoLock lock(mMonitor);
++      return StoreDecisionLocked(entryKey, aClientCert, aDuration);
++    }
++  }
+   nsClientAuthRemember::GetEntryKey(aHostName, aOriginAttributes, entryKey);
+   MutexAutoLock lock(mMonitor);
+   return StoreDecisionLocked(entryKey, aClientCert, aDuration);
+ }
+@@ -296,7 +336,19 @@ nsresult nsClientAuthRememberService::HasRememberedDecision(
+     const nsACString& aHostName, const OriginAttributes& aOriginAttributes,
+     nsACString& aCertDBKey, bool* aRetVal) {
+   nsCString entryKey;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      entryKey = BuildPrismClientCertCacheKey(*profile, aHostName,
++                                              aOriginAttributes);
++      if (IsCrossProfileClientCertEntryMismatch(entryKey, *profile)) {
++        *aRetVal = false;
++        return NS_OK;
++      }
++      MutexAutoLock lock(mMonitor);
++      return LookupDecisionLocked(entryKey, aCertDBKey, aRetVal);
++    }
++  }
+   nsClientAuthRemember::GetEntryKey(aHostName, aOriginAttributes, entryKey);
+   MutexAutoLock lock(mMonitor);
+   return LookupDecisionLocked(entryKey, aCertDBKey, aRetVal);
+ }
+diff --git a/security/manager/ssl/nsNSSIOLayer.cpp b/security/manager/ssl/nsNSSIOLayer.cpp
+index 3000451..4000451
+--- a/security/manager/ssl/nsNSSIOLayer.cpp
++++ b/security/manager/ssl/nsNSSIOLayer.cpp
+@@ -36,4 +36,6 @@
+ #include "nsNSSIOLayer.h"
+ #include "nsClientAuthRemember.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace mozilla::psm {
+@@ -1482,6 +1484,20 @@ nsresult nsNSSSocketInfo::GetRememberedClientCert(
+     nsACString& aCertDBKey, bool* aFound) {
+   NS_ENSURE_ARG_POINTER(aFound);
+   *aFound = false;
++  OriginAttributes scopedOA = mOriginAttributes;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      nsAutoString partitionTag;
++      partitionTag.AssignLiteral(u"prism_client_cert:");
++      partitionTag.Append(NS_ConvertUTF8toUTF16(nsDependentCSubstring(
++          profile->profile_id.data(), profile->profile_id.size())));
++      if (!scopedOA.mPartitionKey.IsEmpty()) {
++        partitionTag.Append(u'|');
++        partitionTag.Append(scopedOA.mPartitionKey);
++      }
++      scopedOA.mPartitionKey = partitionTag;
++    }
++  }
+-  return mClientAuthRememberService->HasRememberedDecision(
+-      mHostName, mOriginAttributes, aCertDBKey, aFound);
++  return mClientAuthRememberService->HasRememberedDecision(
++      mHostName, scopedOA, aCertDBKey, aFound);
+ }

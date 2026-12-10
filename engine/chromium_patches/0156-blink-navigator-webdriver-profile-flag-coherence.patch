@@ -1,0 +1,52 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 156/160] blink/frame+content: enforce Navigator::webdriver native C++ profile-controlled flag coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/navigator_automation_information.cc b/third_party/blink/renderer/core/frame/navigator_automation_information.cc
+index a00012c..b00012c 100644
+--- a/third_party/blink/renderer/core/frame/navigator_automation_information.cc
++++ b/third_party/blink/renderer/core/frame/navigator_automation_information.cc
+@@ -6,13 +6,21 @@
+ #include "third_party/blink/renderer/core/frame/navigator_automation_information.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+ bool NavigatorAutomationInformation::webdriver() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return false;
++    }
++  }
+   if (DomWindow() && DomWindow()->GetFrame()) {
+     return DomWindow()->GetFrame()->GetSettings()->GetWebDriverEnabled();
+   }
+   return false;
+ }
++
++}  // namespace blink
+diff --git a/content/browser/renderer_host/render_view_host_impl.cc b/content/browser/renderer_host/render_view_host_impl.cc
+index a00012d..b00012d 100644
+--- a/content/browser/renderer_host/render_view_host_impl.cc
++++ b/content/browser/renderer_host/render_view_host_impl.cc
+@@ -42,4 +42,5 @@
+ #include "content/browser/renderer_host/render_view_host_impl.h"
+ #include "third_party/blink/public/common/web_preferences/web_preferences.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace content {
+@@ -612,6 +614,11 @@ void RenderViewHostImpl::OnWebkitPreferencesChanged(
+     blink::web_pref::WebPreferences* prefs) {
+   if (!prefs) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      prefs->enable_automation = false;
++    }
++  }
+   SendWebPreferencesToRenderer();
+ }

@@ -1,0 +1,78 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 90/90] chrome/profile: isolate Service Worker storage and CacheStorage directories per active Prism profile ID
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index a0000a7..b0000a7 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -52,4 +52,7 @@
+ #include "content/browser/storage_partition_impl.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
+ 
+ namespace content {
+@@ -1340,6 +1343,23 @@ void StoragePartitionImpl::Initialize(StoragePartitionImpl* fallback_for_blob_ur
+   base::FilePath sw_path = is_in_memory_ ? base::FilePath() : partition_path_;
++  if (!is_in_memory_) {
++    if (auto active = prism::PrismProfileLoader::GetActive()) {
++      std::string safe_id;
++      safe_id.reserve(active->profile_id.size());
++      for (const unsigned char ch : active->profile_id) {
++        if (std::isalnum(ch) || ch == '-' || ch == '_') {
++          safe_id.push_back(static_cast<char>(ch));
++        }
++      }
++      if (safe_id.empty()) {
++        safe_id = "default";
++      }
++      sw_path = partition_path_.AppendASCII("prism_service_worker")
++                    .AppendASCII(safe_id);
++      base::CreateDirectory(sw_path);
++    }
++  }
+   service_worker_context_->Init(
+       sw_path, quota_manager_proxy_.get(),
+       browser_context_->GetSpecialStoragePolicy(),
+       storage_policy_observer_.get());
+   dom_storage_context_ = DOMStorageContextWrapper::Create(
+diff --git a/content/browser/cache_storage/cache_storage_context_impl.cc b/content/browser/cache_storage/cache_storage_context_impl.cc
+index a0000a8..b0000a8 100644
+--- a/content/browser/cache_storage/cache_storage_context_impl.cc
++++ b/content/browser/cache_storage/cache_storage_context_impl.cc
+@@ -28,4 +28,7 @@
+ #include "content/browser/cache_storage/cache_storage_context_impl.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
+ 
+ namespace content {
+@@ -94,6 +97,24 @@ void CacheStorageContextImpl::Init(
+     const base::FilePath& user_data_directory,
+     scoped_refptr<storage::QuotaManagerProxy> quota_manager_proxy) {
++  base::FilePath effective_cache_dir = user_data_directory;
++  if (!user_data_directory.empty()) {
++    if (auto active = prism::PrismProfileLoader::GetActive()) {
++      std::string safe_id;
++      safe_id.reserve(active->profile_id.size());
++      for (const unsigned char ch : active->profile_id) {
++        if (std::isalnum(ch) || ch == '-' || ch == '_') {
++          safe_id.push_back(static_cast<char>(ch));
++        }
++      }
++      if (safe_id.empty()) {
++        safe_id = "default";
++      }
++      effective_cache_dir = user_data_directory.AppendASCII("prism_cache_storage")
++                                .AppendASCII(safe_id);
++      base::CreateDirectory(effective_cache_dir);
++    }
++  }
+   cache_manager_ = CacheStorageManager::Create(
+-      user_data_directory, cache_task_runner_, std::move(quota_manager_proxy));
++      effective_cache_dir, cache_task_runner_, std::move(quota_manager_proxy));
+   is_incognito_ = user_data_directory.empty();
+ }

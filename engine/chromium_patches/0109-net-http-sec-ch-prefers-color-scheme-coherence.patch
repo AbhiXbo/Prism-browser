@@ -1,0 +1,54 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 109/110] net/http: keep Sec-CH-Prefers-Color-Scheme client hint header coherent with active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
+index a0000cc..b0000cc 100644
+--- a/net/url_request/url_request_http_job.cc
++++ b/net/url_request/url_request_http_job.cc
+@@ -725,6 +725,18 @@ void URLRequestHttpJob::AddExtraHeaders() {
+     // Keep DNT consistent across all subresources in the active profile.
+     request_info_.extra_headers.SetHeader("DNT", "1");
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    constexpr char kPrefersColorSchemeHeader[] =
++        "Sec-CH-Prefers-Color-Scheme";
++    if (request_info_.extra_headers.HasHeader(kPrefersColorSchemeHeader)) {
++      // Derive deterministic light/dark token from active profile seed so
++      // host OS theme changes never leak across HTTP Client Hints.
++      const bool prefer_dark = ((profile->rects_seed & 1ULL) != 0ULL);
++      request_info_.extra_headers.SetHeader(
++          kPrefersColorSchemeHeader,
++          prefer_dark ? "\"dark\"" : "\"light\"");
++    }
++  }
+ }
+ 
+ void URLRequestHttpJob::Start() {
+diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
+index a0000cd..b0000cd 100644
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -44,4 +44,6 @@
+ #include "content/browser/client_hints/client_hints.h"
+ #include "net/http/http_request_headers.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -518,5 +520,15 @@ void AddPrefersColorSchemeHeader(
+     net::HttpRequestHeaders* headers,
+     FrameTreeNode* frame_tree_node) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool prefer_dark = ((profile->rects_seed & 1ULL) != 0ULL);
++    const std::string scheme_token =
++        prefer_dark ? "\"dark\"" : "\"light\"";
++    SetHeaderToString(
++        headers,
++        network::mojom::WebClientHintsType::kPrefersColorScheme,
++        scheme_token);
++    return;
++  }
+   if (!frame_tree_node) {
+     return;
+   }

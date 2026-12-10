@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 223/225] blink/plugins+frame: enforce Navigator.pdfViewerEnabled profile policy coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/plugins/navigator_plugins.cc b/third_party/blink/renderer/modules/plugins/navigator_plugins.cc
+index a0001b2..b0001b2 100644
+--- a/third_party/blink/renderer/modules/plugins/navigator_plugins.cc
++++ b/third_party/blink/renderer/modules/plugins/navigator_plugins.cc
+@@ -26,5 +26,7 @@
+ #include "third_party/blink/renderer/modules/plugins/navigator_plugins.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/navigator.h"
++#include "prism/plugins/prism_pdf_plugin_mime.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -102,5 +104,25 @@ bool NavigatorPlugins::pdfViewerEnabled(Navigator& navigator) {
+   if (!navigator.DomWindow()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::plugins::PdfPluginConfig cfg;
++    cfg.chromium_milestone = prism::plugins::kMaxChromiumMilestone;
++    cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                 ? prism::plugins::OperatingSystem::kMacOS
++             : (profile->os_family_enum == prism::OsFamily::kLinux)
++                 ? prism::plugins::OperatingSystem::kLinux
++             : (profile->os_family_enum == prism::OsFamily::kAndroid)
++                 ? prism::plugins::OperatingSystem::kAndroid
++             : (profile->os_family_enum == prism::OsFamily::kIOS)
++                 ? prism::plugins::OperatingSystem::kIOS
++                 : prism::plugins::OperatingSystem::kWindows;
++    cfg.form_factor = prism::plugins::PrismPdfPluginMime::is_mobile_os(cfg.os)
++                          ? prism::plugins::FormFactor::kMobile
++                          : prism::plugins::FormFactor::kDesktop;
++    cfg.always_open_pdf_externally = false;
++    cfg.pdf_viewer_extension_available =
++        !prism::plugins::PrismPdfPluginMime::is_mobile_os(cfg.os);
++    return prism::plugins::PrismPdfPluginMime::compute_pdf_viewer_enabled(cfg);
++  }
+   return navigator.DomWindow()->GetFrame()->GetSettings()->GetPluginsEnabled();
+ }
+diff --git a/third_party/blink/renderer/modules/plugins/dom_plugin_array.cc b/third_party/blink/renderer/modules/plugins/dom_plugin_array.cc
+index a0001b3..b0001b3 100644
+--- a/third_party/blink/renderer/modules/plugins/dom_plugin_array.cc
++++ b/third_party/blink/renderer/modules/plugins/dom_plugin_array.cc
+@@ -22,5 +22,7 @@
+ #include "third_party/blink/renderer/modules/plugins/dom_plugin_array.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/plugins/prism_pdf_plugin_mime.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -64,5 +66,26 @@ unsigned DOMPluginArray::length() const {
+   if (!DomWindow()) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::plugins::PdfPluginConfig cfg;
++    cfg.chromium_milestone = prism::plugins::kMaxChromiumMilestone;
++    cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                 ? prism::plugins::OperatingSystem::kMacOS
++             : (profile->os_family_enum == prism::OsFamily::kLinux)
++                 ? prism::plugins::OperatingSystem::kLinux
++             : (profile->os_family_enum == prism::OsFamily::kAndroid)
++                 ? prism::plugins::OperatingSystem::kAndroid
++             : (profile->os_family_enum == prism::OsFamily::kIOS)
++                 ? prism::plugins::OperatingSystem::kIOS
++                 : prism::plugins::OperatingSystem::kWindows;
++    cfg.form_factor = prism::plugins::PrismPdfPluginMime::is_mobile_os(cfg.os)
++                          ? prism::plugins::FormFactor::kMobile
++                          : prism::plugins::FormFactor::kDesktop;
++    cfg.always_open_pdf_externally = false;
++    cfg.pdf_viewer_extension_available =
++        !prism::plugins::PrismPdfPluginMime::is_mobile_os(cfg.os);
++    const prism::plugins::PrismPdfPluginMime model(cfg);
++    return static_cast<unsigned>(model.plugins().length());
++  }
+   return dom_plugins_.size();
+ }

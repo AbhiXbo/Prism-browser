@@ -1,0 +1,52 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 214/215] blink/webshare+chrome: enforce Web Share canShare profile capability coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webshare/navigator_share.cc b/third_party/blink/renderer/modules/webshare/navigator_share.cc
+index a0001a0..b0001a0 100644
+--- a/third_party/blink/renderer/modules/webshare/navigator_share.cc
++++ b/third_party/blink/renderer/modules/webshare/navigator_share.cc
+@@ -16,4 +16,5 @@
+ #include "third_party/blink/renderer/modules/webshare/navigator_share.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -142,5 +143,14 @@ bool NavigatorShare::canShare(ScriptState* script_state,
+   if (!script_state->ContextIsValid()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile_profile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (!is_mobile_profile) {
++      return false;
++    }
++    return data && (data->hasTitle() || data->hasText() || data->hasUrl());
++  }
+   return CanShareInternal(*GetSupplementable()->DomWindow(), *data);
+ }
+diff --git a/chrome/browser/webshare/share_service_impl.cc b/chrome/browser/webshare/share_service_impl.cc
+index a0001a1..b0001a1 100644
+--- a/chrome/browser/webshare/share_service_impl.cc
++++ b/chrome/browser/webshare/share_service_impl.cc
+@@ -16,4 +16,5 @@
+ #include "chrome/browser/webshare/share_service_impl.h"
+ #include "third_party/blink/public/mojom/webshare/webshare.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace {
+@@ -94,5 +95,12 @@ void ShareServiceImpl::Share(const std::string& title,
+                              const GURL& share_url,
+                              std::vector<blink::mojom::SharedFilePtr> files,
+                              ShareCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->os_family_enum != prism::OsFamily::kAndroid &&
++        profile->os_family_enum != prism::OsFamily::kIOS) {
++      std::move(callback).Run(blink::mojom::ShareError::PERMISSION_DENIED);
++      return;
++    }
++  }
+   content::WebContents* const web_contents =
+       content::WebContents::FromRenderFrameHost(&render_frame_host());

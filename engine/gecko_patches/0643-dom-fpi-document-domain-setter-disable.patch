@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 643/645] dom/base + caps: disable document.domain origin-agent-cluster relaxation under FPI and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Document.cpp b/dom/base/Document.cpp
+index 3000643..4000643
+--- a/dom/base/Document.cpp
++++ b/dom/base/Document.cpp
+@@ -48,4 +48,21 @@
+ #include "mozilla/dom/Document.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldDisableDocumentDomainSetterUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -16712,6 +16729,14 @@ void Document::SetDomain(const nsAString& aDomain, ErrorResult& aRv) {
+   if (IsSandboxed(SANDBOXED_DOMAIN)) {
+     aRv.ThrowSecurityError("The document is sandboxed and lacks the allow-same-origin flag.");
+     return;
+   }
++  nsIPrincipal* principal = NodePrincipal();
++  if (principal &&
++      ShouldDisableDocumentDomainSetterUnderFpi(
++          principal->OriginAttributesRef())) {
++    // Origin-Agent-Cluster default-enabled semantics: setting document.domain
++    // is a no-op under FPI so subdomains cannot relax origin isolation.
++    return;
++  }
+   ApplyDocumentDomainRelaxation(aDomain, aRv);
+ }
+diff --git a/caps/BasePrincipal.cpp b/caps/BasePrincipal.cpp
+index 3000743..4000743
+--- a/caps/BasePrincipal.cpp
++++ b/caps/BasePrincipal.cpp
+@@ -26,4 +26,21 @@
+ #include "BasePrincipal.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsOriginAgentClusterDomainLockActive(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -418,5 +435,8 @@ nsresult BasePrincipal::SetDomain(nsIURI* aDomain) {
+   if (!aDomain) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (IsOriginAgentClusterDomainLockActive(OriginAttributesRef())) {
++    return NS_ERROR_DOM_SECURITY_ERR;
++  }
+   return CommitPrincipalDomainChange(aDomain);
+ }

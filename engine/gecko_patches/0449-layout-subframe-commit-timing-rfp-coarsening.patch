@@ -1,0 +1,100 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 449/450] layout/base + dom/ipc: coarsen subframe commit timing and refresh timestamps under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/base/nsRefreshDriver.cpp b/layout/base/nsRefreshDriver.cpp
+index 3000449..4000449
+--- a/layout/base/nsRefreshDriver.cpp
++++ b/layout/base/nsRefreshDriver.cpp
+@@ -34,4 +34,43 @@
+ #include "nsRefreshDriver.h"
+ #include "nsPresContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismSubframeDefaultStepMs = 16.0;
++constexpr double kPrismSubframeRfpStepMs = 20.0;
++
++[[nodiscard]] bool IsPrismSubframeCoarseningActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double ResolveSubframeCommitStepMs(
++    const prism::PrismRuntimeProfile& aProfile, bool aRfpEnabled) noexcept {
++  if (aRfpEnabled) {
++    return kPrismSubframeRfpStepMs;
++  }
++  if (aProfile.os_family_enum == prism::OsFamily::kIOS ||
++      aProfile.os_family_enum == prism::OsFamily::kAndroid) {
++    return kPrismSubframeDefaultStepMs;
++  }
++  return kPrismSubframeDefaultStepMs;
++}
++
++[[nodiscard]] double CoarsenSubframeCommitMs(double aRawMs,
++                                             double aStepMs) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double step = std::max(aStepMs, 1.0);
++  return std::floor(aRawMs / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1842,5 +1881,17 @@ TimeStamp nsRefreshDriver::MostRecentRefresh(bool aEnsureTimerStarted) const {
+   if (aEnsureTimerStarted && !mTimer) {
+     EnsureTimerStarted();
+   }
++  if (mPresContext && !mPresContext->IsRootContentDocument() &&
++      IsPrismSubframeCoarseningActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++      const bool rfp =
++          mPresContext->Document()->ShouldResistFingerprinting(
++              RFPTarget::ReduceTimerPrecision);
++      const double stepMs = ResolveSubframeCommitStepMs(*profile, rfp);
++      const double rawMs = (mMostRecentRefresh - mNavigationStart).ToMilliseconds();
++      const double quantizedMs = CoarsenSubframeCommitMs(rawMs, stepMs);
++      return mNavigationStart + TimeDuration::FromMilliseconds(quantizedMs);
++    }
++  }
+   return mMostRecentRefresh;
+ }
+diff --git a/dom/ipc/BrowserChild.cpp b/dom/ipc/BrowserChild.cpp
+index 3000549..4000549
+--- a/dom/ipc/BrowserChild.cpp
++++ b/dom/ipc/BrowserChild.cpp
+@@ -46,4 +46,7 @@
+ #include "mozilla/dom/BrowserChild.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -2214,4 +2217,16 @@ void BrowserChild::DidComposite(layers::TransactionId aTransactionId,
+                                 const TimeStamp& aCompositeStart,
+                                 const TimeStamp& aCompositeEnd) {
++  TimeStamp reportedEnd = aCompositeEnd;
++  if (IsOutOfProcessSubframe()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++      const double deltaMs = (aCompositeEnd - aCompositeStart).ToMilliseconds();
++      if (std::isfinite(deltaMs) && deltaMs > 0.0) {
++        const double stepMs = 16.0;
++        const double quantizedMs = std::floor(deltaMs / stepMs) * stepMs;
++        reportedEnd =
++            aCompositeStart + TimeDuration::FromMilliseconds(quantizedMs);
++      }
++    }
++  }
+   NotifyCompositorCommitComplete(aTransactionId, aCompositeStart, reportedEnd);
+ }

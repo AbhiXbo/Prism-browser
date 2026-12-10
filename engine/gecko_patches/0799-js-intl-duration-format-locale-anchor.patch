@@ -1,0 +1,146 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 799/800] js/src/builtin/intl + intl/components: anchor Intl.DurationFormat resolvedOptions locale, default formatting locale, and component initialization under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/DurationFormat.cpp b/js/src/builtin/intl/DurationFormat.cpp
+index 3000799..4000799
+--- a/js/src/builtin/intl/DurationFormat.cpp
++++ b/js/src/builtin/intl/DurationFormat.cpp
+@@ -28,4 +28,48 @@
+ #include "builtin/intl/DurationFormat.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <string>
++#include <string_view>
++
++namespace {
++
++constexpr std::string_view kPrismDefaultDurationLocale = "en-US";
++constexpr std::string_view kPrismDefaultNumberingSystem = "latn";
++
++[[nodiscard]] bool IsPrismDurationLocaleAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] std::string NormalizePrismBcp47Locale(
++    std::string_view aRawLocale) {
++  std::string out;
++  out.reserve(aRawLocale.size());
++  for (char ch : aRawLocale) {
++    const unsigned char uch = static_cast<unsigned char>(ch);
++    if (std::isalnum(uch) || ch == '-' || ch == '_') {
++      out.push_back(ch == '_' ? '-' : ch);
++    }
++  }
++  if (out.size() < 2 || out.size() > 35) {
++    return std::string(kPrismDefaultDurationLocale);
++  }
++  return out;
++}
++
++[[nodiscard]] std::string ResolvePrismDurationFormatLocale() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      return NormalizePrismBcp47Locale(profile->locale);
++    }
++  }
++  return std::string(kPrismDefaultDurationLocale);
++}
++
++}  // namespace
+ 
+ namespace js {
+@@ -496,5 +540,15 @@ bool js::intl_ResolveDurationFormatLocale(JSContext* cx, unsigned argc,
+   CallArgs args = CallArgsFromVp(argc, vp);
+   MOZ_ASSERT(args.length() == 1);
++  if (IsPrismDurationLocaleAnchorActive() && args[0].isUndefined()) {
++    const std::string anchored = ResolvePrismDurationFormatLocale();
++    JSString* localeStr =
++        NewStringCopyN<CanGC>(cx, anchored.data(), anchored.size());
++    if (!localeStr) {
++      return false;
++    }
++    args.rval().setString(localeStr);
++    return true;
++  }
+   Rooted<JSLinearString*> locale(cx, args[0].toString()->ensureLinear(cx));
+   if (!locale) {
+     return false;
+@@ -548,5 +602,14 @@ bool js::intl_FormatDuration(JSContext* cx, unsigned argc, Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   auto* df = &args[0].toObject().as<DurationFormatObject>();
++  if (IsPrismDurationLocaleAnchorActive()) {
++    const std::string anchored = ResolvePrismDurationFormatLocale();
++    JSString* anchoredStr =
++        NewStringCopyN<CanGC>(cx, anchored.data(), anchored.size());
++    if (!anchoredStr) {
++      return false;
++    }
++    df->setLocale(anchoredStr);
++  }
+   mozilla::intl::DurationFormat* formatter = df->getDurationFormat();
+   if (!formatter) {
+     formatter = NewDurationFormat(cx, df);
+diff --git a/intl/components/src/DurationFormat.cpp b/intl/components/src/DurationFormat.cpp
+index 3000799..4000799
+--- a/intl/components/src/DurationFormat.cpp
++++ b/intl/components/src/DurationFormat.cpp
+@@ -20,4 +20,35 @@
+ #include "mozilla/intl/DurationFormat.h"
+ #include "mozilla/intl/ICU4CGlue.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string>
++
++namespace {
++
++constexpr const char* kPrismComponentFallbackLocale = "en-US";
++constexpr uint8_t kPrismMaxFractionalDigits = 9;
++
++[[nodiscard]] bool IsPrismDurationComponentGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] std::string SelectPrismComponentLocale(
++    mozilla::Span<const char> aRequestedLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      return profile->locale;
++    }
++  }
++  if (!aRequestedLocale.empty()) {
++    return std::string(aRequestedLocale.data(), aRequestedLocale.size());
++  }
++  return std::string(kPrismComponentFallbackLocale);
++}
++
++}  // namespace
+ 
+ namespace mozilla::intl {
+@@ -112,5 +143,15 @@ Result<UniquePtr<DurationFormat>, ICUError> DurationFormat::TryCreate(
+     Span<const char> aLocale, const DurationFormatOptions& aOptions) {
++  DurationFormatOptions effectiveOptions = aOptions;
++  std::string anchoredLocale;
++  if (IsPrismDurationComponentGuardActive()) {
++    anchoredLocale = SelectPrismComponentLocale(aLocale);
++    aLocale = Span<const char>(anchoredLocale.data(), anchoredLocale.size());
++    if (effectiveOptions.mFractionalDigits.isSome()) {
++      effectiveOptions.mFractionalDigits = Some(std::min<uint8_t>(
++          *effectiveOptions.mFractionalDigits, kPrismMaxFractionalDigits));
++    }
++  }
+   auto df = MakeUnique<DurationFormat>();
+-  MOZ_TRY(df->Initialize(aLocale, aOptions));
++  MOZ_TRY(df->Initialize(aLocale, effectiveOptions));
+   return df;
+ }

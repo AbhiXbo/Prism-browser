@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 689/690] blink/fonts: clamp @font-palette-values overrides and COLRv1 fallback to bundled OS font registry
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/style_rule_font_palette_values.cc b/third_party/blink/renderer/core/css/style_rule_font_palette_values.cc
+index a000691..b000691
+--- a/third_party/blink/renderer/core/css/style_rule_font_palette_values.cc
++++ b/third_party/blink/renderer/core/css/style_rule_font_palette_values.cc
+@@ -14,4 +14,8 @@
+ #include "third_party/blink/renderer/core/css/style_rule_font_palette_values.h"
+ #include "third_party/blink/renderer/core/css/css_value_list.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstddef>
+ 
+ namespace blink {
+@@ -118,10 +122,34 @@ Vector<FontPalette::FontPaletteOverride>
+ StyleRuleFontPaletteValues::GetOverrideColorsAsVector() const {
+   if (!override_colors_ || !override_colors_->IsValueList()) {
+     return {};
+   }
++  bool clamp_overrides = false;
++  constexpr int kMaxBundledCpalEntryIndex = 15;
++  constexpr std::size_t kMaxBundledOverrideEntries = 16;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Restrict @font-palette-values override-colors lookups for non-bundled
++      // local font families to the strict bundled OS font registry and cap
++      // CPAL palette entry indices so host COLRv1 font builds cannot leak.
++      const std::string family_utf8 = GetFontFamilyAsString().Utf8();
++      if (!family_utf8.empty() &&
++          !prism::fonts::IsBundledFontAllowedForOs(profile->os_family,
++                                                   family_utf8)) {
++        return {};
++      }
++      clamp_overrides = true;
++    }
++  }
+   Vector<FontPalette::FontPaletteOverride> overrides;
+   for (const auto& item : To<CSSValueList>(*override_colors_)) {
++    if (clamp_overrides && overrides.size() >= kMaxBundledOverrideEntries) {
++      break;
++    }
+     FontPalette::FontPaletteOverride entry = ConvertOverrideColor(*item);
++    if (clamp_overrides &&
++        (entry.index < 0 || entry.index > kMaxBundledCpalEntryIndex)) {
++      continue;
++    }
+     overrides.push_back(entry);
+   }
+   return overrides;
+diff --git a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+index a000692..b000692
+--- a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+@@ -32,4 +32,7 @@
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -228,9 +231,32 @@ sk_sp<SkTypeface> FontCache::CreateTypeface(
+     const FontDescription& font_description,
+     const FontFaceCreationParams& creation_params,
+     std::string& name) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        creation_params.CreationType() == kCreateFontByFamily) {
++      // Enforce the strict bundled OS font registry on Skia typeface and
++      // COLRv1 color-font fallback resolution so host-installed emoji/color
++      // fonts outside the active profile bundle cannot be enumerated.
++      const std::string requested_family = creation_params.Family().Utf8();
++      if (!requested_family.empty() &&
++          !prism::fonts::IsBundledFontAllowedForOs(profile->os_family,
++                                                   requested_family)) {
++        const std::string_view fallback_sv =
++            prism::fonts::ResolveBundledFontFallbackFamily(profile->os_family,
++                                                           requested_family);
++        if (!fallback_sv.empty()) {
++          name.assign(fallback_sv.data(), fallback_sv.size());
++        } else {
++          name = "sans-serif";
++        }
++        return font_manager_->matchFamilyStyle(
++            name.c_str(), font_description.SkiaFontStyle());
++      }
++    }
++  }
+   if (creation_params.CreationType() == kCreateFontByUniqueName) {
+     return CreateTypefaceFromUniqueName(creation_params);
+   }
+   return font_manager_->matchFamilyStyle(name.c_str(),
+                                          font_description.SkiaFontStyle());
+ }

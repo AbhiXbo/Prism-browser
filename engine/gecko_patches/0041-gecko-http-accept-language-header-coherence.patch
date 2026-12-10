@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 41/44] netwerk/protocol/http + dom/fetch: enforce per-request HTTP Accept-Language header coherence
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000041..4000041 100644
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -44,5 +44,7 @@
+ #include "nsHttpChannel.h"
+ #include "nsHttpHandler.h"
++#include "prism/intl/prism_intl_collator_locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+ 
+@@ -6912,5 +6914,28 @@ nsresult nsHttpChannel::BeginConnect() {
+   if (NS_FAILED(rv)) {
+     return rv;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->locale.empty()) {
++    if (auto synth = prism::intl::SynthesizeLocaleProfile(profile->locale)) {
++      const std::string formatted =
++          prism::intl::FormatChromiumAcceptLanguage(synth->navigator_languages);
++      const auto parity =
++          prism::intl::VerifyLocaleHeaderParity(*synth, formatted);
++      if (parity.ok() && !formatted.empty()) {
++        nsAutoCString existingHeader;
++        const nsresult hasHdr =
++            mRequestHead.GetHeader(nsHttp::Accept_Language, existingHeader);
++        if (NS_FAILED(hasHdr) ||
++            !prism::intl::VerifyLocaleHeaderParity(
++                 *synth, std::string_view(existingHeader.BeginReading(),
++                                          existingHeader.Length()))
++                 .ok()) {
++          (void)mRequestHead.SetHeader(
++              nsHttp::Accept_Language,
++              nsDependentCSubstring(formatted.data(), formatted.size()));
++        }
++      }
++    }
++  }
+   return ContinueBeginConnectWithResult();
+ }
+diff --git a/dom/fetch/FetchDriver.cpp b/dom/fetch/FetchDriver.cpp
+index 3000141..4000141 100644
+--- a/dom/fetch/FetchDriver.cpp
++++ b/dom/fetch/FetchDriver.cpp
+@@ -34,5 +34,7 @@
+ #include "FetchDriver.h"
+ #include "nsIHttpChannel.h"
++#include "prism/intl/prism_intl_collator_locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+ 
+@@ -612,5 +614,25 @@ nsresult FetchDriver::HttpFetch(const nsACString& aPreferredAlternativeDataType) {
+   nsCOMPtr<nsIHttpChannel> httpChannel = do_QueryInterface(chan);
+   if (httpChannel) {
++    if (auto profile = prism::PrismProfileLoader::GetActive();
++        profile && !profile->locale.empty()) {
++      if (auto synth = prism::intl::SynthesizeLocaleProfile(profile->locale)) {
++        const std::string acceptLang =
++            prism::intl::FormatChromiumAcceptLanguage(
++                synth->navigator_languages);
++        if (prism::intl::VerifyLocaleHeaderParity(*synth, acceptLang).ok() &&
++            !acceptLang.empty()) {
++          nsAutoCString existing;
++          if (NS_FAILED(httpChannel->GetRequestHeader("Accept-Language"_ns,
++                                                      existing)) ||
++              existing.IsEmpty()) {
++            (void)httpChannel->SetRequestHeader(
++                "Accept-Language"_ns,
++                nsDependentCSubstring(acceptLang.data(), acceptLang.size()),
++                false);
++          }
++        }
++      }
++    }
+     rv = SetRequestHeaders(httpChannel);
+   }
+   return rv;

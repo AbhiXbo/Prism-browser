@@ -1,0 +1,84 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 831/835] blink/webaudio: enforce deterministic UpSampler FIR kernel taps and 2x oversample output quantization in WaveShaperNode
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/up_sampler.cc b/third_party/blink/renderer/platform/audio/up_sampler.cc
+index a000831..b000831
+--- a/third_party/blink/renderer/platform/audio/up_sampler.cc
++++ b/third_party/blink/renderer/platform/audio/up_sampler.cc
+@@ -24,4 +24,8 @@
+ #include "third_party/blink/renderer/platform/audio/up_sampler.h"
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -78,5 +82,25 @@ void UpSampler::InitializeKernel() {
+   for (size_t i = 0; i < simple_kernel_.size(); ++i) {
+     simple_kernel_[i] = kernel[2 * i + 1];
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize half-band FIR upsampler taps onto a deterministic float32
++      // grid and flush subnormals / -0.0f so 2x/4x WaveShaper interpolation
++      // produces bit-stable output across x86_64 AVX2 and ARM64 NEON.
++      constexpr float kUpTapQuantum = 1e-7f;
++      constexpr float kUpTapSubnormalFloor = 1e-30f;
++      for (size_t i = 0; i < simple_kernel_.size(); ++i) {
++        const float tap = simple_kernel_[i];
++        if (!std::isfinite(tap) || std::fabs(tap) < kUpTapSubnormalFloor) {
++          simple_kernel_[i] = 0.0f;
++        } else {
++          const float clamped = std::clamp(tap, -1.0f, 1.0f);
++          const float q =
++              std::nearbyintf(clamped / kUpTapQuantum) * kUpTapQuantum;
++          simple_kernel_[i] = (q == 0.0f) ? 0.0f : q;
++        }
++      }
++    }
++  }
+   convolver_.SetKernel(simple_kernel_.Data(), simple_kernel_.size());
+ }
+
+diff --git a/third_party/blink/renderer/modules/webaudio/wave_shaper_dsp_kernel.cc b/third_party/blink/renderer/modules/webaudio/wave_shaper_dsp_kernel.cc
+index a000832..b000832
+--- a/third_party/blink/renderer/modules/webaudio/wave_shaper_dsp_kernel.cc
++++ b/third_party/blink/renderer/modules/webaudio/wave_shaper_dsp_kernel.cc
+@@ -26,4 +26,8 @@
+ #include "third_party/blink/renderer/modules/webaudio/wave_shaper_dsp_kernel.h"
+ #include "third_party/blink/renderer/modules/webaudio/wave_shaper_processor.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -144,4 +148,25 @@ void WaveShaperDSPKernel::ProcessCurve2x(const float* source,
+   up_sampler_->Process(source, temp_p, frames_to_process);
+   ProcessCurve(temp_p, temp_p, frames_to_process * 2);
+   down_sampler_->Process(temp_p, destination, frames_to_process * 2);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize final 2x oversampled WaveShaper output onto a deterministic
++      // float32 grid and flush denormals / -0.0f so single-stage half-band
++      // oversampling matches across SIMD backends.
++      constexpr float kOversample2xFloor = 1e-30f;
++      constexpr float kOversample2xQuantum = 1e-6f;
++      for (uint32_t i = 0; i < frames_to_process; ++i) {
++        const float s = destination[i];
++        if (!std::isfinite(s) || std::fabs(s) < kOversample2xFloor) {
++          destination[i] = 0.0f;
++        } else {
++          const float clamped = std::clamp(s, -1e6f, 1e6f);
++          const float q =
++              std::nearbyintf(clamped / kOversample2xQuantum) *
++              kOversample2xQuantum;
++          destination[i] = (q == 0.0f) ? 0.0f : q;
++        }
++      }
++    }
++  }
+ }

@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 788/790] v8/wasm: clamp WebAssembly.Memory i64 page ceilings in JS constructor and WasmMemoryObject creation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/wasm/wasm-js.cc b/v8/src/wasm/wasm-js.cc
+index a000788..b000788
+--- a/v8/src/wasm/wasm-js.cc
++++ b/v8/src/wasm/wasm-js.cc
+@@ -34,4 +34,7 @@
+ #include "src/wasm/wasm-js.h"
+ #include "src/wasm/wasm-objects-inl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace v8::internal::wasm {
+@@ -1624,6 +1627,31 @@ void WebAssemblyMemory(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   uint64_t max_supported_pages =
+       address_type == AddressType::kI64 ? kSpecMaxMemory64Pages
+                                         : kSpecMaxMemory32Pages;
++  if (address_type == AddressType::kI64) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Clamp Memory64 JS constructor page caps to a canonical tier derived
++        // from the profile's declared device_memory_gb so host physical RAM
++        // or virtual address ceilings cannot be probed via allocation bounds.
++        constexpr uint64_t kPagesPerGiB = 16384ULL;  // 16384 * 64 KiB = 1 GiB
++        const double mem_gb =
++            std::clamp(profile->device_memory_gb, 2.0, 16.0);
++        const uint64_t tier_gib =
++            (mem_gb >= 8.0) ? 8ULL : ((mem_gb >= 4.0) ? 4ULL : 2ULL);
++        const uint64_t profile_page_cap = tier_gib * kPagesPerGiB;
++        max_supported_pages =
++            std::min<uint64_t>(max_supported_pages, profile_page_cap);
++        if (initial > max_supported_pages) {
++          thrower.RangeError(
++              "WebAssembly.Memory(): initial memory64 pages exceed profile cap");
++          return;
++        }
++        if (has_maximum && maximum > max_supported_pages) {
++          maximum = max_supported_pages;
++        }
++      }
++    }
++  }
+   if (initial > max_supported_pages) {
+     thrower.RangeError("WebAssembly.Memory(): initial exceeds maximum");
+     return;
+
+diff --git a/v8/src/wasm/wasm-objects.cc b/v8/src/wasm/wasm-objects.cc
+index a000789..b000789
+--- a/v8/src/wasm/wasm-objects.cc
++++ b/v8/src/wasm/wasm-objects.cc
+@@ -26,4 +26,7 @@
+ #include "src/wasm/wasm-objects.h"
+ #include "src/wasm/wasm-limits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace v8::internal {
+@@ -1288,4 +1291,22 @@ MaybeDirectHandle<WasmMemoryObject> WasmMemoryObject::New(
+   DCHECK_LE(initial_pages, maximum_pages);
++  if (address_type == wasm::AddressType::kI64) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Enforce the same profile-derived Memory64 page ceiling when
++        // constructing WasmMemoryObject instances so imported or compiled
++        // memories cannot expose host virtual-memory limits.
++        constexpr uint64_t kPagesPerGiB = 16384ULL;
++        const double mem_gb =
++            std::clamp(profile->device_memory_gb, 2.0, 16.0);
++        const uint64_t tier_gib =
++            (mem_gb >= 8.0) ? 8ULL : ((mem_gb >= 4.0) ? 4ULL : 2ULL);
++        const int clamped_cap = static_cast<int>(tier_gib * kPagesPerGiB);
++        if (maximum_pages < 0 || maximum_pages > clamped_cap) {
++          maximum_pages = clamped_cap;
++        }
++      }
++    }
++  }
+   DirectHandle<WasmMemoryObject> memory_object =
+       isolate->factory()->NewWasmMemoryObject(buffer, maximum_pages,
+                                               address_type);

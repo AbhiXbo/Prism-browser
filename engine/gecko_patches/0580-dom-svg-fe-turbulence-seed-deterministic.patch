@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 580/580] dom/svg + gfx/2d: enforce deterministic seed normalization and float kernel clamping for SVG feTurbulence and feDisplacementMap
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/svg/SVGFETurbulenceElement.cpp b/dom/svg/SVGFETurbulenceElement.cpp
+index 3000580..4000580
+--- a/dom/svg/SVGFETurbulenceElement.cpp
++++ b/dom/svg/SVGFETurbulenceElement.cpp
+@@ -22,4 +22,45 @@
+ #include "mozilla/dom/SVGFETurbulenceElement.h"
+ #include "mozilla/dom/SVGFETurbulenceElementBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismTurbulenceMaxBaseFreq = 1024.0f;
++constexpr float kPrismTurbulenceFreqScale = 10000.0f;
++constexpr int32_t kPrismTurbulenceMaxOctaves = 8;
++constexpr int32_t kPrismTurbulenceSeedModulus = 2147483647;
++
++[[nodiscard]] bool IsPrismSvgTurbulenceClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismTurbulenceFreq(float aRawFreq) noexcept {
++  if (!std::isfinite(aRawFreq) || aRawFreq <= 0.0f) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aRawFreq, 0.0f, kPrismTurbulenceMaxBaseFreq);
++  return std::round(clamped * kPrismTurbulenceFreqScale) /
++         kPrismTurbulenceFreqScale;
++}
++
++[[nodiscard]] int32_t NormalizePrismTurbulenceSeed(float aRawSeed) noexcept {
++  if (!std::isfinite(aRawSeed)) {
++    return 1;
++  }
++  const double truncated = std::trunc(static_cast<double>(aRawSeed));
++  int64_t seed = static_cast<int64_t>(truncated) % kPrismTurbulenceSeedModulus;
++  if (seed <= 0) {
++    seed = (seed + kPrismTurbulenceSeedModulus - 1) % kPrismTurbulenceSeedModulus + 1;
++  }
++  return static_cast<int32_t>(seed);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -108,4 +149,11 @@ FilterPrimitiveDescription SVGFETurbulenceElement::GetPrimitiveDescription(
+   TurbulenceAttributes atts;
+   atts.mBaseFrequency = Size(freqX, freqY);
+   atts.mNumOctaves = numOctaves;
+   atts.mSeed = seed;
++  if (IsPrismSvgTurbulenceClampActive()) {
++    atts.mBaseFrequency = Size(QuantizePrismTurbulenceFreq(freqX),
++                               QuantizePrismTurbulenceFreq(freqY));
++    atts.mNumOctaves =
++        std::clamp<int32_t>(numOctaves, 1, kPrismTurbulenceMaxOctaves);
++    atts.mSeed = NormalizePrismTurbulenceSeed(seed);
++  }
+diff --git a/gfx/2d/FilterNodeSoftware.cpp b/gfx/2d/FilterNodeSoftware.cpp
+index 3000680..4000680
+--- a/gfx/2d/FilterNodeSoftware.cpp
++++ b/gfx/2d/FilterNodeSoftware.cpp
+@@ -34,4 +34,30 @@
+ #include "FilterNodeSoftware.h"
+ #include "Logging.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismSvgKernelQuantStep = 65536.0f;
++
++[[nodiscard]] bool IsPrismSvgKernelClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float ClampPrismSvgKernelFloat(float aValue) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aValue, -1.0f, 1.0f);
++  return std::round(clamped * kPrismSvgKernelQuantStep) /
++         kPrismSvgKernelQuantStep;
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -3210,3 +3236,6 @@ float FilterNodeTurbulenceSoftware::Turbulence(
+   float sum = AccumulateTurbulenceOctaves(aChannel, aPoint, aStitchInfo);
++  if (IsPrismSvgKernelClampActive()) {
++    sum = ClampPrismSvgKernelFloat(sum);
++  }
+   return sum;
+ }

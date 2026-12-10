@@ -1,0 +1,75 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 110/110] extensions/permissions + toolkit/components/contentprefs: isolate permissions.sqlite and content-prefs.sqlite storage paths per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/extensions/permissions/PermissionManager.cpp b/extensions/permissions/PermissionManager.cpp
+index 3000110..4000110 100644
+--- a/extensions/permissions/PermissionManager.cpp
++++ b/extensions/permissions/PermissionManager.cpp
+@@ -48,4 +48,24 @@
+ #include "mozilla/PermissionManager.h"
+ #include "nsAppDirectoryServiceDefs.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoString SanitizePrismPermissionsProfileId(std::string_view aProfileId) {
++  nsAutoCString clean;
++  for (const char ch : aProfileId) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      clean.Append(ch);
++    }
++  }
++  if (clean.IsEmpty()) {
++    clean.AssignLiteral("default");
++  }
++  return NS_ConvertUTF8toUTF16(clean);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1120,6 +1140,18 @@ nsresult PermissionManager::InitDB(bool aRemoveFile) {
+   nsCOMPtr<nsIFile> permissionsFile;
+   nsresult rv = NS_GetSpecialDirectory(NS_APP_USER_PROFILE_50_DIR,
+                                        getter_AddRefs(permissionsFile));
+   NS_ENSURE_SUCCESS(rv, rv);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->profile_id.empty()) {
++    const nsAutoString segment =
++        SanitizePrismPermissionsProfileId(profile->profile_id);
++    rv = permissionsFile->Append(u"prism_profiles"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = permissionsFile->Append(segment);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = permissionsFile->Append(u"permissions"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    (void)permissionsFile->Create(nsIFile::DIRECTORY_TYPE, 0700);
++  }
+   rv = permissionsFile->AppendNative(PERMISSIONS_FILE_NAME);
+   NS_ENSURE_SUCCESS(rv, rv);
+diff --git a/toolkit/components/contentprefs/ContentPrefService2.sys.mjs b/toolkit/components/contentprefs/ContentPrefService2.sys.mjs
+index 3000210..4000210 100644
+--- a/toolkit/components/contentprefs/ContentPrefService2.sys.mjs
++++ b/toolkit/components/contentprefs/ContentPrefService2.sys.mjs
+@@ -142,5 +142,18 @@ ContentPrefService2.prototype = {
+   _getDatabaseFile() {
+     const dir = Services.dirsvc.get("ProfD", Ci.nsIFile);
++    const rawId = Services.env.get("PRISM_PROFILE_ID") || "";
++    const cleanId = rawId.replace(/[^a-zA-Z0-9_-]/g, "");
++    if (cleanId.length > 0) {
++      const isolatedFile = dir.clone();
++      isolatedFile.append("prism_profiles");
++      isolatedFile.append(cleanId);
++      isolatedFile.append("permissions");
++      if (!isolatedFile.exists()) {
++        isolatedFile.create(Ci.nsIFile.DIRECTORY_TYPE, 0o700);
++      }
++      isolatedFile.append("content-prefs.sqlite");
++      return isolatedFile;
++    }
+     const dbFile = dir.clone();
+     dbFile.append("content-prefs.sqlite");
+     return dbFile;

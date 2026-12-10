@@ -1,0 +1,133 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 661/665] dom/media/webaudio: enforce deterministic float32 equal-power panning curve in StereoPannerNode under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/StereoPannerNode.cpp b/dom/media/webaudio/StereoPannerNode.cpp
+index 3000661..4000661
+--- a/dom/media/webaudio/StereoPannerNode.cpp
++++ b/dom/media/webaudio/StereoPannerNode.cpp
+@@ -20,4 +20,46 @@
+ #include "StereoPannerNode.h"
+ #include "AudioNodeEngine.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismStereoPannerHalfPi = 1.57079632679489661923;
++constexpr double kPrismStereoPannerFloatGrid = 1.0e6;
++constexpr double kPrismStereoPannerSubnormalEps = 1.0e-30;
++
++[[nodiscard]] bool IsPrismDeterministicStereoPannerActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismStereoPannerFloat32(double aValue) noexcept {
++  if (!std::isfinite(aValue) ||
++      std::fabs(aValue) <= kPrismStereoPannerSubnormalEps) {
++    return 0.0f;
++  }
++  const double snapped = std::nearbyint(aValue * kPrismStereoPannerFloatGrid) /
++                         kPrismStereoPannerFloatGrid;
++  const float out = static_cast<float>(snapped);
++  return out == 0.0f ? 0.0f : out;
++}
++
++void ComputePrismEqualPowerGains(float aPan, bool aIsMonoInput,
++                                 float& aOutGainL,
++                                 float& aOutGainR) noexcept {
++  const double pan =
++      std::isfinite(aPan) ? std::clamp(static_cast<double>(aPan), -1.0, 1.0)
++                          : 0.0;
++  const double x = aIsMonoInput ? (pan + 1.0) * 0.5
++                                : (pan <= 0.0 ? (pan + 1.0) : pan);
++  const double theta = x * kPrismStereoPannerHalfPi;
++  aOutGainL = QuantizePrismStereoPannerFloat32(std::cos(theta));
++  aOutGainR = QuantizePrismStereoPannerFloat32(std::sin(theta));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -148,6 +190,10 @@ void StereoPannerNodeEngine::ComputeEqualPowerGain(
+     float aPan, bool aIsMonoInput, float& aGainL, float& aGainR) const {
++  if (IsPrismDeterministicStereoPannerActive()) {
++    ComputePrismEqualPowerGains(aPan, aIsMonoInput, aGainL, aGainR);
++    return;
++  }
+   const float clampedPan = std::clamp(aPan, -1.0f, 1.0f);
+   const float x = aIsMonoInput ? (clampedPan + 1.0f) * 0.5f
+                                : (clampedPan <= 0.0f ? clampedPan + 1.0f : clampedPan);
+   aGainL = std::cos(x * static_cast<float>(M_PI_2));
+   aGainR = std::sin(x * static_cast<float>(M_PI_2));
+diff --git a/dom/media/webaudio/AudioNodeEngine.cpp b/dom/media/webaudio/AudioNodeEngine.cpp
+index 3000761..4000761
+--- a/dom/media/webaudio/AudioNodeEngine.cpp
++++ b/dom/media/webaudio/AudioNodeEngine.cpp
+@@ -24,4 +24,50 @@
+ #include "AudioNodeEngine.h"
+ #include "AlignmentUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismPanKernelGrid = 1.0e6;
++constexpr double kPrismPanKernelSubnormalEps = 1.0e-30;
++
++[[nodiscard]] bool ShouldUsePrismScalarStereoPanKernel() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismPanSample(double aSample) noexcept {
++  if (!std::isfinite(aSample) ||
++      std::fabs(aSample) <= kPrismPanKernelSubnormalEps) {
++    return 0.0f;
++  }
++  const double snapped =
++      std::nearbyint(aSample * kPrismPanKernelGrid) / kPrismPanKernelGrid;
++  const float out = static_cast<float>(snapped);
++  return out == 0.0f ? 0.0f : out;
++}
++
++void PanStereoToStereoDeterministic(const float aInputL[WEBAUDIO_BLOCK_SIZE],
++                                    const float aInputR[WEBAUDIO_BLOCK_SIZE],
++                                    float aGainL, float aGainR, bool aOnLeft,
++                                    float aOutputL[WEBAUDIO_BLOCK_SIZE],
++                                    float aOutputR[WEBAUDIO_BLOCK_SIZE]) {
++  for (uint32_t i = 0; i < WEBAUDIO_BLOCK_SIZE; ++i) {
++    const double inL = static_cast<double>(aInputL[i]);
++    const double inR = static_cast<double>(aInputR[i]);
++    if (aOnLeft) {
++      aOutputL[i] = QuantizePrismPanSample(inL + inR * aGainL);
++      aOutputR[i] = QuantizePrismPanSample(inR * aGainR);
++    } else {
++      aOutputL[i] = QuantizePrismPanSample(inL * aGainL);
++      aOutputR[i] = QuantizePrismPanSample(inR + inL * aGainR);
++    }
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -412,5 +458,10 @@ void AudioBlockPanStereoToStereo(const float aInputL[WEBAUDIO_BLOCK_SIZE],
+                                  float aGainL, float aGainR, bool aOnLeft,
+                                  float aOutputL[WEBAUDIO_BLOCK_SIZE],
+                                  float aOutputR[WEBAUDIO_BLOCK_SIZE]) {
++  if (ShouldUsePrismScalarStereoPanKernel()) {
++    PanStereoToStereoDeterministic(aInputL, aInputR, aGainL, aGainR, aOnLeft,
++                                   aOutputL, aOutputR);
++    return;
++  }
+   AudioBlockPanStereoToStereoSIMD(aInputL, aInputR, aGainL, aGainR, aOnLeft,
+                                   aOutputL, aOutputR);

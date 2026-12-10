@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 695/695] dom/performance: coarsen LargestContentfulPaint renderTime and loadTime under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/LargestContentfulPaint.cpp b/dom/performance/LargestContentfulPaint.cpp
+index 3000695..4000695
+--- a/dom/performance/LargestContentfulPaint.cpp
++++ b/dom/performance/LargestContentfulPaint.cpp
+@@ -18,4 +18,33 @@
+ #include "mozilla/dom/LargestContentfulPaint.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismLcpRfpStepMs = 4.0;
++constexpr double kPrismLcpDefaultStepMs = 2.0;
++constexpr double kPrismLcpMaxMs = 86400000.0;
++
++[[nodiscard]] bool IsPrismLcpTimingCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismLcpTimestampMs(double aRawMs,
++                                                bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double clamped = std::min(aRawMs, kPrismLcpMaxMs);
++  const double step =
++      aRfpEnabled ? kPrismLcpRfpStepMs : kPrismLcpDefaultStepMs;
++  return std::floor(clamped / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,6 +141,26 @@ DOMHighResTimeStamp LargestContentfulPaint::RenderTime() const {
++  if (ShouldResistFingerprinting() || IsPrismLcpTimingCoarsenActive()) {
++    if (!mRenderTimePassedTao) {
++      return 0.0;
++    }
++    const bool rfp = ShouldResistFingerprinting();
++    const double renderMs = CoarsenPrismLcpTimestampMs(mRenderTime, rfp);
++    const double loadMs = CoarsenPrismLcpTimestampMs(mLoadTime, rfp);
++    return renderMs > 0.0 ? std::max(renderMs, loadMs) : 0.0;
++  }
+   return mRenderTime;
+ }
+ 
+ DOMHighResTimeStamp LargestContentfulPaint::LoadTime() const {
++  if (ShouldResistFingerprinting() || IsPrismLcpTimingCoarsenActive()) {
++    return CoarsenPrismLcpTimestampMs(mLoadTime, ShouldResistFingerprinting());
++  }
+   return mLoadTime;
+ }
++
++DOMHighResTimeStamp LargestContentfulPaint::StartTime() const {
++  if (ShouldResistFingerprinting() || IsPrismLcpTimingCoarsenActive()) {
++    const DOMHighResTimeStamp render = RenderTime();
++    return render > 0.0 ? render : LoadTime();
++  }
++  return mRenderTime != 0.0 ? mRenderTime : mLoadTime;
++}
+diff --git a/dom/performance/PerformanceMainThread.cpp b/dom/performance/PerformanceMainThread.cpp
+index 3000795..4000795
+--- a/dom/performance/PerformanceMainThread.cpp
++++ b/dom/performance/PerformanceMainThread.cpp
+@@ -26,4 +26,19 @@
+ #include "PerformanceMainThread.h"
+ #include "mozilla/dom/LargestContentfulPaint.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++
++namespace {
++
++constexpr std::size_t kPrismLcpEntryBufferCap = 150;
++
++[[nodiscard]] bool ShouldCapPrismLcpBuffer() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -468,4 +483,8 @@ void PerformanceMainThread::QueueLargestContentfulPaintEntry(
+     LargestContentfulPaint* aEntry) {
+   MOZ_ASSERT(aEntry);
++  if (ShouldCapPrismLcpBuffer() &&
++      mLcpEntries.Length() >= kPrismLcpEntryBufferCap) {
++    return;
++  }
+   mLcpEntries.AppendElement(aEntry);
+ }

@@ -1,0 +1,136 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 181/185] blink/webgpu: quantize GPUQueue timestamp queries aligned to active profile clock policy
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_queue.cc b/third_party/blink/renderer/modules/webgpu/gpu_queue.cc
+index a00015e..b00015e 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_queue.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_queue.cc
+@@ -26,6 +26,12 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_queue.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_command_buffer.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include "prism/webgpu_wgsl/prism_webgpu_wgsl_limits.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+ 
+@@ -402,6 +408,38 @@ void GPUQueue::submit(
+     const HeapVector<Member<GPUCommandBuffer>>& command_buffers) {
+   std::unique_ptr<WGPUCommandBuffer[]> commandBuffers =
+       AsDawnType(command_buffers);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::webgpu_wgsl::ProfileConfig wgsl_cfg;
++    wgsl_cfg.session_seed = profile->canvas_seed;
++    wgsl_cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                      ? prism::webgpu_wgsl::OsPlatform::kMacOS
++                  : (profile->os_family_enum == prism::OsFamily::kLinux)
++                      ? prism::webgpu_wgsl::OsPlatform::kLinux
++                      : prism::webgpu_wgsl::OsPlatform::kWindows11;
++    wgsl_cfg.tier = prism::webgpu_wgsl::SelectDeterministicTierForOs(
++        wgsl_cfg.os, wgsl_cfg.session_seed);
++    wgsl_cfg.privacy = prism::webgpu_wgsl::PrivacyPolicy::kStrictPrivacy;
++    const auto normalized = prism::webgpu_wgsl::SynthesizeProfile(wgsl_cfg);
++
++    prism::timing::TimingConfig timing_cfg;
++    timing_cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x5747505554535F30ULL);
++    timing_cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->audio_seed, 0x5747505554535F31ULL);
++    timing_cfg.perf_quantum_ms = 0.1;
++    timing_cfg.perf_max_jitter_ms = 0.025;
++    timing_cfg.preserve_zero_origin = true;
++    prism::timing::MonotonicTimingClamper clamper(timing_cfg);
++    const uint64_t quantum_ns = std::max<uint64_t>(
++        100000ULL,
++        static_cast<uint64_t>(
++            std::llround(clamper.effective_perf_quantum_ms() * 1e6)));
++    SetTimestampQueryQuantumNsForPrism(
++        normalized.features.Has(
++            prism::webgpu_wgsl::GpuFeatureName::kTimestampQuery)
++            ? quantum_ns
++            : 0ULL);
++  }
+   GetProcs().queueSubmit(GetHandle(), command_buffers.size(),
+                          commandBuffers.get());
+   // WebGPU guarantees that submitted commands finish in finite time.
+@@ -452,6 +490,25 @@ ScriptPromise<IDLUndefined> GPUQueue::onSubmittedWorkDone(
+     ScriptState* script_state) {
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::timing::TimingConfig timing_cfg;
++    timing_cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x5747505554535F30ULL);
++    timing_cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->audio_seed, 0x5747505554535F31ULL);
++    timing_cfg.perf_quantum_ms = 0.1;
++    timing_cfg.perf_max_jitter_ms = 0.025;
++    timing_cfg.preserve_zero_origin = true;
++    prism::timing::MonotonicTimingClamper clamper(timing_cfg);
++    const double now_ms =
++        std::max(0.0, device_->GetQueueElapsedTimeMsForPrism());
++    const double quantized_ms = clamper.EvaluatePerformanceNowMs(now_ms);
++    const double delay_ms = std::max(0.0, quantized_ms - now_ms);
++    if (delay_ms > 0.0) {
++      ScheduleQuantizedWorkDoneFenceForPrism(resolver, delay_ms);
++      return resolver->Promise();
++    }
++  }
+   auto promise = resolver->Promise();
+   auto* callback = MakeWGPUOnceCallback(WTF::BindOnce(
+       &GPUQueue::OnWorkDoneCallback, WrapPersistent(this),
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_buffer.cc b/third_party/blink/renderer/modules/webgpu/gpu_buffer.cc
+index a00015f..b00015f 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_buffer.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_buffer.cc
+@@ -24,5 +24,10 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_buffer.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+ 
+@@ -288,5 +293,34 @@ DOMArrayBuffer* GPUBuffer::GetMappedRangeImpl(
+     return nullptr;
+   }
+   void* map_data_pointer = GetMappedRangePointer(offset, range_size);
++  if (map_data_pointer && (usage_ & WGPUBufferUsage_QueryResolve) &&
++      range_size >= sizeof(uint64_t)) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      prism::timing::TimingConfig timing_cfg;
++      timing_cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->canvas_seed, 0x5747505554535F30ULL);
++      timing_cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->audio_seed, 0x5747505554535F31ULL);
++      timing_cfg.perf_quantum_ms = 0.1;
++      timing_cfg.perf_max_jitter_ms = 0.025;
++      timing_cfg.preserve_zero_origin = true;
++      prism::timing::MonotonicTimingClamper clamper(timing_cfg);
++      auto* timestamps = static_cast<uint64_t*>(map_data_pointer);
++      const size_t entry_count = range_size / sizeof(uint64_t);
++      uint64_t prev_quantized_ns = 0ULL;
++      for (size_t i = 0; i < entry_count; ++i) {
++        const double raw_ms = static_cast<double>(timestamps[i]) * 1e-6;
++        const double quantized_ms =
++            clamper.EvaluatePerformanceNowMs(std::max(0.0, raw_ms));
++        uint64_t quantized_ns = static_cast<uint64_t>(
++            std::llround(std::max(0.0, quantized_ms) * 1e6));
++        if (timestamps[i] > 0ULL && quantized_ns < prev_quantized_ns) {
++          quantized_ns = prev_quantized_ns;
++        }
++        timestamps[i] = quantized_ns;
++        prev_quantized_ns = quantized_ns;
++      }
++    }
++  }
+   return CreateArrayBufferForMappedRange(map_data_pointer, range_size);
+ }

@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 146/150] blink/screen_orientation+content: enforce ScreenOrientation angle and orientation type profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc b/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
+index a000118..b000118 100644
+--- a/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
++++ b/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
+@@ -24,6 +24,9 @@
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.h"
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation.h"
+ #include "ui/display/screen_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
++#include <cstdint>
+ 
+ namespace blink {
+ 
+@@ -118,6 +121,36 @@ display::mojom::blink::ScreenOrientation
+ ScreenOrientationController::ComputeOrientation(
+     const gfx::Rect& rect,
+     uint16_t rotation) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::screen::DisplayPresetId preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    const std::uint32_t w =
++        profile->screen_width > 0 ? profile->screen_width
++                                  : static_cast<std::uint32_t>(metrics.width);
++    const std::uint32_t h =
++        profile->screen_height > 0 ? profile->screen_height
++                                   : static_cast<std::uint32_t>(metrics.height);
++    if (metrics.is_mobile) {
++      if (h >= w) {
++        return (rotation == 180)
++                   ? display::mojom::blink::ScreenOrientation::kPortraitSecondary
++                   : display::mojom::blink::ScreenOrientation::kPortraitPrimary;
++      }
++      return (rotation == 270)
++                 ? display::mojom::blink::ScreenOrientation::kLandscapeSecondary
++                 : display::mojom::blink::ScreenOrientation::kLandscapePrimary;
++    }
++    return display::mojom::blink::ScreenOrientation::kLandscapePrimary;
++  }
+   if (rect.width() >= rect.height()) {
+     if (rotation == 0 || rotation == 90) {
+       return display::mojom::blink::ScreenOrientation::kLandscapePrimary;
+@@ -148,6 +181,22 @@ void ScreenOrientationController::UpdateOrientation() {
+   if (!orientation_ || !GetPage()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const bool is_portrait =
++        profile->screen_height > profile->screen_width;
++    const auto coerced_type =
++        (is_mobile && is_portrait)
++            ? display::mojom::blink::ScreenOrientation::kPortraitPrimary
++            : display::mojom::blink::ScreenOrientation::kLandscapePrimary;
++    const uint16_t coerced_angle = (is_mobile && !is_portrait) ? 90 : 0;
++    orientation_->SetType(coerced_type);
++    orientation_->SetAngle(coerced_angle);
++    return;
++  }
+   const display::ScreenInfo& screen_info =
+       GetPage()->GetChromeClient().GetScreenInfo(*DomWindow()->GetFrame());
+   orientation_->SetType(screen_info.orientation_type);
+diff --git a/content/browser/screen_orientation/screen_orientation_provider.cc b/content/browser/screen_orientation/screen_orientation_provider.cc
+index a000119..b000119 100644
+--- a/content/browser/screen_orientation/screen_orientation_provider.cc
++++ b/content/browser/screen_orientation/screen_orientation_provider.cc
+@@ -14,6 +14,7 @@
+ #include "content/browser/screen_orientation/screen_orientation_provider.h"
+ #include "content/public/browser/screen_orientation_delegate.h"
+ #include "content/public/browser/web_contents.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace content {
+ 
+@@ -62,6 +63,16 @@ void ScreenOrientationProvider::LockOrientation(
+     LockOrientationCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (!is_mobile) {
++      std::move(callback).Run(
++          device::mojom::ScreenOrientationLockResult::
++              SCREEN_ORIENTATION_LOCK_RESULT_ERROR_NOT_AVAILABLE);
++      return;
++    }
++  }
+   if (!delegate_ || !delegate_->ScreenOrientationProviderSupported(web_contents())) {
+     std::move(callback).Run(
+         device::mojom::ScreenOrientationLockResult::

@@ -1,0 +1,121 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 680/680] dom/performance: coarsen PerformanceNavigationTiming activationStart and criticalCHRestart under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceNavigationTiming.cpp b/dom/performance/PerformanceNavigationTiming.cpp
+index 3000680..4000680
+--- a/dom/performance/PerformanceNavigationTiming.cpp
++++ b/dom/performance/PerformanceNavigationTiming.cpp
+@@ -22,4 +22,35 @@
+ #include "mozilla/dom/PerformanceNavigationTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismNavActivationRfpStepMs = 2.0;
++constexpr double kPrismNavActivationDefaultStepMs = 1.0;
++constexpr double kPrismNavActivationMaxMs = 86400000.0;
++
++[[nodiscard]] bool IsPrismNavActivationCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismNavActivationMs(double aRawMs,
++                                                 double aFloorMs,
++                                                 bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return std::max(0.0, aFloorMs);
++  }
++  const double clamped = std::min(aRawMs, kPrismNavActivationMaxMs);
++  const double step = aRfpEnabled ? kPrismNavActivationRfpStepMs
++                                  : kPrismNavActivationDefaultStepMs;
++  const double quantized = std::floor(clamped / step) * step;
++  return std::max(quantized, std::max(0.0, aFloorMs));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -312,6 +343,17 @@ DOMHighResTimeStamp PerformanceNavigationTiming::ActivationStart() {
++  const DOMHighResTimeStamp raw = mTimingData->ActivationStartHighRes(mPerformance);
++  if (ShouldResistFingerprinting() || IsPrismNavActivationCoarsenActive()) {
++    return CoarsenPrismNavActivationMs(raw, 0.0,
++                                       ShouldResistFingerprinting());
++  }
+   return mTimingData->ActivationStartHighRes(mPerformance);
+ }
+ 
+ DOMHighResTimeStamp PerformanceNavigationTiming::CriticalCHRestart() {
++  const DOMHighResTimeStamp raw =
++      mTimingData->CriticalCHRestartHighRes(mPerformance);
++  if (ShouldResistFingerprinting() || IsPrismNavActivationCoarsenActive()) {
++    return CoarsenPrismNavActivationMs(raw, ActivationStart(),
++                                       ShouldResistFingerprinting());
++  }
+   return mTimingData->CriticalCHRestartHighRes(mPerformance);
+ }
+diff --git a/dom/performance/PerformanceTiming.cpp b/dom/performance/PerformanceTiming.cpp
+index 3000780..4000780
+--- a/dom/performance/PerformanceTiming.cpp
++++ b/dom/performance/PerformanceTiming.cpp
+@@ -26,4 +26,30 @@
+ #include "PerformanceTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismTimingActivationRfpStepMs = 2.0;
++constexpr double kPrismTimingActivationDefaultStepMs = 1.0;
++
++[[nodiscard]] bool ShouldCoarsenPrismTimingActivation() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePrismTimingActivationMs(double aRawMs,
++                                                     bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double step = aRfpEnabled ? kPrismTimingActivationRfpStepMs
++                                  : kPrismTimingActivationDefaultStepMs;
++  return std::floor(aRawMs / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -492,10 +518,22 @@ DOMHighResTimeStamp PerformanceTimingData::ActivationStartHighRes(
+     Performance* aPerformance) const {
+   const DOMHighResTimeStamp raw = TimeStampToReducedDOMHighRes(mActivationStart);
++  if (ShouldCoarsenPrismTimingActivation() ||
++      nsRFPService::IsResistFingerprintingEnabledFor(aPerformance)) {
++    const bool rfp =
++        nsRFPService::IsResistFingerprintingEnabledFor(aPerformance);
++    return QuantizePrismTimingActivationMs(raw, rfp);
++  }
+   return raw;
+ }
+ 
+ DOMHighResTimeStamp PerformanceTimingData::CriticalCHRestartHighRes(
+     Performance* aPerformance) const {
+   const DOMHighResTimeStamp raw = TimeStampToReducedDOMHighRes(mCriticalCHRestart);
++  if (ShouldCoarsenPrismTimingActivation() ||
++      nsRFPService::IsResistFingerprintingEnabledFor(aPerformance)) {
++    const bool rfp =
++        nsRFPService::IsResistFingerprintingEnabledFor(aPerformance);
++    return QuantizePrismTimingActivationMs(raw, rfp);
++  }
+   return raw;
+ }

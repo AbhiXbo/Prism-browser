@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 414/415] blink/notifications: isolate Web Notifications permission state and request gating per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/notifications/notification.cc b/third_party/blink/renderer/modules/notifications/notification.cc
+index a000320..b000320
+--- a/third_party/blink/renderer/modules/notifications/notification.cc
++++ b/third_party/blink/renderer/modules/notifications/notification.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/modules/notifications/notification.h"
+ #include "third_party/blink/renderer/modules/notifications/notification_manager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -312,6 +313,17 @@ String Notification::permission(ExecutionContext* context) {
+   if (!context) {
+     return PermissionString(mojom::blink::PermissionStatus::DENIED);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Isolate Web Notifications permission state in third-party subframes
++      // so cross-site embeds cannot probe profile-scoped notification grants.
++      if (auto* window = DynamicTo<LocalDOMWindow>(context)) {
++        if (window->GetFrame() && !window->GetFrame()->IsMainFrame()) {
++          return PermissionString(mojom::blink::PermissionStatus::DENIED);
++        }
++      }
++    }
++  }
+   return PermissionString(
+       NotificationManager::From(context)->GetPermissionStatus());
+ }
+@@ -338,7 +350,23 @@ ScriptPromise<V8NotificationPermission> Notification::requestPermission(
+   if (!context || !context->IsSecureContext()) {
+     return ToResolvedPromise<V8NotificationPermission>(
+         script_state, V8NotificationPermission::Enum::kDenied);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Reject Web Notifications permission prompts from non-main frames
++      // under active Prism profile isolation boundaries.
++      if (auto* window = DynamicTo<LocalDOMWindow>(context)) {
++        if (window->GetFrame() && !window->GetFrame()->IsMainFrame()) {
++          if (deprecated_callback) {
++            deprecated_callback->InvokeAndReportException(
++                nullptr, V8NotificationPermission::Enum::kDenied);
++          }
++          return ToResolvedPromise<V8NotificationPermission>(
++              script_state, V8NotificationPermission::Enum::kDenied);
++        }
++      }
++    }
++  }
+   return NotificationManager::From(context)->RequestPermission(
+       script_state, deprecated_callback);
+ }
+diff --git a/third_party/blink/renderer/modules/notifications/notification_manager.cc b/third_party/blink/renderer/modules/notifications/notification_manager.cc
+index a000321..b000321
+--- a/third_party/blink/renderer/modules/notifications/notification_manager.cc
++++ b/third_party/blink/renderer/modules/notifications/notification_manager.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/modules/notifications/notification_manager.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -74,6 +75,16 @@ mojom::blink::PermissionStatus NotificationManager::GetPermissionStatus() {
+   if (GetSupplementable()->IsContextDestroyed()) {
+     return mojom::blink::PermissionStatus::DENIED;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Prevent cached permission bleed across Prism profile boundaries by
++      // invalidating stale renderer-side cache entries on profile mismatch.
++      if (cached_profile_id_ != profile->profile_id) {
++        cached_profile_id_ = profile->profile_id;
++        notification_service_.reset();
++      }
++    }
++  }
+   mojom::blink::PermissionStatus permission_status;
+   if (!GetNotificationService()->GetPermissionStatus(&permission_status)) {
+     return mojom::blink::PermissionStatus::DENIED;

@@ -1,0 +1,77 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 445/445] netwerk/protocol/http: suppress Network Error Logging (NEL) policy registration and error report queuing under active Prism profiles
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/NetworkErrorLoggingService.cpp b/netwerk/protocol/http/NetworkErrorLoggingService.cpp
+index 3000445..4000445
+--- a/netwerk/protocol/http/NetworkErrorLoggingService.cpp
++++ b/netwerk/protocol/http/NetworkErrorLoggingService.cpp
+@@ -20,4 +20,16 @@
+ #include "NetworkErrorLoggingService.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismNelSuppressionActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -104,6 +116,10 @@ nsresult NetworkErrorLoggingService::RegisterPolicy(
+     const nsACString& aOriginKey,
+     const nsACString& aPolicyHeader,
+     const OriginAttributes& aOriginAttributes) {
++  if (IsPrismNelSuppressionActive()) {
++    mPolicies.Remove(aOriginKey);
++    return NS_OK;
++  }
+   if (aOriginKey.IsEmpty() || aPolicyHeader.IsEmpty()) {
+     return NS_ERROR_INVALID_ARG;
+   }
+@@ -178,6 +194,9 @@ nsresult NetworkErrorLoggingService::QueueNetworkErrorReport(
+     const nsACString& aOriginKey,
+     const nsACString& aErrorType,
+     uint32_t aStatusCode) {
++  if (IsPrismNelSuppressionActive()) {
++    return NS_OK;
++  }
+   if (aOriginKey.IsEmpty() || aErrorType.IsEmpty()) {
+     return NS_ERROR_INVALID_ARG;
+   }
+diff --git a/netwerk/protocol/http/HttpTransactionChild.cpp b/netwerk/protocol/http/HttpTransactionChild.cpp
+index 3000545..4000545
+--- a/netwerk/protocol/http/HttpTransactionChild.cpp
++++ b/netwerk/protocol/http/HttpTransactionChild.cpp
+@@ -24,4 +24,16 @@
+ #include "HttpTransactionChild.h"
+ #include "nsHttpChannel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldSuppressTransactionNelEmission() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -312,5 +324,8 @@ void HttpTransactionChild::MaybeEmitNetworkErrorLog(
+     nsresult aStatus,
+     uint32_t aHttpStatusCode) {
++  if (ShouldSuppressTransactionNelEmission()) {
++    return;
++  }
+   if (NS_SUCCEEDED(aStatus)) {
+     return;
+   }

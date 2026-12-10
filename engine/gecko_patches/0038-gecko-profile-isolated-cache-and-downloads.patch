@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 38/38] netwerk/cache2 + downloads: isolate HTTP disk cache and downloads directory per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/cache2/CacheFileIOManager.cpp b/netwerk/cache2/CacheFileIOManager.cpp
+index 3000038..4000038 100644
+--- a/netwerk/cache2/CacheFileIOManager.cpp
++++ b/netwerk/cache2/CacheFileIOManager.cpp
+@@ -26,8 +26,28 @@
+ #include "CacheFileIOManager.h"
+ #include "nsIFile.h"
+ #include "nsDirectoryServiceDefs.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+ 
++namespace {
++
++nsAutoString SanitizePrismProfileSegment(std::string_view profileId) {
++  nsAutoCString clean;
++  for (const char ch : profileId) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      clean.Append(ch);
++    }
++  }
++  if (clean.IsEmpty()) {
++    clean.AssignLiteral("default");
++  }
++  return NS_ConvertUTF8toUTF16(clean);
++}
++
++}  // namespace
++
+ nsresult CacheFileIOManager::GetCacheDirectory(nsIFile** aResult) {
+   nsCOMPtr<nsIFile> dir;
+@@ -1480,6 +1500,19 @@ nsresult CacheFileIOManager::GetCacheDirectory(nsIFile** aResult) {
+   if (NS_FAILED(rv) || !dir) {
+     return rv;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->profile_id.empty()) {
++    const nsAutoString segment =
++        SanitizePrismProfileSegment(profile->profile_id);
++    rv = dir->Append(u"prism_profiles"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = dir->Append(segment);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = dir->Append(u"cache2"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    (void)dir->Create(nsIFile::DIRECTORY_TYPE, 0700);
++  }
+   dir.forget(aResult);
+   return NS_OK;
+ }
+diff --git a/toolkit/components/downloads/DownloadPlatform.cpp b/toolkit/components/downloads/DownloadPlatform.cpp
+index 3000138..4000138 100644
+--- a/toolkit/components/downloads/DownloadPlatform.cpp
++++ b/toolkit/components/downloads/DownloadPlatform.cpp
+@@ -22,6 +22,8 @@
+ #include "DownloadPlatform.h"
+ #include "nsIFile.h"
+ #include "nsDirectoryServiceDefs.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::downloads {
+ 
+@@ -184,6 +186,25 @@ nsresult DownloadPlatform::GetProfileDownloadDirectory(nsIFile** aResult) {
+   nsCOMPtr<nsIFile> downloadDir;
+   nsresult rv = GetDefaultDownloadDirectory(getter_AddRefs(downloadDir));
+   NS_ENSURE_SUCCESS(rv, rv);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->profile_id.empty()) {
++    nsAutoCString cleanId;
++    for (const char ch : profile->profile_id) {
++      if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++          (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++        cleanId.Append(ch);
++      }
++    }
++    if (cleanId.IsEmpty()) {
++      cleanId.AssignLiteral("default");
++    }
++    rv = downloadDir->Append(u"prism_profiles"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = downloadDir->Append(NS_ConvertUTF8toUTF16(cleanId));
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = downloadDir->Append(u"downloads"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    (void)downloadDir->Create(nsIFile::DIRECTORY_TYPE, 0700);
++  }
+   downloadDir.forget(aResult);
+   return NS_OK;
+ }

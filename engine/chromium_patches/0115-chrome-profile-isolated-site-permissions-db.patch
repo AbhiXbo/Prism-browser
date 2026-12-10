@@ -1,0 +1,66 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 115/115] chrome/profile: isolate site permissions HostContentSettingsMap and PermissionDecisionAutoBlocker storage paths per active Prism profile ID
+License: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/content_settings/host_content_settings_map_factory.cc b/chrome/browser/content_settings/host_content_settings_map_factory.cc
+index a0000d9..b0000d9 100644
+--- a/chrome/browser/content_settings/host_content_settings_map_factory.cc
++++ b/chrome/browser/content_settings/host_content_settings_map_factory.cc
+@@ -24,4 +24,7 @@
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
+ 
+ namespace {
+@@ -88,3 +91,18 @@ base::FilePath ResolveSitePermissionsDbDir(const base::FilePath& profile_path) {
+   base::FilePath permissions_dir = profile_path;
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    std::string safe_id;
++    safe_id.reserve(active->profile_id.size());
++    for (const unsigned char ch : active->profile_id) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    permissions_dir = permissions_dir.AppendASCII("prism_site_permissions")
++                          .AppendASCII(safe_id);
++    base::CreateDirectory(permissions_dir);
++  }
+   return permissions_dir;
+ }
+diff --git a/chrome/browser/permissions/permission_decision_auto_blocker_factory.cc b/chrome/browser/permissions/permission_decision_auto_blocker_factory.cc
+index a0000da..b0000da 100644
+--- a/chrome/browser/permissions/permission_decision_auto_blocker_factory.cc
++++ b/chrome/browser/permissions/permission_decision_auto_blocker_factory.cc
+@@ -20,4 +20,7 @@
+ #include "chrome/browser/permissions/permission_decision_auto_blocker_factory.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
+ 
+ namespace {
+@@ -74,3 +77,18 @@ base::FilePath ResolvePermissionAutoBlockerDir(
+   base::FilePath autoblocker_dir = profile_path;
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    std::string safe_id;
++    safe_id.reserve(active->profile_id.size());
++    for (const unsigned char ch : active->profile_id) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    autoblocker_dir = autoblocker_dir.AppendASCII("prism_permission_autoblocker")
++                          .AppendASCII(safe_id);
++    base::CreateDirectory(autoblocker_dir);
++  }
+   return autoblocker_dir;
+ }

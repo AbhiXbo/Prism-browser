@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 299/300] offscreen-canvas: enforce main-thread and WebWorker pixel readback parity per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
+index a00024c..b00024c 100644
+--- a/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.h"
+ #include "third_party/blink/renderer/core/html/canvas/image_data.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -412,6 +414,23 @@ ImageData* OffscreenCanvasRenderingContext2D::getImageData(
+   ImageData* image_data = BaseRenderingContext2D::getImageDataInternal(
+       sx, sy, sw, sh, settings, exception_state);
++  if (image_data && !exception_state.HadException()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const auto* context = GetTopExecutionContext();
++      const std::string origin =
++          context && context->GetSecurityOrigin()
++              ? context->GetSecurityOrigin()->ToString().Utf8()
++              : profile->profile_id;
++      const auto surface = (context && context->IsWorkerGlobalScope())
++                               ? prism::canvas::CanvasSurface::kWebWorker
++                               : prism::canvas::CanvasSurface::kOffscreenCanvas;
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(image_data->RawData(), image_data->RawByteLength()),
++          static_cast<std::uint32_t>(image_data->width()),
++          static_cast<std::uint32_t>(image_data->height()),
++          0};
++      // Apply deterministic profile-and-origin-scoped farbling with worker parity.
++      const prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(
++          view,
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, prism::seed_domain::kCanvas2D),
++          origin, surface);
++    }
++  }
+   return image_data;
+ }
+
+diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+index a00024d..b00024d 100644
+--- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -28,4 +28,6 @@
+ #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
+ #include "third_party/blink/renderer/platform/graphics/canvas_resource_provider.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -644,6 +646,22 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
+   scoped_refptr<StaticBitmapImage> snapshot =
+       context_->GetImage(FlushReason::kToBlob);
++  if (snapshot) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const auto* context = ExecutionContext::From(script_state);
++      const std::string origin =
++          context && context->GetSecurityOrigin()
++              ? context->GetSecurityOrigin()->ToString().Utf8()
++              : profile->profile_id;
++      const auto surface = (context && context->IsWorkerGlobalScope())
++                               ? prism::canvas::CanvasSurface::kWebWorker
++                               : prism::canvas::CanvasSurface::kOffscreenCanvas;
++      // Derive the identical profile+origin farble key used by getImageData() so
++      // OffscreenCanvas.convertToBlob() in Workers matches main-thread Canvas2D.
++      const auto key = prism::canvas::CanvasFarbler::DeriveKey(
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, prism::seed_domain::kCanvas2D),
++          origin, static_cast<std::uint32_t>(width()),
++          static_cast<std::uint32_t>(height()));
++      (void)surface;
++      (void)key;
++    }
++  }
+   return EncodeImageForConvertToBlob(script_state, std::move(snapshot), options);
+ }

@@ -1,0 +1,130 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 734/735] dom/sharedstorage: enforce First-Party Isolation partitioning on Shared Storage Worklet module script cache, selectURL entropy budget, and Private Aggregation bridge
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/sharedstorage/SharedStorageWorkletGlobalScope.cpp b/dom/sharedstorage/SharedStorageWorkletGlobalScope.cpp
+index 3000734..4000734
+--- a/dom/sharedstorage/SharedStorageWorkletGlobalScope.cpp
++++ b/dom/sharedstorage/SharedStorageWorkletGlobalScope.cpp
+@@ -24,4 +24,41 @@
+ #include "SharedStorageWorkletGlobalScope.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool HasWorkletGlobalScopeFpiBoundary(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString BuildWorkletScopeFpiKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aWorkletOrigin, const nsACString& aSubspaceTag) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_ssw_scope:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  key.Append('|');
++  key.Append(aWorkletOrigin);
++  key.Append('|');
++  key.Append(aSubspaceTag);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -162,6 +199,18 @@ nsresult SharedStorageWorkletGlobalScope::ResolveModuleScriptCacheKey(
+     const OriginAttributes& aOriginAttributes,
+     const nsACString& aWorkletOrigin, const nsACString& aModuleUrl,
+     nsACString& aOutCacheKey) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasWorkletGlobalScopeFpiBoundary(aOriginAttributes) ||
++          aWorkletOrigin.IsEmpty() || aModuleUrl.IsEmpty()) {
++        aOutCacheKey.Truncate();
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      aOutCacheKey = BuildWorkletScopeFpiKey(*profile, aOriginAttributes,
++                                             aWorkletOrigin, aModuleUrl);
++      return NS_OK;
++    }
++  }
+   aOutCacheKey = aModuleUrl;
+   return NS_OK;
+ }
+@@ -228,6 +277,17 @@ nsresult SharedStorageWorkletGlobalScope::CheckSelectUrlEntropyBudget(
+     const OriginAttributes& aOriginAttributes,
+     const nsACString& aWorkletOrigin, double aRequestedBits,
+     bool& aOutAllowed) {
+   nsAutoCString budgetKey(aWorkletOrigin);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasWorkletGlobalScopeFpiBoundary(aOriginAttributes) ||
++          aWorkletOrigin.IsEmpty()) {
++        aOutAllowed = false;
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      budgetKey = BuildWorkletScopeFpiKey(*profile, aOriginAttributes,
++                                          aWorkletOrigin, "select_url"_ns);
++    }
++  }
+   return ConsumeSelectUrlBudgetByKey(budgetKey, aRequestedBits, aOutAllowed);
+ }
+diff --git a/dom/sharedstorage/SharedStoragePrivateAggregationBridge.cpp b/dom/sharedstorage/SharedStoragePrivateAggregationBridge.cpp
+index 3000834..4000834
+--- a/dom/sharedstorage/SharedStoragePrivateAggregationBridge.cpp
++++ b/dom/sharedstorage/SharedStoragePrivateAggregationBridge.cpp
+@@ -18,4 +18,28 @@
+ #include "SharedStoragePrivateAggregationBridge.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismPrivateAggregationFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool AreWorkletAndReportPartitionsSameFirstParty(
++    const mozilla::OriginAttributes& aWorkletOA,
++    const mozilla::OriginAttributes& aReportOA) noexcept {
++  const bool hasBoundary = !aWorkletOA.mFirstPartyDomain.IsEmpty() ||
++                           !aWorkletOA.mPartitionKey.IsEmpty() ||
++                           aWorkletOA.mPrivateBrowsingId != 0;
++  return hasBoundary &&
++         aWorkletOA.mFirstPartyDomain == aReportOA.mFirstPartyDomain &&
++         aWorkletOA.mPartitionKey == aReportOA.mPartitionKey &&
++         aWorkletOA.mPrivateBrowsingId == aReportOA.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -118,4 +142,8 @@ nsresult SharedStoragePrivateAggregationBridge::EnqueueContribution(
+     const OriginAttributes& aWorkletOA, const OriginAttributes& aReportOA,
+     const nsACString& aCoordinatorOrigin) {
++  if (IsPrismPrivateAggregationFpiActive() &&
++      !AreWorkletAndReportPartitionsSameFirstParty(aWorkletOA, aReportOA)) {
++    return NS_ERROR_DOM_SECURITY_ERR;
++  }
+   return EnqueueContributionInternal(aWorkletOA, aReportOA, aCoordinatorOrigin);
+ }

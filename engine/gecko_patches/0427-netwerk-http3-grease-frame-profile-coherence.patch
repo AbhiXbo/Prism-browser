@@ -1,0 +1,111 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 427/430] netwerk/protocol/http: enforce active Prism profile coherence for HTTP/3 GREASE frame types and unidirectional stream settings identifiers
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Stream.cpp b/netwerk/protocol/http/Http3Stream.cpp
+index 3000427..4000427
+--- a/netwerk/protocol/http/Http3Stream.cpp
++++ b/netwerk/protocol/http/Http3Stream.cpp
+@@ -22,4 +22,37 @@
+ #include "Http3Stream.h"
+ #include "Http3Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr std::uint64_t kPrismHttp3GreaseFrameSalt = 0x48335F4752454153ULL;
++constexpr std::uint64_t kPrismHttp3GreaseModulo = 0x1F;
++constexpr std::uint64_t kPrismHttp3GreaseOffset = 0x21;
++
++std::uint64_t DerivePrismHttp3GreaseFrameType(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::uint64_t aStreamIndex) noexcept {
++  const std::uint64_t baseSeed =
++      aProfile.canvas_seed ^
++      (static_cast<std::uint64_t>(aProfile.os_family_enum) << 48);
++  const std::uint64_t derived =
++      prism::PrismProfileLoader::DeriveSubsystemSeed(
++          baseSeed, kPrismHttp3GreaseFrameSalt, aStreamIndex);
++  const std::uint64_t slot = derived % 256ULL;
++  return (kPrismHttp3GreaseModulo * slot) + kPrismHttp3GreaseOffset;
++}
++
++std::uint32_t DerivePrismHttp3GreasePayloadLength(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::uint64_t aStreamIndex) noexcept {
++  const std::uint64_t derived =
++      prism::PrismProfileLoader::DeriveSubsystemSeed(
++          aProfile.rects_seed, kPrismHttp3GreaseFrameSalt ^ 0xA5A5ULL,
++          aStreamIndex);
++  return static_cast<std::uint32_t>((derived % 8ULL) + 1ULL);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -318,4 +351,14 @@ nsresult Http3Stream::TryActivating() {
+   if (mSendState == PREPARING_HEADERS) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        const std::uint64_t greaseFrameType =
++            DerivePrismHttp3GreaseFrameType(*profile, mStreamId);
++        const std::uint32_t greasePayloadLen =
++            DerivePrismHttp3GreasePayloadLength(*profile, mStreamId);
++        mPrismGreaseFrameType = greaseFrameType;
++        mPrismGreasePayloadLength = greasePayloadLen;
++      }
++    }
+     mSendState = WAITING_DATA;
+   }
+   return NS_OK;
+diff --git a/netwerk/protocol/http/Http3Settings.cpp b/netwerk/protocol/http/Http3Settings.cpp
+index 3000527..4000527
+--- a/netwerk/protocol/http/Http3Settings.cpp
++++ b/netwerk/protocol/http/Http3Settings.cpp
+@@ -16,4 +16,31 @@
+ #include "Http3Settings.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr std::uint64_t kPrismHttp3GreaseSettingSalt = 0x48335F5345545447ULL;
++
++std::uint64_t DerivePrismHttp3GreaseSettingId(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::uint64_t baseSeed =
++      aProfile.audio_seed ^
++      (static_cast<std::uint64_t>(aProfile.os_family_enum) << 40);
++  const std::uint64_t derived =
++      prism::PrismProfileLoader::DeriveSubsystemSeed(
++          baseSeed, kPrismHttp3GreaseSettingSalt, 0);
++  return (0x1FULL * (derived % 128ULL)) + 0x21ULL;
++}
++
++std::uint64_t DerivePrismHttp3GreaseSettingValue(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::uint64_t derived =
++      prism::PrismProfileLoader::DeriveSubsystemSeed(
++          aProfile.canvas_seed, kPrismHttp3GreaseSettingSalt, 1);
++  return derived & 0x3FFFFFFFULL;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -94,3 +121,12 @@ void Http3Settings::AppendGreaseSetting(nsTArray<Http3Setting>& aSettings) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const std::uint64_t greaseId = DerivePrismHttp3GreaseSettingId(*profile);
++      const std::uint64_t greaseVal =
++          DerivePrismHttp3GreaseSettingValue(*profile);
++      aSettings.AppendElement(Http3Setting{greaseId, greaseVal});
++      return;
++    }
++  }
+   const uint64_t defaultGreaseId = 0x21;
+   aSettings.AppendElement(Http3Setting{defaultGreaseId, 0});
+ }

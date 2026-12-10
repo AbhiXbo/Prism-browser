@@ -1,0 +1,34 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 68/69] netwerk/protocol/http: enforce real-device HTTP/2 SETTINGS and connection WINDOW_UPDATE fingerprint
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http2Session.cpp b/netwerk/protocol/http/Http2Session.cpp
+index 3000069..4000069 100644
+--- a/netwerk/protocol/http/Http2Session.cpp
++++ b/netwerk/protocol/http/Http2Session.cpp
+@@ -32,4 +32,6 @@
+ #include "Http2Session.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace mozilla::net {
+@@ -512,5 +514,18 @@ void Http2Session::SendWindowUpdate(uint32_t aStreamID, uint32_t aDelta) {
+   if (!aDelta) {
+     return;
+   }
++  if (aStreamID == 0) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      prism::tls::ProfileSynthesisOptions opts;
++      opts.seed = profile->canvas_seed != 0 ? profile->canvas_seed
++                                            : 0x505249534d3638ULL;
++      const auto synthesized = prism::tls::SynthesizeChromiumProfile(opts);
++      if (synthesized.http2.connection_window_update > 0 &&
++          mSessionInitialWindowUpdateSent == false) {
++        aDelta = synthesized.http2.connection_window_update;
++        mSessionInitialWindowUpdateSent = true;
++      }
++    }
++  }
+   char* packet = EnsureOutputBuffer(kFrameHeaderBytes + 4);
+   CreateFrameHeader(packet, 4, FRAME_TYPE_WINDOW_UPDATE, 0, aStreamID);

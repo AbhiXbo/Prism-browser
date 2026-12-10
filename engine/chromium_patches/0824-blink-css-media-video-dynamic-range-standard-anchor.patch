@@ -1,0 +1,48 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 824/825] blink/css: anchor MediaValuesDynamic and MediaValuesCached VideoDynamicRange to standard SDR
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a000827..b000827
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -16,4 +16,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -188,2 +189,10 @@ mojom::blink::DynamicRange MediaValuesDynamic::GetVideoDynamicRange() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor dynamic MediaValues video-dynamic-range reporting to standard
++      // SDR so HDR video planes on the host display do not diverge across
++      // profiles.
++      return mojom::blink::DynamicRange::kStandard;
++    }
++  }
+   return CalculateVideoDynamicRange(frame_);
+ }
+
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a000828..b000828
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -164,2 +165,10 @@ mojom::blink::DynamicRange MediaValuesCached::GetVideoDynamicRange() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor cached MediaValues video-dynamic-range snapshot to standard SDR
++      // for consistent stylesheet media query evaluation across workers and
++      // frames.
++      return mojom::blink::DynamicRange::kStandard;
++    }
++  }
+   return data_.video_dynamic_range;
+ }

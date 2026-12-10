@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 353/355] dom/broadcastchannel + dom/storage: enforce storage-key isolation for BroadcastChannel
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/storage/StoragePrincipalHelper.cpp b/dom/storage/StoragePrincipalHelper.cpp
+index 3000353..4000353
+--- a/dom/storage/StoragePrincipalHelper.cpp
++++ b/dom/storage/StoragePrincipalHelper.cpp
+@@ -24,4 +24,35 @@
+ #include "mozilla/StoragePrincipalHelper.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoString BuildPrismBroadcastStorageKeyPartition(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoString key;
++  key.AssignLiteral(u"prism_bc_skey:");
++  key.Append(NS_ConvertUTF8toUTF16(nsDependentCSubstring(
++      aProfile.profile_id.data(), aProfile.profile_id.size())));
++  key.Append(u'|');
++  key.Append(aOriginAttributes.mFirstPartyDomain);
++  key.Append(u'|');
++  key.Append(aOriginAttributes.mPartitionKey);
++  return key;
++}
++
++bool HasPrismStorageKeyPrefix(
++    const nsAString& aPartitionKey,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  nsAutoString expectedPrefix;
++  expectedPrefix.AssignLiteral(u"prism_bc_skey:");
++  expectedPrefix.Append(NS_ConvertUTF8toUTF16(nsDependentCSubstring(
++      aProfile.profile_id.data(), aProfile.profile_id.size())));
++  expectedPrefix.Append(u'|');
++  return StringBeginsWith(aPartitionKey, expectedPrefix);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -318,6 +349,13 @@ nsresult StoragePrincipalHelper::PrepareEffectiveStoragePrincipalOriginAttributes(
+     nsIChannel* aChannel, OriginAttributes& aOriginAttributes) {
+   MOZ_ASSERT(aChannel);
+   nsresult rv = PrepareBaseStorageOriginAttributes(aChannel, aOriginAttributes);
+   NS_ENSURE_SUCCESS(rv, rv);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        !HasPrismStorageKeyPrefix(aOriginAttributes.mPartitionKey, *profile)) {
++      aOriginAttributes.mPartitionKey =
++          BuildPrismBroadcastStorageKeyPartition(*profile, aOriginAttributes);
++    }
++  }
+   return NS_OK;
+ }
+diff --git a/dom/broadcastchannel/BroadcastChannel.cpp b/dom/broadcastchannel/BroadcastChannel.cpp
+index 3000453..4000453
+--- a/dom/broadcastchannel/BroadcastChannel.cpp
++++ b/dom/broadcastchannel/BroadcastChannel.cpp
+@@ -30,4 +30,6 @@
+ #include "BroadcastChannel.h"
+ #include "mozilla/StoragePrincipalHelper.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace mozilla::dom {
+@@ -364,7 +366,21 @@ void BroadcastChannel::PostMessageData(
+     JSContext* aCx, JS::Handle<JS::Value> aMessage, ErrorResult& aRv) {
+   if (mState != StateActive) {
+     aRv.ThrowInvalidStateError("BroadcastChannel is closed");
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      nsAutoString expectedPrefix;
++      expectedPrefix.AssignLiteral(u"prism_bc_skey:");
++      expectedPrefix.Append(NS_ConvertUTF8toUTF16(nsDependentCSubstring(
++          profile->profile_id.data(), profile->profile_id.size())));
++      expectedPrefix.Append(u'|');
++      const OriginAttributes& oa = mPrincipalInfo.originAttributes();
++      if (!StringBeginsWith(oa.mPartitionKey, expectedPrefix)) {
++        aRv.ThrowSecurityError("BroadcastChannel storage-key partition mismatch");
++        return;
++      }
++    }
++  }
+   PostMessageInternal(aCx, aMessage, aRv);
+ }

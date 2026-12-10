@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 740/740] blink/fpi: enforce First-Party Isolation on FedCM IdP account_hint, login_hint, and accounts endpoint partition
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/webid/fedcm_accounts_fetcher.cc b/content/browser/webid/fedcm_accounts_fetcher.cc
+index a00073e..b00073e
+--- a/content/browser/webid/fedcm_accounts_fetcher.cc
++++ b/content/browser/webid/fedcm_accounts_fetcher.cc
+@@ -22,4 +22,6 @@
+ #include "content/browser/webid/fedcm_accounts_fetcher.h"
+ #include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -164,5 +166,24 @@ void FedCmAccountsFetcher::FilterAccountsWithLoginHint(
+     const std::string& login_hint,
+     std::vector<IdentityRequestAccountPtr>& accounts) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_fedcm_login_hint:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Enforce First-Party Isolation on FedCM login_hint / account_hint
++      // filtering: when the relying party top-level site differs from the
++      // IdP site (or is opaque), suppress hint-based account filtering so
++      // cross-site RPs cannot probe whether a specific account is signed in.
++      const net::SchemefulSite rp_site(
++          render_frame_host_->GetOutermostMainFrame()->GetLastCommittedOrigin());
++      const net::SchemefulSite idp_site(idp_config_url_);
++      if (rp_site.opaque() || idp_site.opaque() || rp_site != idp_site) {
++        accounts.clear();
++        return;
++      }
++    }
++  }
+   if (login_hint.empty()) {
+     return;
+   }
+@@ -192,5 +213,23 @@ void FedCmAccountsFetcher::FilterAccountsWithDomainHint(
+     const std::string& domain_hint,
+     std::vector<IdentityRequestAccountPtr>& accounts) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_fedcm_domain_hint:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Partition FedCM domain_hint account filtering under active Prism FPI:
++      // prevent cross-site relying parties from using domain_hint as an
++      // organizational membership oracle across IdP partitions.
++      const net::SchemefulSite rp_site(
++          render_frame_host_->GetOutermostMainFrame()->GetLastCommittedOrigin());
++      const net::SchemefulSite idp_site(idp_config_url_);
++      if (rp_site.opaque() || idp_site.opaque() || rp_site != idp_site) {
++        accounts.clear();
++        return;
++      }
++    }
++  }
+   if (domain_hint.empty()) {
+     return;
+   }
+
+diff --git a/content/browser/webid/idp_network_request_manager.cc b/content/browser/webid/idp_network_request_manager.cc
+index a00073f..b00073f
+--- a/content/browser/webid/idp_network_request_manager.cc
++++ b/content/browser/webid/idp_network_request_manager.cc
+@@ -30,4 +30,6 @@
+ #include "content/browser/webid/idp_network_request_manager.h"
+ #include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -1018,6 +1020,25 @@ void IdpNetworkRequestManager::SendAccountsRequest(
+     const GURL& accounts_url,
+     const std::string& client_id,
+     AccountsRequestCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_fedcm_accounts_fetch:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Enforce First-Party Isolation on FedCM IdP accounts endpoint fetches:
++      // block cross-site credentialed account-list lookups when the relying
++      // party top-level site does not match the IdP site partition.
++      const net::SchemefulSite rp_site(rp_origin_);
++      const net::SchemefulSite idp_site(accounts_url);
++      if (rp_site.opaque() || idp_site.opaque() || rp_site != idp_site) {
++        std::move(callback).Run(
++            {ParseStatus::kHttpNotFoundError, net::HTTP_FORBIDDEN},
++            std::vector<IdentityRequestAccountPtr>());
++        return;
++      }
++    }
++  }
+   std::unique_ptr<network::ResourceRequest> resource_request =
+       CreateCredentialedResourceRequest(
+           accounts_url, CredentialedResourceRequestType::kSendCookies);

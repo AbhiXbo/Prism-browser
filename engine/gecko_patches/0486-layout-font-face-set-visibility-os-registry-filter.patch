@@ -1,0 +1,110 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 486/490] layout/style + gfx/thebes: enforce Tor Font Visibility and bundled OS font registry filter in FontFaceSet and gfxPlatformFontList
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/FontFaceSetDocumentImpl.cpp b/layout/style/FontFaceSetDocumentImpl.cpp
+index 3000486..4000486
+--- a/layout/style/FontFaceSetDocumentImpl.cpp
++++ b/layout/style/FontFaceSetDocumentImpl.cpp
+@@ -24,4 +24,41 @@
+ #include "mozilla/dom/FontFaceSetDocumentImpl.h"
+ #include "mozilla/dom/FontFaceImpl.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] prism::fonts::TargetOS MapPrismFontVisibilityOs(
++    prism::OsFamily aFamily) noexcept {
++  switch (aFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return prism::fonts::TargetOS::kMacOS15Sequoia;
++    case prism::OsFamily::kLinux:
++      return prism::fonts::TargetOS::kUbuntuLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::fonts::TargetOS::kAndroid15;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return prism::fonts::TargetOS::kWindows11;
++  }
++}
++
++[[nodiscard]] bool IsFontVisibleInPrismRegistry(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aFamilyName) noexcept {
++  const auto targetOs = MapPrismFontVisibilityOs(aProfile.os_family_enum);
++  if (prism::fonts::IsGenericFontFamily(aFamilyName)) {
++    return true;
++  }
++  const std::string familyOwned(aFamilyName);
++  return prism::fonts::IsFontAllowed(targetOs, aFamilyName, false) &&
++         prism::fonts::IsFontAllowedInOsBundle(aProfile.os_family, familyOwned);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -418,7 +455,20 @@ already_AddRefed<gfxUserFontEntry>
+ FontFaceSetDocumentImpl::FindOrCreateUserFontEntryFromFontFace(
+     FontFaceImpl* aFontFace) {
+   if (!aFontFace) {
+     return nullptr;
+   }
++  if (!aFontFace->IsFromDocumentRule()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        nsAutoCString family;
++        aFontFace->GetFamilyName(family);
++        const std::string_view familyView(family.BeginReading(),
++                                          family.Length());
++        if (!IsFontVisibleInPrismRegistry(*profile, familyView)) {
++          return nullptr;
++        }
++      }
++    }
++  }
+   return FindOrCreateUserFontEntryFromFontFaceInternal(aFontFace);
+ }
+diff --git a/gfx/thebes/gfxPlatformFontList.cpp b/gfx/thebes/gfxPlatformFontList.cpp
+index 3000586..4000586
+--- a/gfx/thebes/gfxPlatformFontList.cpp
++++ b/gfx/thebes/gfxPlatformFontList.cpp
+@@ -36,4 +36,8 @@
+ #include "gfxPlatformFontList.h"
+ #include "gfxFontUtils.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
+ 
+ namespace mozilla {
+@@ -1420,3 +1424,24 @@ void gfxPlatformFontList::GetFontList(nsAtom* aLangGroup,
+                                       nsTArray<nsString>& aListOfFonts) {
+   CollectPlatformFontList(aLangGroup, aGenericFamily, aListOfFonts);
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const FontVisibility maxAllowedVisibility = FontVisibility::LangPack;
++      aListOfFonts.RemoveElementsBy([&](const nsString& aFamilyUtf16) {
++        NS_ConvertUTF16toUTF8 familyUtf8(aFamilyUtf16);
++        const std::string familyStr(familyUtf8.BeginReading(),
++                                    familyUtf8.Length());
++        const FontVisibility vis = LookupFontVisibility(familyUtf8);
++        if (vis > maxAllowedVisibility) {
++          return true;
++        }
++        return !prism::fonts::IsFontAllowedInOsBundle(profile->os_family,
++                                                      familyStr);
++      });
++      const std::size_t clampedCount =
++          prism::fonts::ClampExposedFontCount(aListOfFonts.Length());
++      if (aListOfFonts.Length() > clampedCount) {
++        aListOfFonts.TruncateLength(clampedCount);
++      }
++    }
++  }
+ }

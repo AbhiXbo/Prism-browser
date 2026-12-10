@@ -1,0 +1,142 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 772/775] dom/webgpu: enforce host-side WebGPUParent and Sampler maxAnisotropy clamp and LOD quantization under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/ipc/WebGPUParent.cpp b/dom/webgpu/ipc/WebGPUParent.cpp
+index 3000772..4000772
+--- a/dom/webgpu/ipc/WebGPUParent.cpp
++++ b/dom/webgpu/ipc/WebGPUParent.cpp
+@@ -34,4 +34,53 @@
+ #include "WebGPUParent.h"
+ #include "mozilla/webgpu/ffi/wgpu.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr uint16_t kPrismParentAnisotropyMin = 1u;
++constexpr uint16_t kPrismParentAnisotropyDesktopMax = 16u;
++constexpr uint16_t kPrismParentAnisotropyMobileMax = 8u;
++constexpr float kPrismParentLodMin = 0.0f;
++constexpr float kPrismParentLodMax = 32.0f;
++constexpr float kPrismParentLodGrid = 16.0f;
++
++[[nodiscard]] bool ResolvePrismParentAnisotropyLimit(
++    uint16_t& aOutLimit) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      switch (profile->os_family_enum) {
++        case prism::OsFamily::kAndroid:
++        case prism::OsFamily::kIOS:
++          aOutLimit = kPrismParentAnisotropyMobileMax;
++          return true;
++        case prism::OsFamily::kWindows:
++        case prism::OsFamily::kMacOS:
++        case prism::OsFamily::kLinux:
++        case prism::OsFamily::kUnknown:
++        default:
++          aOutLimit = kPrismParentAnisotropyDesktopMax;
++          return true;
++      }
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismSamplerLod(float aLod,
++                                            float aFallback) noexcept {
++  if (!std::isfinite(aLod)) {
++    return aFallback;
++  }
++  const float clamped =
++      std::clamp(aLod, kPrismParentLodMin, kPrismParentLodMax);
++  const float snapped =
++      std::nearbyintf(clamped * kPrismParentLodGrid) / kPrismParentLodGrid;
++  return std::clamp(snapped, kPrismParentLodMin, kPrismParentLodMax);
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -914,7 +963,26 @@ ipc::IPCResult WebGPUParent::RecvDeviceCreateSampler(
+     RawId aDeviceId, RawId aSamplerId,
+     const ffi::WGPUSamplerDescriptor& aDesc) {
+   ffi::WGPUSamplerDescriptor sanitized = aDesc;
++  uint16_t maxAnisotropyLimit = kPrismParentAnisotropyDesktopMax;
++  if (ResolvePrismParentAnisotropyLimit(maxAnisotropyLimit)) {
++    const bool allLinearFilters =
++        sanitized.mag_filter == ffi::WGPUFilterMode_Linear &&
++        sanitized.min_filter == ffi::WGPUFilterMode_Linear &&
++        sanitized.mipmap_filter == ffi::WGPUFilterMode_Linear;
++    if (!allLinearFilters) {
++      sanitized.anisotropy_clamp = kPrismParentAnisotropyMin;
++    } else {
++      sanitized.anisotropy_clamp = std::clamp<uint16_t>(
++          sanitized.anisotropy_clamp, kPrismParentAnisotropyMin,
++          maxAnisotropyLimit);
++    }
++    sanitized.lod_min_clamp =
++        QuantizePrismSamplerLod(sanitized.lod_min_clamp, kPrismParentLodMin);
++    sanitized.lod_max_clamp = std::max(
++        sanitized.lod_min_clamp,
++        QuantizePrismSamplerLod(sanitized.lod_max_clamp, kPrismParentLodMax));
++  }
+   ffi::wgpu_server_device_create_sampler(mContext.get(), aDeviceId, aSamplerId,
+                                          &sanitized);
+   return IPC_OK();
+ }
+diff --git a/dom/webgpu/Sampler.cpp b/dom/webgpu/Sampler.cpp
+index 3000872..4000872
+--- a/dom/webgpu/Sampler.cpp
++++ b/dom/webgpu/Sampler.cpp
+@@ -16,4 +16,30 @@
+ #include "Sampler.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint16_t kPrismSamplerStateMinAnisotropy = 1u;
++constexpr uint16_t kPrismSamplerStateDesktopMax = 16u;
++constexpr uint16_t kPrismSamplerStateMobileMax = 8u;
++
++[[nodiscard]] bool ResolvePrismSamplerStateCap(uint16_t& aOutCap) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS) {
++        aOutCap = kPrismSamplerStateMobileMax;
++      } else {
++        aOutCap = kPrismSamplerStateDesktopMax;
++      }
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -44,4 +70,16 @@ uint16_t Sampler::ResolveEffectiveAnisotropy(
+     const dom::GPUSamplerDescriptor& aDesc) noexcept {
+   uint16_t requested = aDesc.mMaxAnisotropy;
++  uint16_t cap = kPrismSamplerStateDesktopMax;
++  if (ResolvePrismSamplerStateCap(cap)) {
++    const bool linearFiltering =
++        aDesc.mMagFilter == dom::GPUFilterMode::Linear &&
++        aDesc.mMinFilter == dom::GPUFilterMode::Linear &&
++        aDesc.mMipmapFilter == dom::GPUMipmapFilterMode::Linear;
++    if (!linearFiltering) {
++      return kPrismSamplerStateMinAnisotropy;
++    }
++    requested = std::clamp<uint16_t>(
++        requested, kPrismSamplerStateMinAnisotropy, cap);
++  }
+   return requested;
+ }

@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 314/315] dom/pressure: enforce profile coherence for Compute Pressure observer sampling quantum and state quantization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/pressure/PressureObserver.cpp b/dom/pressure/PressureObserver.cpp
+index 3000314..4000314
+--- a/dom/pressure/PressureObserver.cpp
++++ b/dom/pressure/PressureObserver.cpp
+@@ -18,4 +18,30 @@
+ #include "PressureObserver.h"
+ #include "mozilla/dom/PressureObserverBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kMinDesktopSampleIntervalMs = 1000U;
++constexpr uint32_t kMinMobileSampleIntervalMs = 1500U;
++constexpr uint32_t kMaxSampleIntervalMs = 60000U;
++constexpr uint32_t kSampleIntervalQuantumMs = 250U;
++
++uint32_t ResolvePrismCoherentSampleIntervalMs(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint32_t aRequestedIntervalMs) noexcept {
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  const uint32_t minInterval =
++      isMobile ? kMinMobileSampleIntervalMs : kMinDesktopSampleIntervalMs;
++  const uint32_t clamped = std::clamp<uint32_t>(
++      aRequestedIntervalMs, minInterval, kMaxSampleIntervalMs);
++  return ((clamped + kSampleIntervalQuantumMs - 1U) / kSampleIntervalQuantumMs) *
++         kSampleIntervalQuantumMs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -126,4 +152,7 @@ already_AddRefed<Promise> PressureObserver::Observe(
+   uint32_t sampleIntervalMs = aOptions.mSampleInterval;
+   MOZ_ASSERT(sampleIntervalMs > 0);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    sampleIntervalMs = ResolvePrismCoherentSampleIntervalMs(*profile, sampleIntervalMs);
++  }
+   return StartCoherentPressureSampling(aSource, sampleIntervalMs);
+ }
+diff --git a/dom/pressure/PressureManager.cpp b/dom/pressure/PressureManager.cpp
+index 3000414..4000414
+--- a/dom/pressure/PressureManager.cpp
++++ b/dom/pressure/PressureManager.cpp
+@@ -20,4 +20,6 @@
+ #include "PressureManager.h"
+ #include "PressureObserver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::dom {
+@@ -174,4 +176,14 @@ nsresult PressureManager::RegisterProfilePressureSource(
+   nsAutoCString observerScope(aOriginKey);
+   MOZ_ASSERT(!observerScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      std::string scoped("prism_compute_pressure:");
++      scoped.append(profile->profile_id);
++      scoped.push_back('|');
++      scoped.append(observerScope.BeginReading(),
++                    observerScope.Length());
++      observerScope.Assign(scoped.data(), scoped.size());
++    }
++  }
+   return BindPressureObserverPartition(observerScope, aSource, aObserver);
+ }

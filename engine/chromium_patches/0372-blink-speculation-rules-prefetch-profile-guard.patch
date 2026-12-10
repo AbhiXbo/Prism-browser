@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 372/375] blink/speculation_rules: enforce per-profile and cross-site isolation guards on speculation rules prefetch candidates
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+index a000373..b000373 100644
+--- a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
++++ b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -418,5 +420,23 @@ void DocumentSpeculationRules::UpdateSpeculationCandidates() {
+   DCHECK_NE(pending_update_state_, PendingUpdateState::kNoUpdate);
+   pending_update_state_ = PendingUpdateState::kNoUpdate;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string speculation_scope =
++          "prism_speculation_rules_prefetch:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)speculation_scope;
++      Document& document = *GetSupplementable();
++      const SecurityOrigin* origin =
++          document.GetExecutionContext()
++              ? document.GetExecutionContext()->GetSecurityOrigin()
++              : nullptr;
++      // Suppress speculative prefetch candidate emission for opaque origins or
++      // when proxy-isolated profiles disallow background speculative fetches.
++      if (!origin || origin->IsOpaque() || profile->socks5_auth.enabled) {
++        return;
++      }
++    }
++  }
+ 
+   mojom::blink::SpeculationHost* host = GetHost();
+   if (!host) {
+diff --git a/content/browser/preloading/prefetch/prefetch_document_manager.cc b/content/browser/preloading/prefetch/prefetch_document_manager.cc
+index a000374..b000374 100644
+--- a/content/browser/preloading/prefetch/prefetch_document_manager.cc
++++ b/content/browser/preloading/prefetch/prefetch_document_manager.cc
+@@ -22,4 +22,7 @@
+ #include "content/browser/preloading/prefetch/prefetch_document_manager.h"
+ #include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
+ 
+ namespace content {
+@@ -164,6 +167,29 @@ void PrefetchDocumentManager::ProcessCandidates(
+     std::vector<blink::mojom::SpeculationCandidatePtr>& candidates) {
+   // Filter out candidates that can be handled by |PrefetchService| and
+   // determine the type of prefetch required.
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string prefetch_mgr_scope =
++          "prism_prefetch_document_guard:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)prefetch_mgr_scope;
++      const url::Origin& referring_origin =
++          render_frame_host().GetLastCommittedOrigin();
++      const net::SchemefulSite referring_site(referring_origin);
++      // Drop opaque or cross-site speculation-rules prefetch candidates so
++      // speculative requests cannot leak cookies or network state across sites.
++      std::erase_if(
++          candidates,
++          [&](const blink::mojom::SpeculationCandidatePtr& candidate) {
++            if (!candidate || referring_origin.opaque()) {
++              return true;
++            }
++            const net::SchemefulSite candidate_site(candidate->url);
++            return candidate_site.opaque() || candidate_site != referring_site;
++          });
++    }
++  }
++
+   const url::Origin& referring_origin =
+       render_frame_host().GetLastCommittedOrigin();
+   std::vector<std::pair<GURL, PrefetchType>> prefetches_to_start;

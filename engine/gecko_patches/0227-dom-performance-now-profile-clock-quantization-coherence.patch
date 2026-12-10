@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 227/230] dom/performance: enforce performance.now profile clock quantization coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/Performance.cpp b/dom/performance/Performance.cpp
+index 3000227..4000227
+--- a/dom/performance/Performance.cpp
++++ b/dom/performance/Performance.cpp
+@@ -34,4 +34,35 @@
+ #include "Performance.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++prism::timing::TimingConfig BuildPrismPerformanceClockConfig(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  prism::timing::TimingConfig cfg;
++  const uint64_t baseSeed =
++      aProfile.rects_seed != 0
++          ? aProfile.rects_seed
++          : (aProfile.canvas_seed != 0 ? aProfile.canvas_seed
++                                       : 0x505249534D323237ULL);
++  cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      baseSeed, prism::seed_domain::kClientRects, 227u);
++  cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      baseSeed, prism::seed_domain::kClientRects, 1227u);
++  const bool isMobile = (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                         aProfile.os_family_enum == prism::OsFamily::kIOS);
++  cfg.perf_quantum_ms = isMobile ? 0.2 : 0.1;
++  cfg.perf_max_jitter_ms = isMobile ? 0.05 : 0.025;
++  cfg.preserve_zero_origin = true;
++  return cfg;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -412,5 +443,16 @@ DOMHighResTimeStamp Performance::Now() const {
+   const double rawMs = NowUnclamped();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!std::isfinite(rawMs) || rawMs <= 0.0) {
++      return 0.0;
++    }
++    const auto cfg = BuildPrismPerformanceClockConfig(*profile);
++    const prism::timing::MonotonicTimingClamper clamper(cfg);
++    const double quantized = clamper.EvaluatePerformanceNowMs(rawMs);
++    return std::max(0.0, quantized);
++  }
+   return nsRFPService::ReduceTimePrecisionAsMSecs(
+       rawMs, GetRandomTimelineSeed(), GetRTPCallerType());
+ }
+diff --git a/dom/performance/PerformanceWorker.cpp b/dom/performance/PerformanceWorker.cpp
+index 3000327..4000327
+--- a/dom/performance/PerformanceWorker.cpp
++++ b/dom/performance/PerformanceWorker.cpp
+@@ -22,4 +22,9 @@
+ #include "PerformanceWorker.h"
+ #include "mozilla/dom/WorkerPrivate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -94,5 +99,26 @@ DOMHighResTimeStamp PerformanceWorker::Now() const {
+   const double rawMs = NowUnclamped();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!std::isfinite(rawMs) || rawMs <= 0.0) {
++      return 0.0;
++    }
++    prism::timing::TimingConfig cfg;
++    const uint64_t baseSeed =
++        profile->rects_seed != 0
++            ? profile->rects_seed
++            : (profile->canvas_seed != 0 ? profile->canvas_seed
++                                         : 0x505249534D323237ULL);
++    cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        baseSeed, prism::seed_domain::kClientRects, 227u);
++    cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        baseSeed, prism::seed_domain::kClientRects, 1227u);
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    cfg.perf_quantum_ms = isMobile ? 0.2 : 0.1;
++    cfg.perf_max_jitter_ms = isMobile ? 0.05 : 0.025;
++    cfg.preserve_zero_origin = true;
++    const prism::timing::MonotonicTimingClamper clamper(cfg);
++    return std::max(0.0, clamper.EvaluatePerformanceNowMs(rawMs));
++  }
+   return NowInternal();
+ }

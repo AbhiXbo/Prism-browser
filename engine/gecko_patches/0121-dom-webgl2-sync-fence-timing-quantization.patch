@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 121/125] dom/canvas: quantize WebGL2 sync fence clientWaitSync timeout and status timing per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLSync.cpp b/dom/canvas/WebGLSync.cpp
+index 3000121..4000121 100644
+--- a/dom/canvas/WebGLSync.cpp
++++ b/dom/canvas/WebGLSync.cpp
+@@ -18,4 +18,34 @@
+ #include "WebGLSync.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismMaxSyncTimeoutNs = 1000000000ULL;
++constexpr uint64_t kPrismSyncQuantumNs = 100000ULL;
++
++uint64_t QuantizePrismSyncTimeoutNs(uint64_t aTimeoutNs, uint64_t aCanvasSeed) {
++  if (aTimeoutNs == 0ULL) {
++    return 0ULL;
++  }
++  const uint64_t clamped = std::min(aTimeoutNs, kPrismMaxSyncTimeoutNs);
++  const uint64_t rounded =
++      ((clamped + kPrismSyncQuantumNs - 1ULL) / kPrismSyncQuantumNs) *
++      kPrismSyncQuantumNs;
++  const uint64_t jitterSteps = (aCanvasSeed & 0x3ULL);
++  return std::min(rounded + jitterSteps * kPrismSyncQuantumNs,
++                  kPrismMaxSyncTimeoutNs);
++}
++
++GLenum NormalizePrismSyncWaitStatus(GLenum aStatus) {
++  if (aStatus == LOCAL_GL_CONDITION_SATISFIED) {
++    return LOCAL_GL_ALREADY_SIGNALED;
++  }
++  return aStatus;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -94,5 +124,12 @@ GLenum WebGLSync::ClientWaitSync(GLbitfield aFlags, uint64_t aTimeoutNs) {
+   if (mContext->IsContextLost()) {
+     return LOCAL_GL_WAIT_FAILED;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t quantizedTimeout =
++        QuantizePrismSyncTimeoutNs(aTimeoutNs, profile->canvas_seed);
++    const GLenum rawStatus =
++        ClientWaitSyncInternal(aFlags, quantizedTimeout);
++    return NormalizePrismSyncWaitStatus(rawStatus);
++  }
+   return ClientWaitSyncInternal(aFlags, aTimeoutNs);
+ }
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000221..4000221 100644
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -36,4 +36,7 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLSync.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -3410,5 +3413,20 @@ GLenum ClientWebGLContext::ClientWaitSync(const WebGLSync& aSync,
+   if (IsContextLost()) {
+     return LOCAL_GL_WAIT_FAILED;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    constexpr uint64_t kMaxTimeoutNs = 1000000000ULL;
++    constexpr uint64_t kQuantumNs = 100000ULL;
++    const GLbitfield sanitizedFlags =
++        aFlags & LOCAL_GL_SYNC_FLUSH_COMMANDS_BIT;
++    const uint64_t effectiveTimeout =
++        aTimeoutNs == 0ULL
++            ? 0ULL
++            : std::min(((std::min(aTimeoutNs, kMaxTimeoutNs) + kQuantumNs -
++                         1ULL) /
++                        kQuantumNs) *
++                           kQuantumNs,
++                       kMaxTimeoutNs);
++    return ClientWaitSyncInternal(aSync, sanitizedFlags, effectiveTimeout);
++  }
+   return ClientWaitSyncInternal(aSync, aFlags, aTimeoutNs);
+ }

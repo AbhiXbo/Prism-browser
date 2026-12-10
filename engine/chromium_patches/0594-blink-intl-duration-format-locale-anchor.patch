@@ -1,0 +1,75 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 594/595] blink+v8/intl: align Intl.DurationFormat unit style defaults and numberingSystem with Prism locale anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-duration-format.cc b/v8/src/objects/js-duration-format.cc
+index a000597..b000597
+--- a/v8/src/objects/js-duration-format.cc
++++ b/v8/src/objects/js-duration-format.cc
+@@ -20,4 +20,7 @@
+ #include "src/objects/js-duration-format.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <memory>
++#include <string>
+ 
+ namespace v8 {
+@@ -264,7 +267,29 @@ MaybeDirectHandle<JSDurationFormat> JSDurationFormat::New(
+   // Resolve requested locales against available ICU locales.
+   std::vector<std::string> requested_locales;
+   MAYBE_ASSIGN_RETURN_ON_EXCEPTION_VALUE(
+       isolate, requested_locales,
+       Intl::CanonicalizeLocaleList(isolate, locales),
+       MaybeDirectHandle<JSDurationFormat>());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // When no explicit locale is requested, seed Intl.DurationFormat with
++      // the active Prism profile locale so default unit styles (short/narrow/
++      // digital) and numberingSystem resolution match the locale anchor rather
++      // than leaking host OS ICU defaults.
++      if (requested_locales.empty()) {
++        requested_locales.push_back(profile->locale);
++      }
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale anchored_icu =
++          icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++      if (U_SUCCESS(status) && !anchored_icu.isBogus()) {
++        std::unique_ptr<icu::NumberingSystem> ns(
++            icu::NumberingSystem::createInstance(anchored_icu, status));
++        if (U_SUCCESS(status) && ns && ns->getName() &&
++            requested_locales[0].find("-u-") == std::string::npos) {
++          requested_locales[0] += std::string("-u-nu-") + ns->getName();
++        }
++      }
++    }
++  }
+   Intl::MatcherOption matcher;
+
+diff --git a/third_party/blink/renderer/platform/text/locale_icu.cc b/third_party/blink/renderer/platform/text/locale_icu.cc
+index a000598..b000598
+--- a/third_party/blink/renderer/platform/text/locale_icu.cc
++++ b/third_party/blink/renderer/platform/text/locale_icu.cc
+@@ -32,4 +32,6 @@
+ #include "third_party/blink/renderer/platform/text/locale_icu.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -118,6 +120,15 @@ LocaleICU::LocaleICU(const char* locale)
+     : locale_(locale),
+       did_create_decimal_format_(false),
+       did_create_short_date_format_(false) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Keep Blink ICU locale initialization coherent with the active Prism
++      // locale anchor when no explicit locale override was passed.
++      if (locale_.empty() || locale_ == "und") {
++        locale_ = profile->locale;
++      }
++    }
++  }
+ }
+ 
+ std::unique_ptr<Locale> Locale::Create(const String& locale) {

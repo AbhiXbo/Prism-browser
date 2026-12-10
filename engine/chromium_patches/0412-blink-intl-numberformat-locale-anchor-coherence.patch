@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 412/415] blink/text: anchor Blink ICU Locale and numeric formatting defaults to active Prism profile locale
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/text/platform_locale.cc b/third_party/blink/renderer/platform/text/platform_locale.cc
+index a00031c..b00031c
+--- a/third_party/blink/renderer/platform/text/platform_locale.cc
++++ b/third_party/blink/renderer/platform/text/platform_locale.cc
+@@ -20,4 +20,5 @@
+ #include "third_party/blink/renderer/platform/text/platform_locale.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -42,4 +43,16 @@ std::unique_ptr<Locale> Locale::Create(const String& locale) {
+   String normalized_locale = locale;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor empty or host-default locale requests to the active Prism
++      // profile locale for Intl.NumberFormat and Blink numeric coherence.
++      if (normalized_locale.empty() ||
++          EqualIgnoringASCIICase(normalized_locale, "default") ||
++          EqualIgnoringASCIICase(normalized_locale, "und")) {
++        normalized_locale = String::FromUTF8(profile->locale.c_str(),
++                                             profile->locale.size());
++      }
++    }
++  }
+   if (normalized_locale.empty()) {
+     normalized_locale = DefaultLanguage();
+   }
+diff --git a/third_party/blink/renderer/platform/text/locale_icu.cc b/third_party/blink/renderer/platform/text/locale_icu.cc
+index a00031d..b00031d
+--- a/third_party/blink/renderer/platform/text/locale_icu.cc
++++ b/third_party/blink/renderer/platform/text/locale_icu.cc
+@@ -24,4 +24,5 @@
+ #include "third_party/blink/renderer/platform/text/locale_icu.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -68,6 +69,15 @@ LocaleICU::LocaleICU(const char* locale)
+     : locale_(locale),
+       number_format_(nullptr),
+       did_create_decimal_format_(false) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Prevent host OS ICU locale bleed when constructing default numeric
++      // formatters inside Blink under an active Prism profile.
++      if (locale_.empty() || locale_ == "und") {
++        locale_ = profile->locale;
++      }
++    }
++  }
+ }
+ 
+ void LocaleICU::InitializeLocaleData() {
+@@ -122,6 +132,15 @@ bool LocaleICU::InitializeNumberFormat() {
+   if (did_create_decimal_format_) {
+     return number_format_ != nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Ensure ICU number symbols (decimal/grouping separators and numbering
++      // digits) resolve strictly against the anchored Prism profile locale.
++      if (locale_.empty() || locale_ == "default") {
++        locale_ = profile->locale;
++      }
++    }
++  }
+   did_create_decimal_format_ = true;
+   UErrorCode status = U_ZERO_ERROR;
+   number_format_ = unum_open(UNUM_DECIMAL, nullptr, 0, locale_.c_str(),

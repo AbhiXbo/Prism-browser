@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 485/485] dom/media/mediasession: coarsen MediaSession position state timestamps and playback rate under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/mediasession/MediaSession.cpp b/dom/media/mediasession/MediaSession.cpp
+index 3000485..4000485
+--- a/dom/media/mediasession/MediaSession.cpp
++++ b/dom/media/mediasession/MediaSession.cpp
+@@ -26,4 +26,41 @@
+ #include "mozilla/dom/MediaSession.h"
+ #include "mozilla/dom/MediaMetadata.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismPositionQuantumSec = 1.0;
++constexpr double kPrismPlaybackRateStep = 0.25;
++constexpr double kPrismMinPlaybackRate = 0.25;
++constexpr double kPrismMaxPlaybackRate = 4.0;
++
++[[nodiscard]] bool ShouldCoarsenMediaPositionState() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismMediaSeconds(double aSeconds) noexcept {
++  if (!std::isfinite(aSeconds) || aSeconds <= 0.0) {
++    return 0.0;
++  }
++  return std::floor(aSeconds / kPrismPositionQuantumSec) *
++         kPrismPositionQuantumSec;
++}
++
++[[nodiscard]] double CoarsenPrismPlaybackRate(double aRate) noexcept {
++  if (!std::isfinite(aRate) || aRate <= 0.0) {
++    return 1.0;
++  }
++  const double clamped =
++      std::clamp(aRate, kPrismMinPlaybackRate, kPrismMaxPlaybackRate);
++  return std::nearbyint(clamped / kPrismPlaybackRateStep) *
++         kPrismPlaybackRateStep;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -240,4 +277,23 @@ void MediaSession::SetPositionState(const MediaPositionState& aState,
+                                     ErrorResult& aRv) {
+   MediaPositionState sanitized = aState;
++  if (ShouldCoarsenMediaPositionState()) {
++    if (sanitized.mDuration.WasPassed() &&
++        std::isfinite(sanitized.mDuration.Value())) {
++      sanitized.mDuration.Value() =
++          CoarsenPrismMediaSeconds(sanitized.mDuration.Value());
++    }
++    if (sanitized.mPosition.WasPassed()) {
++      double pos = CoarsenPrismMediaSeconds(sanitized.mPosition.Value());
++      if (sanitized.mDuration.WasPassed() &&
++          std::isfinite(sanitized.mDuration.Value())) {
++        pos = std::min(pos, sanitized.mDuration.Value());
++      }
++      sanitized.mPosition.Value() = pos;
++    }
++    if (sanitized.mPlaybackRate.WasPassed()) {
++      sanitized.mPlaybackRate.Value() =
++          CoarsenPrismPlaybackRate(sanitized.mPlaybackRate.Value());
++    }
++  }
+   UpdatePositionStateInternal(sanitized, aRv);
+ }
+diff --git a/dom/media/mediasession/MediaSessionController.cpp b/dom/media/mediasession/MediaSessionController.cpp
+index 3000585..4000585
+--- a/dom/media/mediasession/MediaSessionController.cpp
++++ b/dom/media/mediasession/MediaSessionController.cpp
+@@ -22,4 +22,7 @@
+ #include "mozilla/dom/MediaSessionController.h"
+ #include "mozilla/dom/MediaSessionIPCUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace mozilla::dom {
+@@ -164,4 +167,17 @@ void MediaSessionController::UpdatePositionState(
+     const Maybe<PositionState>& aState) {
+   Maybe<PositionState> outgoing = aState;
++  if (outgoing.isSome()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        if (std::isfinite(outgoing->mDuration) && outgoing->mDuration > 0.0) {
++          outgoing->mDuration = std::floor(outgoing->mDuration);
++        }
++        if (std::isfinite(outgoing->mLastReportedPlaybackPosition)) {
++          outgoing->mLastReportedPlaybackPosition = std::max(
++              0.0, std::floor(outgoing->mLastReportedPlaybackPosition));
++        }
++      }
++    }
++  }
+   NotifyPositionStateChanged(outgoing);
+ }

@@ -1,0 +1,61 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 83/84] netwerk/protocol/http: enforce frozen minor-version User-Agent coherence with active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/nsHttpHandler.cpp b/netwerk/protocol/http/nsHttpHandler.cpp
+index 3000083..4000083 100644
+--- a/netwerk/protocol/http/nsHttpHandler.cpp
++++ b/netwerk/protocol/http/nsHttpHandler.cpp
+@@ -52,4 +52,38 @@
+ #include "nsHttpHandler.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++std::string FreezeGeckoMinorVersionToken(std::string_view ua,
++                                         std::string_view prefix) {
++  std::string out(ua);
++  const size_t pos = out.find(prefix);
++  if (pos == std::string::npos) {
++    return out;
++  }
++  const size_t verStart = pos + prefix.size();
++  const size_t dot1 = out.find('.', verStart);
++  if (dot1 == std::string::npos) {
++    return out;
++  }
++  size_t verEnd = dot1 + 1;
++  while (verEnd < out.size() &&
++         ((out[verEnd] >= '0' && out[verEnd] <= '9') || out[verEnd] == '.')) {
++    ++verEnd;
++  }
++  out.replace(dot1, verEnd - dot1, ".0");
++  return out;
++}
++
++std::string BuildFrozenPrismUserAgent(std::string_view rawUa) {
++  std::string normalized = FreezeGeckoMinorVersionToken(rawUa, "rv:");
++  normalized = FreezeGeckoMinorVersionToken(normalized, "Firefox/");
++  return normalized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1140,6 +1174,13 @@ nsresult nsHttpHandler::GetUserAgent(nsACString& value) {
+   if (mUserAgentIsDirty) {
+     BuildUserAgent();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->user_agent.empty()) {
++    const std::string frozenUa =
++        BuildFrozenPrismUserAgent(profile->user_agent);
++    value.Assign(frozenUa.data(), frozenUa.size());
++    return NS_OK;
++  }
+   value = mUserAgent;
+   return NS_OK;
+ }

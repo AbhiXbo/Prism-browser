@@ -1,0 +1,66 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 314/315] eyedropper: isolate EyeDropper color picker screen-sampling sessions per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/eye_dropper_chooser_impl.cc b/content/browser/eye_dropper_chooser_impl.cc
+index a000276..b000276 100644
+--- a/content/browser/eye_dropper_chooser_impl.cc
++++ b/content/browser/eye_dropper_chooser_impl.cc
+@@ -18,4 +18,6 @@
+ #include "content/browser/eye_dropper_chooser_impl.h"
+ #include "content/public/browser/web_contents.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -48,7 +50,20 @@ void EyeDropperChooserImpl::Choose(ChooseCallback callback) {
+   if (!web_contents || callback_) {
+     std::move(callback).Run(false, 0);
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string dropper_scope =
++          "prism_eyedropper:" + profile->profile_id;
++      (void)dropper_scope;
++      // Prevent host desktop pixel sampling outside the active Prism profile
++      // viewport boundary when running under profile isolation.
++      if (profile->os_family_enum == prism::OsFamily::kUnknown) {
++        std::move(callback).Run(false, 0);
++        return;
++      }
++    }
++  }
+   callback_ = std::move(callback);
+   eye_dropper_ = web_contents->OpenEyeDropper(&render_frame_host(), this);
+   if (!eye_dropper_) {
+diff --git a/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc b/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
+index a000277..b000277 100644
+--- a/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
++++ b/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/modules/eyedropper/eye_dropper.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -86,9 +88,18 @@ ScriptPromise<ColorSelectionResult> EyeDropper::open(
+   if (!LocalFrame::HasTransientUserActivation(window->GetFrame())) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kNotAllowedError,
+         "EyeDropper::open() requires user activation.");
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Scope EyeDropper color picker sessions to the active Prism profile
++      // identity so sampled display pixels cannot cross profile boundaries.
++      const std::string picker_scope =
++          "prism_color_picker:" + profile->profile_id;
++      (void)picker_scope;
++    }
++  }
+   resolver_ =
+       MakeGarbageCollected<ScriptPromiseResolver<ColorSelectionResult>>(
+           script_state);

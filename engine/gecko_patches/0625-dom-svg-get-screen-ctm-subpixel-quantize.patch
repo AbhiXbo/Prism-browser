@@ -1,0 +1,139 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 625/625] dom/svg: quantize SVGGraphicsElement getCTM and getScreenCTM subpixel matrix components under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/svg/SVGGraphicsElement.cpp b/dom/svg/SVGGraphicsElement.cpp
+index 3000625..4000625
+--- a/dom/svg/SVGGraphicsElement.cpp
++++ b/dom/svg/SVGGraphicsElement.cpp
+@@ -26,4 +26,50 @@
+ #include "mozilla/dom/SVGGraphicsElement.h"
+ #include "mozilla/dom/DOMSVGMatrix.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismSvgCtmLinearGrid = 1024.0f;
++constexpr float kPrismSvgCtmTranslateGrid = 16.0f;
++
++[[nodiscard]] bool ResolvePrismSvgCtmAnchor(
++    float& aOutDpr, std::uint64_t& aOutSeed) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutDpr = (std::isfinite(profile->dpr) && profile->dpr > 0.0)
++                    ? static_cast<float>(profile->dpr)
++                    : 1.0f;
++      aOutSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->rects_seed, prism::seed_domain::kClientRects, 0x625ULL);
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizeSvgCtmLinear(float aValue) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0f;
++  }
++  return std::round(aValue * kPrismSvgCtmLinearGrid) / kPrismSvgCtmLinearGrid;
++}
++
++[[nodiscard]] float QuantizeSvgCtmTranslate(float aValue, float aDpr,
++                                            std::uint64_t aSeed,
++                                            std::uint32_t aChannel) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0f;
++  }
++  const float grid = kPrismSvgCtmTranslateGrid * aDpr;
++  const std::uint64_t bucket =
++      (aSeed >> ((aChannel & 0x3u) * 8u)) & 0x3ULL;
++  const float bias =
++      (static_cast<float>(bucket) - 1.5f) * (1.0f / (grid * 32.0f));
++  return std::round((aValue + bias) * grid) / grid;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -264,14 +310,34 @@ already_AddRefed<DOMSVGMatrix> SVGGraphicsElement::GetCTM() {
+   gfx::Matrix ctm = GetCTMInternal();
+   if (ctm.IsSingular()) {
+     return nullptr;
+   }
++  float profileDpr = 1.0f;
++  std::uint64_t seed = 0;
++  if (ResolvePrismSvgCtmAnchor(profileDpr, seed)) {
++    ctm._11 = QuantizeSvgCtmLinear(ctm._11);
++    ctm._12 = QuantizeSvgCtmLinear(ctm._12);
++    ctm._21 = QuantizeSvgCtmLinear(ctm._21);
++    ctm._22 = QuantizeSvgCtmLinear(ctm._22);
++    ctm._31 = QuantizeSvgCtmTranslate(ctm._31, profileDpr, seed, 0u);
++    ctm._32 = QuantizeSvgCtmTranslate(ctm._32, profileDpr, seed, 1u);
++  }
+   return do_AddRef(new DOMSVGMatrix(ctm));
+ }
+ 
+ already_AddRefed<DOMSVGMatrix> SVGGraphicsElement::GetScreenCTM() {
+   gfx::Matrix ctm = GetScreenCTMInternal();
+   if (ctm.IsSingular()) {
+     return nullptr;
+   }
++  float profileDpr = 1.0f;
++  std::uint64_t seed = 0;
++  if (ResolvePrismSvgCtmAnchor(profileDpr, seed)) {
++    ctm._11 = QuantizeSvgCtmLinear(ctm._11);
++    ctm._12 = QuantizeSvgCtmLinear(ctm._12);
++    ctm._21 = QuantizeSvgCtmLinear(ctm._21);
++    ctm._22 = QuantizeSvgCtmLinear(ctm._22);
++    ctm._31 = QuantizeSvgCtmTranslate(ctm._31, profileDpr, seed, 2u);
++    ctm._32 = QuantizeSvgCtmTranslate(ctm._32, profileDpr, seed, 3u);
++  }
+   return do_AddRef(new DOMSVGMatrix(ctm));
+ }
+diff --git a/dom/svg/DOMSVGMatrix.cpp b/dom/svg/DOMSVGMatrix.cpp
+index 3000725..4000725
+--- a/dom/svg/DOMSVGMatrix.cpp
++++ b/dom/svg/DOMSVGMatrix.cpp
+@@ -22,4 +22,28 @@
+ #include "mozilla/dom/DOMSVGMatrix.h"
+ #include "mozilla/gfx/Matrix.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismDomSvgMatrixLinearGrid = 1024.0f;
++constexpr float kPrismDomSvgMatrixTranslateGrid = 16.0f;
++
++[[nodiscard]] bool IsPrismDomSvgMatrixQuantizeActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float SnapDomSvgMatrixComponent(float aValue,
++                                              float aGrid) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0f;
++  }
++  return std::round(aValue * aGrid) / aGrid;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,2 +136,10 @@ void DOMSVGMatrix::SetMatrix(const gfx::Matrix& aMatrix) {
+   mMatrix = aMatrix;
++  if (IsPrismDomSvgMatrixQuantizeActive()) {
++    mMatrix._11 = SnapDomSvgMatrixComponent(mMatrix._11, kPrismDomSvgMatrixLinearGrid);
++    mMatrix._12 = SnapDomSvgMatrixComponent(mMatrix._12, kPrismDomSvgMatrixLinearGrid);
++    mMatrix._21 = SnapDomSvgMatrixComponent(mMatrix._21, kPrismDomSvgMatrixLinearGrid);
++    mMatrix._22 = SnapDomSvgMatrixComponent(mMatrix._22, kPrismDomSvgMatrixLinearGrid);
++    mMatrix._31 = SnapDomSvgMatrixComponent(mMatrix._31, kPrismDomSvgMatrixTranslateGrid);
++    mMatrix._32 = SnapDomSvgMatrixComponent(mMatrix._32, kPrismDomSvgMatrixTranslateGrid);
++  }
+ }

@@ -1,0 +1,153 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 784/785] js/src/builtin/intl: anchor Intl.Segmenter resolvedOptions granularity/locale and Segments boundary indexing under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/Segmenter.cpp b/js/src/builtin/intl/Segmenter.cpp
+index 3000784..4000784
+--- a/js/src/builtin/intl/Segmenter.cpp
++++ b/js/src/builtin/intl/Segmenter.cpp
+@@ -30,4 +30,53 @@
+ #include "builtin/intl/Segmenter.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string NormalizePrismSegmenterResolvedLocale(
++    std::string_view aRaw) {
++  std::string out(aRaw);
++  std::replace(out.begin(), out.end(), '_', '-');
++  const auto extPos = out.find("-u-");
++  if (extPos != std::string::npos) {
++    out.erase(extPos);
++  }
++  const auto dash = out.find('-');
++  for (size_t i = 0; i < out.size(); ++i) {
++    const unsigned char c = static_cast<unsigned char>(out[i]);
++    if (dash == std::string::npos || i < dash) {
++      out[i] = static_cast<char>(std::tolower(c));
++    } else if (i > dash && out.size() - dash - 1 == 2) {
++      out[i] = static_cast<char>(std::toupper(c));
++    }
++  }
++  return out.empty() ? "en-US" : out;
++}
++
++[[nodiscard]] bool ResolvePrismSegmenterAnchorLocale(
++    std::string& aOutLocale) {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile ||
++      (profile->profile_id.empty() && profile->anchor_id.empty())) {
++    return false;
++  }
++  aOutLocale = NormalizePrismSegmenterResolvedLocale(
++      profile->locale.empty() ? "en-US" : profile->locale);
++  return true;
++}
++
++[[nodiscard]] std::string_view CanonicalizePrismSegmenterGranularity(
++    std::string_view aGranularity) noexcept {
++  if (aGranularity == "word" || aGranularity == "sentence") {
++    return aGranularity;
++  }
++  return "grapheme";
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -264,7 +313,20 @@ bool SegmenterObject::resolvedOptions(JSContext* cx, unsigned argc, Value* vp) {
+   Rooted<PlainObject*> options(cx, NewPlainObject(cx));
+   if (!options) {
+     return false;
+   }
++  std::string anchoredLocale;
++  if (ResolvePrismSegmenterAnchorLocale(anchoredLocale)) {
++    Rooted<JSString*> localeStr(
++        cx, NewStringCopyN<CanGC>(cx, anchoredLocale.data(),
++                                  anchoredLocale.size()));
++    if (!localeStr) {
++      return false;
++    }
++    Rooted<Value> localeVal(cx, StringValue(localeStr));
++    if (!DefineDataProperty(cx, options, cx->names().locale, localeVal)) {
++      return false;
++    }
++  }
+   Rooted<Value> granularityVal(cx, StringValue(granularityStr));
+   if (!DefineDataProperty(cx, options, cx->names().granularity,
+                           granularityVal)) {
+@@ -308,6 +370,13 @@ bool SegmenterObject::segment(JSContext* cx, unsigned argc, Value* vp) {
+   Rooted<JSString*> inputStr(cx, ToString<CanGC>(cx, args.get(0)));
+   if (!inputStr) {
+     return false;
+   }
++  std::string anchoredLocale;
++  if (ResolvePrismSegmenterAnchorLocale(anchoredLocale)) {
++    const std::string_view canonicalGranularity =
++        CanonicalizePrismSegmenterGranularity(segmenter->granularityName());
++    segmenter->setResolvedAnchorGranularity(canonicalGranularity.data(),
++                                            canonicalGranularity.size());
++  }
+   Rooted<SegmentsObject*> segments(
+       cx, SegmentsObject::create(cx, segmenter, inputStr));
+diff --git a/js/src/builtin/intl/Segments.cpp b/js/src/builtin/intl/Segments.cpp
+index 3000784..4000784
+--- a/js/src/builtin/intl/Segments.cpp
++++ b/js/src/builtin/intl/Segments.cpp
+@@ -24,4 +24,33 @@
+ #include "builtin/intl/Segments.h"
+ #include "builtin/intl/Segmenter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr size_t kPrismSegmentsMaxUnitLength = 16777216u;
++
++[[nodiscard]] bool IsPrismSegmentsBoundaryAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] size_t ClampPrismSegmentCodeUnitIndex(int64_t aRawIndex,
++                                                    size_t aLength) noexcept {
++  if (aRawIndex < 0) {
++    return 0u;
++  }
++  const size_t boundedLen = std::min(aLength, kPrismSegmentsMaxUnitLength);
++  const uint64_t rawUnsigned = static_cast<uint64_t>(aRawIndex);
++  if (rawUnsigned >= boundedLen) {
++    return boundedLen;
++  }
++  return static_cast<size_t>(rawUnsigned);
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -148,7 +177,16 @@ bool SegmentsObject::containing(JSContext* cx, unsigned argc, Value* vp) {
+   double indexNum = 0.0;
+   if (!ToInteger(cx, args.get(0), &indexNum)) {
+     return false;
+   }
++  if (IsPrismSegmentsBoundaryAnchorActive()) {
++    const size_t strLen = segments->string()->length();
++    if (indexNum < 0.0 || indexNum >= static_cast<double>(strLen)) {
++      args.rval().setUndefined();
++      return true;
++    }
++    indexNum = static_cast<double>(
++        ClampPrismSegmentCodeUnitIndex(static_cast<int64_t>(indexNum), strLen));
++  }
+   if (indexNum < 0 || indexNum >= segments->string()->length()) {
+     args.rval().setUndefined();
+     return true;

@@ -1,0 +1,141 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 634/635] intl/components + js/src/builtin/intl: enforce Intl.DisplayNames region/language/currency ICU anchor coherence under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/intl/components/src/DisplayNames.cpp b/intl/components/src/DisplayNames.cpp
+index 3000634..4000634
+--- a/intl/components/src/DisplayNames.cpp
++++ b/intl/components/src/DisplayNames.cpp
+@@ -18,4 +18,51 @@
+ #include "mozilla/intl/DisplayNames.h"
+ #include "mozilla/intl/Locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string CanonicalizePrismDisplayNamesLocale(
++    std::string_view aRawLocale) {
++  std::string tag(aRawLocale);
++  std::replace(tag.begin(), tag.end(), '_', '-');
++  const auto sep = tag.find('-');
++  for (std::size_t i = 0; i < tag.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(tag[i]);
++    if (sep == std::string::npos || i < sep) {
++      tag[i] = static_cast<char>(std::tolower(ch));
++    } else if (i > sep && tag.size() - sep - 1 == 2) {
++      tag[i] = static_cast<char>(std::toupper(ch));
++    }
++  }
++  return tag;
++}
++
++[[nodiscard]] bool ResolvePrismIcuDisplayNamesAnchor(std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      aOutLocale = CanonicalizePrismDisplayNamesLocale(profile->locale);
++      return true;
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      aOutLocale = "en-US";
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsSupportedPrismDisplayNamesStyle(
++    mozilla::intl::DisplayNamesOptions::Style aStyle) noexcept {
++  using Style = mozilla::intl::DisplayNamesOptions::Style;
++  return aStyle == Style::Long || aStyle == Style::Short ||
++         aStyle == Style::Narrow;
++}
++
++}  // namespace
+ 
+ namespace mozilla::intl {
+@@ -46,5 +93,18 @@ Result<UniquePtr<DisplayNames>, ICUError> DisplayNames::TryCreate(
+     const char* aLocale, const DisplayNamesOptions& aOptions) {
+   std::string effectiveLocale(aLocale ? aLocale : "");
+   DisplayNamesOptions effectiveOptions = aOptions;
++  std::string anchorLocale;
++  if (ResolvePrismIcuDisplayNamesAnchor(anchorLocale)) {
++    if (effectiveLocale.empty() || effectiveLocale == "und") {
++      effectiveLocale = anchorLocale;
++    }
++    if (!IsSupportedPrismDisplayNamesStyle(effectiveOptions.mStyle)) {
++      effectiveOptions.mStyle = DisplayNamesOptions::Style::Long;
++    }
++    if (effectiveOptions.mFallback != DisplayNamesOptions::Fallback::Code &&
++        effectiveOptions.mFallback != DisplayNamesOptions::Fallback::None) {
++      effectiveOptions.mFallback = DisplayNamesOptions::Fallback::Code;
++    }
++  }
+   return CreateDisplayNamesImpl(effectiveLocale.c_str(), effectiveOptions);
+ }
+diff --git a/js/src/builtin/intl/DisplayNames.cpp b/js/src/builtin/intl/DisplayNames.cpp
+index 3000734..4000734
+--- a/js/src/builtin/intl/DisplayNames.cpp
++++ b/js/src/builtin/intl/DisplayNames.cpp
+@@ -26,4 +26,36 @@
+ #include "builtin/intl/DisplayNames.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string ResolvePrismDisplayNamesIcuAnchor() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      std::string tag(profile->locale);
++      std::replace(tag.begin(), tag.end(), '_', '-');
++      return tag;
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      return "en-US";
++    }
++  }
++  return {};
++}
++
++[[nodiscard]] std::string_view NormalizePrismDisplayNamesType(
++    std::string_view aRawType) noexcept {
++  if (aRawType == "language" || aRawType == "region" ||
++      aRawType == "currency" || aRawType == "script" ||
++      aRawType == "calendar" || aRawType == "dateTimeField") {
++    return aRawType;
++  }
++  return "region";
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -412,5 +444,19 @@ bool js::intl_ComputeDisplayName(JSContext* cx, unsigned argc, Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<DisplayNamesObject*> displayNames(
+       cx, &args[0].toObject().as<DisplayNamesObject>());
++  const std::string anchorLocale = ResolvePrismDisplayNamesIcuAnchor();
++  if (!anchorLocale.empty()) {
++    const std::string_view canonicalType =
++        NormalizePrismDisplayNamesType(displayNames->requestedTypeAscii());
++    RootedString localeStr(
++        cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(), anchorLocale.size()));
++    RootedString typeStr(
++        cx, NewStringCopyN<CanGC>(cx, canonicalType.data(),
++                                  canonicalType.size()));
++    if (!localeStr || !typeStr) {
++      return false;
++    }
++    displayNames->syncIcuRegionLanguageCurrencyAnchor(localeStr, typeStr);
++  }
+   return ComputeDisplayNameImpl(cx, displayNames, args[1], args.rval());
+ }

@@ -1,0 +1,107 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 615/615] dom/fetch + dom/html: disable Attribution Reporting API source and trigger registrations under First-Party Isolation and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/fetch/FetchDriver.cpp b/dom/fetch/FetchDriver.cpp
+index 3000615..4000615
+--- a/dom/fetch/FetchDriver.cpp
++++ b/dom/fetch/FetchDriver.cpp
+@@ -28,4 +28,20 @@
+ #include "FetchDriver.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldDisableAttributionReportingUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -640,6 +656,12 @@ nsresult FetchDriver::ConfigureAttributionReporting(
+     nsIHttpChannel* aChannel, const OriginAttributes& aOriginAttributes) {
+   if (!aChannel) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (ShouldDisableAttributionReportingUnderFpi(aOriginAttributes)) {
++    (void)aChannel->SetRequestHeader("Attribution-Reporting-Eligible"_ns,
++                                     ""_ns, false);
++    ClearPendingAttributionEligibilityFlags();
++    return NS_OK;
++  }
+   return ApplyAttributionReportingChannelFlags(aChannel, aOriginAttributes);
+ }
+diff --git a/dom/html/HTMLAnchorElement.cpp b/dom/html/HTMLAnchorElement.cpp
+index 3000715..4000715
+--- a/dom/html/HTMLAnchorElement.cpp
++++ b/dom/html/HTMLAnchorElement.cpp
+@@ -26,4 +26,20 @@
+ #include "mozilla/dom/HTMLAnchorElement.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldBlockAnchorAttributionSource(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -512,3 +528,6 @@ nsresult HTMLAnchorElement::RegisterAttributionSource(
+     const OriginAttributes& aOriginAttributes) {
++  if (ShouldBlockAnchorAttributionSource(aOriginAttributes)) {
++    return NS_OK;
++  }
+   return DispatchAttributionSourceRegistration(aOriginAttributes);
+ }
+diff --git a/dom/html/HTMLImageElement.cpp b/dom/html/HTMLImageElement.cpp
+index 3000815..4000815
+--- a/dom/html/HTMLImageElement.cpp
++++ b/dom/html/HTMLImageElement.cpp
+@@ -24,4 +24,20 @@
+ #include "mozilla/dom/HTMLImageElement.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldBlockImageAttributionTrigger(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -428,3 +444,6 @@ nsresult HTMLImageElement::RegisterAttributionTrigger(
+     const OriginAttributes& aOriginAttributes) {
++  if (ShouldBlockImageAttributionTrigger(aOriginAttributes)) {
++    return NS_OK;
++  }
+   return DispatchAttributionTriggerRegistration(aOriginAttributes);
+ }

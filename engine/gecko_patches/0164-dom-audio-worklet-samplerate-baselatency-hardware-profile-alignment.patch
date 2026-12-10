@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 164/165] dom/media/webaudio: align AudioWorklet sampleRate and AudioContext baseLatency with active hardware profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/AudioWorkletGlobalScope.cpp b/dom/media/webaudio/AudioWorkletGlobalScope.cpp
+index 3000164..4000164
+--- a/dom/media/webaudio/AudioWorkletGlobalScope.cpp
++++ b/dom/media/webaudio/AudioWorkletGlobalScope.cpp
+@@ -24,4 +24,22 @@
+ #include "AudioWorkletGlobalScope.h"
+ #include "AudioNodeEngine.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++float ResolvePrismWorkletSampleRate(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return 44100.0f;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    default:
++      return 48000.0f;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -162,4 +180,9 @@ float AudioWorkletGlobalScope::SampleRate() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismWorkletSampleRate(*profile);
++  }
+   return mSampleRate;
+ }
+diff --git a/dom/media/webaudio/AudioContext.cpp b/dom/media/webaudio/AudioContext.cpp
+index 3000264..4000264
+--- a/dom/media/webaudio/AudioContext.cpp
++++ b/dom/media/webaudio/AudioContext.cpp
+@@ -32,4 +32,33 @@
+ #include "AudioContext.h"
+ #include "AudioDestinationNode.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++struct PrismAudioHardwareProfile {
++  float sample_rate;
++  double base_latency_sec;
++};
++
++PrismAudioHardwareProfile ResolvePrismAudioHardwareProfile(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      return PrismAudioHardwareProfile{44100.0f, 256.0 / 44100.0};
++    case prism::OsFamily::kIOS:
++      return PrismAudioHardwareProfile{44100.0f, 512.0 / 44100.0};
++    case prism::OsFamily::kAndroid:
++      return PrismAudioHardwareProfile{48000.0f, 960.0 / 48000.0};
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kLinux:
++    default:
++      return PrismAudioHardwareProfile{48000.0f, 480.0 / 48000.0};
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -410,4 +439,9 @@ float AudioContext::SampleRate() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismAudioHardwareProfile(*profile).sample_rate;
++  }
+   return mSampleRate;
+ }
+@@ -432,4 +466,9 @@ double AudioContext::BaseLatency() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismAudioHardwareProfile(*profile).base_latency_sec;
++  }
+   return mBaseLatency;
+ }

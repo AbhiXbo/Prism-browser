@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 754/755] blink/fpi: enforce First-Party Isolation on Speculation-Rules HTTP header prefetch loading and navigation prefetch interceptor serving
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/speculation_rules/speculation_rules_header.cc b/third_party/blink/renderer/core/speculation_rules/speculation_rules_header.cc
+index a000757..b000757
+--- a/third_party/blink/renderer/core/speculation_rules/speculation_rules_header.cc
++++ b/third_party/blink/renderer/core/speculation_rules/speculation_rules_header.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/core/speculation_rules/speculation_rules_header.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -112,4 +114,27 @@ void SpeculationRulesHeader::StartFetches() {
+   for (const auto& url : urls_) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        const std::string header_scope =
++            "prism_fpi_speculation_rules_header:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        (void)header_scope;
++        // Partition HTTP Speculation-Rules header prefetch fetches strictly
++        // to first-party outermost main frames: skip cross-site or opaque
++        // rule-set URLs before issuing any background fetch.
++        if (!window_ || !window_->GetFrame() ||
++            !window_->GetFrame()->IsOutermostMainFrame() ||
++            !window_->GetSecurityOrigin() ||
++            window_->GetSecurityOrigin()->IsOpaque()) {
++          continue;
++        }
++        scoped_refptr<const SecurityOrigin> rule_origin =
++            SecurityOrigin::Create(url);
++        if (!rule_origin || rule_origin->IsOpaque() ||
++            !window_->GetSecurityOrigin()->IsSameSiteWith(rule_origin.get())) {
++          continue;
++        }
++      }
++    }
+     ResourceRequest request(url);
+     request.SetRequestContext(mojom::blink::RequestContextType::SPECULATION_RULES);
+     request.SetFetchPriorityHint(mojom::blink::FetchPriorityHint::kLow);
+
+diff --git a/content/browser/preloading/prefetch/prefetch_url_loader_interceptor.cc b/content/browser/preloading/prefetch/prefetch_url_loader_interceptor.cc
+index a000758..b000758
+--- a/content/browser/preloading/prefetch/prefetch_url_loader_interceptor.cc
++++ b/content/browser/preloading/prefetch/prefetch_url_loader_interceptor.cc
+@@ -24,4 +24,7 @@
+ #include "content/browser/preloading/prefetch/prefetch_url_loader_interceptor.h"
+ #include "content/browser/preloading/prefetch/prefetch_container.h"
++#include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -148,11 +151,31 @@ void PrefetchURLLoaderInterceptor::OnGotPrefetchToServe(
+     base::TimeTicks prefetch_match_start_time,
+     const network::ResourceRequest& tentative_resource_request,
+     NavigationLoaderInterceptor::LoaderCallback callback,
+     PrefetchContainer::Reader reader) {
+   if (!reader) {
+     std::move(callback).Run({});
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string intercept_scope =
++          "prism_fpi_prefetch_interceptor_serve:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)intercept_scope;
++      // Enforce strict First-Party Isolation at navigation-time prefetch
++      // serving: refuse to serve a prefetched response if the navigation
++      // target crosses the prefetch's referring first-party site or uses an
++      // opaque isolation boundary.
++      const net::SchemefulSite referring_site(
++          reader.GetPrefetchContainer()->GetReferringOrigin());
++      const net::SchemefulSite navigation_site(tentative_resource_request.url);
++      if (referring_site.opaque() || navigation_site.opaque() ||
++          referring_site != navigation_site) {
++        std::move(callback).Run({});
++        return;
++      }
++    }
++  }
+   auto request_handler = reader.CreateRequestHandler();
+   if (!request_handler) {
+     std::move(callback).Run({});

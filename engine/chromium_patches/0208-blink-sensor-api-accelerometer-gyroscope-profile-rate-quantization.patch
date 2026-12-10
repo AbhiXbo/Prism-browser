@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 208/210] blink/sensor+services: enforce Accelerometer and Gyroscope profile sampling rate quantization
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/sensor/sensor.cc b/third_party/blink/renderer/modules/sensor/sensor.cc
+index a000194..b000194 100644
+--- a/third_party/blink/renderer/modules/sensor/sensor.cc
++++ b/third_party/blink/renderer/modules/sensor/sensor.cc
+@@ -20,4 +20,8 @@
+ #include "third_party/blink/renderer/modules/sensor/sensor.h"
+ #include "third_party/blink/renderer/modules/sensor/sensor_proxy.h"
++#include <algorithm>
++#include <cmath>
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace blink {
+@@ -214,4 +218,23 @@ device::mojom::blink::SensorConfigurationPtr Sensor::CreateSensorConfig() {
+   auto result = device::mojom::blink::SensorConfiguration::New();
+   double frequency = frequency_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    cfg.os_platform = is_mobile ? prism::sensors::OsPlatform::kAndroid
++                                : prism::sensors::OsPlatform::kWindows;
++    prism::sensors::PrismSensorPermissionApi sensor_api(cfg);
++    if (!sensor_api.IsSensorExposed(
++            prism::sensors::SensorType::kAccelerometer) &&
++        !sensor_api.IsSensorExposed(prism::sensors::SensorType::kGyroscope)) {
++      frequency = 0.0;
++    } else {
++      constexpr double kMaxQuantizedHz = 10.0;
++      frequency = std::floor(std::min(frequency, kMaxQuantizedHz));
++    }
++  }
+   result->frequency = frequency;
+   return result;
+diff --git a/services/device/generic_sensor/platform_sensor.cc b/services/device/generic_sensor/platform_sensor.cc
+index a000195..b000195 100644
+--- a/services/device/generic_sensor/platform_sensor.cc
++++ b/services/device/generic_sensor/platform_sensor.cc
+@@ -16,4 +16,8 @@
+ #include "services/device/generic_sensor/platform_sensor.h"
+ #include "services/device/generic_sensor/platform_sensor_provider.h"
++#include <algorithm>
++#include <cmath>
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace device {
+@@ -94,4 +98,24 @@ bool PlatformSensor::StartListening(Client* client,
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  PlatformSensorConfiguration effective_config = config;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    cfg.os_platform = is_mobile ? prism::sensors::OsPlatform::kAndroid
++                                : prism::sensors::OsPlatform::kWindows;
++    prism::sensors::PrismSensorPermissionApi sensor_api(cfg);
++    if (!sensor_api.IsSensorExposed(
++            prism::sensors::SensorType::kAccelerometer) &&
++        !sensor_api.IsSensorExposed(prism::sensors::SensorType::kGyroscope)) {
++      return false;
++    }
++    constexpr double kMaxQuantizedHz = 10.0;
++    effective_config.set_frequency(
++        std::floor(std::min(config.frequency(), kMaxQuantizedHz)));
++  }
+-  if (!CheckSensorConfiguration(config)) {
++  if (!CheckSensorConfiguration(effective_config)) {
+     return false;
+   }

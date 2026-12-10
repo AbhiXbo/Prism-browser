@@ -1,0 +1,5 @@
+import("//prism/build/args/common.gni")
+target_os = "mac"
+target_cpu = "arm64"
+use_lld = true
+is_clang = true

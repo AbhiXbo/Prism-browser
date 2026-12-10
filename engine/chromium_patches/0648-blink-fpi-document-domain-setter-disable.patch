@@ -1,0 +1,65 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 648/650] blink/dom: disable document.domain origin-agent-cluster relaxation under Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index a00064a..b00064a
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -42,4 +42,6 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -6312,6 +6314,20 @@ void Document::setDomain(const String& new_domain,
+                          ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_document_domain_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable document.domain origin-agent-cluster relaxation under Prism
++      // FPI so subdomains cannot widen Same-Origin Policy script access.
++      exception_state.ThrowSecurityError(
++          "Relaxing the same-origin policy by setting 'document.domain' is "
++          "disabled under Prism First-Party Isolation.");
++      return;
++    }
++  }
+   if (IsSandboxed(network::mojom::blink::WebSandboxFlags::kDocumentDomain)) {
+     exception_state.ThrowSecurityError(
+         "Assignment is forbidden for sandboxed iframes.");
+     return;
+   }
+
+diff --git a/third_party/blink/renderer/platform/weborigin/security_origin.cc b/third_party/blink/renderer/platform/weborigin/security_origin.cc
+index a00064b..b00064b
+--- a/third_party/blink/renderer/platform/weborigin/security_origin.cc
++++ b/third_party/blink/renderer/platform/weborigin/security_origin.cc
+@@ -28,4 +28,6 @@
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -494,4 +496,15 @@ void SecurityOrigin::SetDomainFromDOM(const String& new_domain) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_security_origin_domain_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Defense-in-depth: prevent DOM domain relaxation from mutating
++      // SecurityOrigin::domain_ or setting domain_was_set_in_dom_ under FPI.
++      return;
++    }
++  }
+   DCHECK(domain_was_set_in_dom_ || domain_ == host_);
+   domain_ = new_domain;
+   domain_was_set_in_dom_ = true;
+ }

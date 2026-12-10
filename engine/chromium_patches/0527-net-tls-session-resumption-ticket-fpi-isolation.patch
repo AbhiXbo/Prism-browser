@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 527/530] net/tls: enforce strict FPI partitioning on TLS 1.3 session resumption tickets and PSK cache keys
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index a000528..b000528
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -36,4 +36,7 @@
+ #include "net/socket/ssl_client_socket_impl.h"
+ #include "net/ssl/ssl_client_session_cache.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -1372,7 +1375,36 @@ SSLClientSessionCache::Key SSLClientSocketImpl::GetSessionCacheKey(
+     bool* is_partitioned) const {
+   SSLClientSessionCache::Key key;
+   key.server = host_and_port_;
+   key.dest_ip_addr = std::nullopt;
+   key.network_anonymization_key = ssl_config_.network_anonymization_key;
+   key.privacy_mode = ssl_config_.privacy_mode;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce strict First-Party Isolation on TLS 1.3 resumption ticket and
++      // PSK cache keys by binding the key to the active Prism profile, anchor,
++      // and a non-empty, non-transient NetworkAnonymizationKey.
++      const bool nak_partitioned =
++          !key.network_anonymization_key.IsEmpty() &&
++          !key.network_anonymization_key.IsTransient();
++      if (is_partitioned != nullptr) {
++        *is_partitioned = nak_partitioned;
++      }
++      if (!nak_partitioned) {
++        // Force a transient per-handshake key so unpartitioned requests never
++        // store or resume TLS 1.3 PSK session tickets across sites.
++        key.network_anonymization_key =
++            NetworkAnonymizationKey::CreateTransient();
++      }
++      const std::string scoped_host =
++          "prism_psk:" + profile->profile_id + "|" + profile->anchor_id + "|" +
++          key.network_anonymization_key.ToDebugString() + "|" +
++          key.server.host();
++      key.server = HostPortPair(scoped_host, key.server.port());
++      // Disable TLS 1.3 0-RTT early data across unpartitioned or transient
++      // FPI keys to prevent replay/tracking via PSK binder correlation.
++      if (!nak_partitioned && ssl_) {
++        SSL_set_early_data_enabled(ssl_.get(), 0);
++      }
++    }
++  }
+   return key;
+
+diff --git a/net/ssl/ssl_client_context.cc b/net/ssl/ssl_client_context.cc
+index a000529..b000529
+--- a/net/ssl/ssl_client_context.cc
++++ b/net/ssl/ssl_client_context.cc
+@@ -18,4 +18,7 @@
+ #include "net/ssl/ssl_client_context.h"
+ #include "net/ssl/ssl_client_session_cache.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -94,9 +97,36 @@ void SSLClientContext::ClearClientSessionCache() {
+   if (ssl_client_session_cache_) {
+     ssl_client_session_cache_->Flush();
+   }
+ }
+ 
++void SSLClientContext::EnforcePrismPskPartitionBoundary() {
++  if (!ssl_client_session_cache_) {
++    return;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_tls_psk_scope_mu;
++      static std::string g_last_tls_psk_scope;
++      const std::string current_scope =
++          "prism_tls13_psk:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_changed = false;
++      {
++        std::lock_guard<std::mutex> lock(g_tls_psk_scope_mu);
++        if (!g_last_tls_psk_scope.empty() &&
++            g_last_tls_psk_scope != current_scope) {
++          profile_changed = true;
++        }
++        g_last_tls_psk_scope = current_scope;
++      }
++      if (profile_changed) {
++        ssl_client_session_cache_->Flush();
++      }
++    }
++  }
++}
++
+ void SSLClientContext::OnSSLContextConfigChanged() {
++  EnforcePrismPskPartitionBoundary();
+   NotifySSLConfigChanged(
+       SSLConfigChangeType::kSSLContextConfigChanged);
+ }

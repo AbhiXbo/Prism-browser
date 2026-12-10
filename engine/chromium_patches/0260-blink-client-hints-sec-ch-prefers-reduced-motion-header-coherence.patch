@@ -1,0 +1,55 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 260/260] blink/client_hints: enforce Sec-CH-Prefers-Reduced-Motion subresource header profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+index a0001fe..b0001fe 100644
+--- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+@@ -42,4 +42,5 @@
+ #include "third_party/blink/renderer/core/loader/frame_fetch_context.h"
+ #include "services/network/public/cpp/client_hints.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -876,6 +877,21 @@ void FrameFetchContext::AddClientHintsIfNecessary(
+   if (ShouldSendClientHint(
+           ClientHintsMode::kStandard, policy, resource_origin, is_1p_origin,
+           network::mojom::blink::WebClientHintsType::kPrefersReducedMotion,
+           hints_preferences)) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      // Coherent with CSS prefers-reduced-motion and net/http wire policy.
++      (void)profile;
++      request.SetHttpHeaderField(
++          AtomicString(
++              network::GetClientHintToNameMap()
++                  .at(network::mojom::WebClientHintsType::kPrefersReducedMotion)
++                  .c_str()),
++          AtomicString("no-preference"));
++    } else {
+       SetHeaderIfMissing(
+           request,
+           network::mojom::blink::WebClientHintsType::kPrefersReducedMotion,
+           prefers_reduced_motion);
++    }
+   }
+
+diff --git a/third_party/blink/renderer/core/loader/base_fetch_context.cc b/third_party/blink/renderer/core/loader/base_fetch_context.cc
+index a0001ff..b0001ff 100644
+--- a/third_party/blink/renderer/core/loader/base_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/base_fetch_context.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/core/loader/base_fetch_context.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -228,4 +229,11 @@ void BaseFetchContext::AddClientHintsIfNecessary(
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    (void)profile;
++    const AtomicString kHeaderName("Sec-CH-Prefers-Reduced-Motion");
++    if (!request.HttpHeaderField(kHeaderName).IsNull()) {
++      request.SetHttpHeaderField(kHeaderName, AtomicString("no-preference"));
++    }
++  }
+ }

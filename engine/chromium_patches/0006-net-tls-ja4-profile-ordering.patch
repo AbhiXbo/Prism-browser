@@ -1,0 +1,22 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 6/8] net/ssl: apply deterministic native TLS ClientHello extension ordering (JA4)
+License: MIT OR Apache-2.0
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index 1000008..2000008 100644
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -28,6 +28,7 @@
+ #include "net/ssl/ssl_cipher_suite_names.h"
+ #include "third_party/boringssl/src/include/openssl/ssl.h"
++#include "prism/tls/prism_tls.h"
+ 
+ namespace net {
+ 
+@@ -718,6 +719,9 @@ int SSLClientSocketImpl::Init() {
+   SSL_set_permute_extensions(ssl_.get(), ssl_config_.permute_extensions);
++  if (prism::tls::ShouldPinClientHelloProfile()) {
++    SSL_set_permute_extensions(ssl_.get(), prism::tls::PermuteExtensionsFlag());
++  }
+   return OK;
+ }

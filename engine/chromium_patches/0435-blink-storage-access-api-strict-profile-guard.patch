@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 435/435] blink/storage_access: enforce strict first-party isolation guard on Storage Access API requestStorageAccess and hasStorageAccess under active Prism profiles
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index a000439..b000439
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -52,4 +52,6 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -6814,5 +6816,22 @@ ScriptPromise<IDLBoolean> Document::hasStorageAccess(
+     ScriptState* script_state) {
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLBoolean>>(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string saa_check_scope =
++          "prism_saa_has_access:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)saa_check_scope;
++      // Under active Prism profiles, cross-site subframes never hold
++      // unpartitioned first-party cookie storage access.
++      if (dom_window_ && !IsInOutermostMainFrame() &&
++          TopFrameOrigin() && GetSecurityOrigin() &&
++          !TopFrameOrigin()->IsSameOriginWith(GetSecurityOrigin())) {
++        auto promise = resolver->Promise();
++        resolver->Resolve(false);
++        return promise;
++      }
++    }
++  }
+   if (!dom_window_) {
+     resolver->Resolve(false);
+@@ -6868,5 +6887,24 @@ ScriptPromise<IDLUndefined> Document::requestStorageAccess(
+     ScriptState* script_state) {
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string saa_req_scope =
++          "prism_saa_request_access:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)saa_req_scope;
++      // Reject cross-site requestStorageAccess() grants under active Prism
++      // profiles to uphold strict First-Party Isolation boundaries.
++      if (dom_window_ && !IsInOutermostMainFrame() &&
++          TopFrameOrigin() && GetSecurityOrigin() &&
++          !TopFrameOrigin()->IsSameOriginWith(GetSecurityOrigin())) {
++        auto promise = resolver->Promise();
++        resolver->RejectWithDOMException(
++            DOMExceptionCode::kNotAllowedError,
++            "requestStorageAccess denied by active Prism FPI profile guard.");
++        return promise;
++      }
++    }
++  }
+   if (!dom_window_) {
+     resolver->RejectWithDOMException(DOMExceptionCode::kInvalidStateError,
+diff --git a/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc b/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
+index a00043a..b00043a
+--- a/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
++++ b/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
+@@ -26,4 +26,7 @@
+ #include "chrome/browser/storage_access_api/storage_access_grant_permission_context.h"
+ #include "components/permissions/permission_request_data.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace {
+@@ -248,5 +251,28 @@ void StorageAccessGrantPermissionContext::DecidePermission(
+     permissions::PermissionRequestData request_data,
+     permissions::BrowserPermissionCallback callback) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_saa_perm_mu;
++      static std::string g_last_saa_perm_scope;
++      const std::string saa_perm_scope =
++          "prism_saa_permission:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      {
++        std::lock_guard<std::mutex> lock(g_saa_perm_mu);
++        g_last_saa_perm_scope = saa_perm_scope;
++      }
++      // Deny browser-side Storage Access API cross-site permission grants
++      // whenever an active Prism profile enforces strict FPI isolation.
++      if (request_data.requesting_origin != request_data.embedding_origin) {
++        NotifyPermissionSetInternal(
++            request_data.id, request_data.requesting_origin,
++            request_data.embedding_origin, std::move(callback),
++            /*persist=*/false, CONTENT_SETTING_BLOCK,
++            RequestOutcome::kDeniedByPrerequisites);
++        return;
++      }
++    }
++  }
+   if (!request_data.user_gesture) {
+     NotifyPermissionSetInternal(

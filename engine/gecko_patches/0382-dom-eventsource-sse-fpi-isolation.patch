@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 382/385] dom/base: isolate EventSource (SSE) connections and reconnect state by FPI and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/EventSource.cpp b/dom/base/EventSource.cpp
+index 3000382..4000382
+--- a/dom/base/EventSource.cpp
++++ b/dom/base/EventSource.cpp
+@@ -42,4 +42,38 @@
+ #include "mozilla/dom/EventSource.h"
+ #include "nsIHttpChannel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoString BuildPrismEventSourcePartitionTag(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoString tag;
++  tag.AssignLiteral(u"prism_sse_fpi:");
++  tag.Append(NS_ConvertUTF8toUTF16(nsDependentCSubstring(
++      aProfile.profile_id.data(), aProfile.profile_id.size())));
++  if (!aOriginAttributes.mFirstPartyDomain.IsEmpty()) {
++    tag.Append(u'|');
++    tag.Append(aOriginAttributes.mFirstPartyDomain);
++  }
++  if (!aOriginAttributes.mPartitionKey.IsEmpty()) {
++    tag.Append(u'|');
++    tag.Append(aOriginAttributes.mPartitionKey);
++  }
++  return tag;
++}
++
++bool ShouldIsolateEventSourceStream(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++           aOriginAttributes.mPartitionKey.IsEmpty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1124,8 +1158,24 @@ nsresult EventSourceImpl::InitChannelAndRequestEventSource() {
+   nsresult rv = NS_NewChannelInternal(
+       getter_AddRefs(channel), mSrc, loadInfo, nullptr, nullptr, nullptr,
+       loadFlags, ios);
+   NS_ENSURE_SUCCESS(rv, rv);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      OriginAttributes oa = loadInfo->GetOriginAttributes();
++      if (ShouldIsolateEventSourceStream(*profile, oa)) {
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      nsAutoString partitionTag =
++          BuildPrismEventSourcePartitionTag(*profile, oa);
++      if (!mActivePartitionTag.IsEmpty() && mActivePartitionTag != partitionTag) {
++        mLastEventID.Truncate();
++      }
++      mActivePartitionTag = partitionTag;
++      oa.mPartitionKey = partitionTag;
++      loadInfo->SetOriginAttributes(oa);
++    }
++  }
+   mHttpChannel = do_QueryInterface(channel);
+   NS_ENSURE_TRUE(mHttpChannel, NS_ERROR_NO_INTERFACE);
+   return mHttpChannel->AsyncOpen(this);
+ }
+diff --git a/dom/base/EventSource.h b/dom/base/EventSource.h
+index 3000482..4000482
+--- a/dom/base/EventSource.h
++++ b/dom/base/EventSource.h
+@@ -94,4 +94,5 @@ class EventSourceImpl final : public nsIStreamListener,
+   nsString mLastEventID;
+   nsCString mOriginalURL;
++  nsString mActivePartitionTag;
+   bool mWithCredentials;
+ };

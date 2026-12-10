@@ -1,0 +1,130 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 413/415] blink/timing: coarsen PerformanceNavigationTiming DOM/load lifecycle events and DocumentLoadTiming deltas under FPI
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/performance_navigation_timing.cc b/third_party/blink/renderer/core/timing/performance_navigation_timing.cc
+index a00031e..b00031e
+--- a/third_party/blink/renderer/core/timing/performance_navigation_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_navigation_timing.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/core/timing/performance_navigation_timing.h"
+ #include "third_party/blink/renderer/core/loader/document_load_timing.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -264,18 +266,40 @@ DOMHighResTimeStamp PerformanceNavigationTiming::domContentLoadedEventStart()
+   if (!timing) {
+     return 0.0;
+   }
+-  return MonotonicTimeToDOMHighResTimeStamp(
++  DOMHighResTimeStamp raw_ms = MonotonicTimeToDOMHighResTimeStamp(
+       timing->DomContentLoadedEventStart());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen DOMContentLoaded start under FPI to suppress cross-site
++      // navigation timing side-channels.
++      constexpr double kFpiNavigationQuantumMs = 100.0;
++      return raw_ms > 0.0
++                 ? std::floor(raw_ms / kFpiNavigationQuantumMs) *
++                       kFpiNavigationQuantumMs
++                 : 0.0;
++    }
++  }
++  return raw_ms;
+ }
+ 
+ DOMHighResTimeStamp PerformanceNavigationTiming::domContentLoadedEventEnd()
+     const {
+   DocumentLoadTiming* timing = GetDocumentLoadTiming();
+   if (!timing) {
+     return 0.0;
+   }
+-  return MonotonicTimeToDOMHighResTimeStamp(
++  DOMHighResTimeStamp raw_ms = MonotonicTimeToDOMHighResTimeStamp(
+       timing->DomContentLoadedEventEnd());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      constexpr double kFpiNavigationQuantumMs = 100.0;
++      return raw_ms > 0.0
++                 ? std::floor(raw_ms / kFpiNavigationQuantumMs) *
++                       kFpiNavigationQuantumMs
++                 : 0.0;
++    }
++  }
++  return raw_ms;
+ }
+ 
+ DOMHighResTimeStamp PerformanceNavigationTiming::loadEventStart() const {
+@@ -280,13 +304,36 @@ DOMHighResTimeStamp PerformanceNavigationTiming::loadEventStart() const {
+   if (!timing) {
+     return 0.0;
+   }
+-  return MonotonicTimeToDOMHighResTimeStamp(timing->LoadEventStart());
++  DOMHighResTimeStamp raw_ms =
++      MonotonicTimeToDOMHighResTimeStamp(timing->LoadEventStart());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize load event boundary under FPI isolation.
++      constexpr double kFpiNavigationQuantumMs = 100.0;
++      return raw_ms > 0.0
++                 ? std::floor(raw_ms / kFpiNavigationQuantumMs) *
++                       kFpiNavigationQuantumMs
++                 : 0.0;
++    }
++  }
++  return raw_ms;
+ }
+ 
+ DOMHighResTimeStamp PerformanceNavigationTiming::loadEventEnd() const {
+   DocumentLoadTiming* timing = GetDocumentLoadTiming();
+   if (!timing) {
+     return 0.0;
+   }
+-  return MonotonicTimeToDOMHighResTimeStamp(timing->LoadEventEnd());
++  DOMHighResTimeStamp raw_ms =
++      MonotonicTimeToDOMHighResTimeStamp(timing->LoadEventEnd());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      constexpr double kFpiNavigationQuantumMs = 100.0;
++      return raw_ms > 0.0
++                 ? std::floor(raw_ms / kFpiNavigationQuantumMs) *
++                       kFpiNavigationQuantumMs
++                 : 0.0;
++    }
++  }
++  return raw_ms;
+ }
+diff --git a/third_party/blink/renderer/core/loader/document_load_timing.cc b/third_party/blink/renderer/core/loader/document_load_timing.cc
+index a00031f..b00031f
+--- a/third_party/blink/renderer/core/loader/document_load_timing.cc
++++ b/third_party/blink/renderer/core/loader/document_load_timing.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/core/loader/document_load_timing.h"
+ #include "third_party/blink/renderer/core/loader/document_loader.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -112,5 +114,20 @@ base::TimeDelta DocumentLoadTiming::MonotonicTimeToZeroBasedDocumentTime(
+   if (monotonic_time.is_null() || reference_monotonic_time_.is_null()) {
+     return base::TimeDelta();
+   }
+-  return monotonic_time - reference_monotonic_time_;
++  base::TimeDelta delta = monotonic_time - reference_monotonic_time_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen zero-based document load timing deltas to a 5ms FPI quantum
++      // while preserving monotonic non-negative ordering.
++      const double raw_ms = delta.InMillisecondsF();
++      if (raw_ms <= 0.0) {
++        return base::TimeDelta();
++      }
++      constexpr double kDocTimingQuantumMs = 5.0;
++      const double coarsened_ms =
++          std::floor(raw_ms / kDocTimingQuantumMs) * kDocTimingQuantumMs;
++      return base::Milliseconds(coarsened_ms);
++    }
++  }
++  return delta;
+ }

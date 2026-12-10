@@ -1,0 +1,69 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 438/440] blink/css: normalize StyleEngine forced-colors state and StyleAdjuster forced-color-adjust under active Prism RFP profiles
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index a00043a..b00043a
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -42,4 +42,6 @@
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "ui/base/ui_base_features.h"
+ 
+ namespace blink {
+@@ -3912,4 +3914,16 @@ void StyleEngine::UpdateColorSchemeMetricsAndForcedColors(
+     const ui::ColorProvider* color_provider) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Normalize engine-level forced-colors state to kNone under active Prism
++    // RFP profiles so host OS high-contrast mode changes cannot mutate
++    // Document computed styles or trigger forced-colors invalidations.
++    (void)profile;
++    (void)color_provider;
++    if (forced_colors_ != ForcedColors::kNone) {
++      forced_colors_ = ForcedColors::kNone;
++      PlatformColorsChanged();
++    }
++    return;
++  }
+   ForcedColors old_forced_colors = forced_colors_;
+   forced_colors_ = GetDocument().GetSettings()
+                        ? GetDocument().GetSettings()->GetForcedColors()
+@@ -3948,3 +3962,9 @@ ForcedColors StyleEngine::GetForcedColors() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Always report ForcedColors::kNone from StyleEngine so layout, paint,
++    // and CSS cascade queries remain uniform across host accessibility themes.
++    (void)profile;
++    return ForcedColors::kNone;
++  }
+   return forced_colors_;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/css/resolver/style_adjuster.cc b/third_party/blink/renderer/core/css/resolver/style_adjuster.cc
+index a00043b..b00043b
+--- a/third_party/blink/renderer/core/css/resolver/style_adjuster.cc
++++ b/third_party/blink/renderer/core/css/resolver/style_adjuster.cc
+@@ -48,4 +48,6 @@
+ #include "third_party/blink/renderer/core/css/resolver/style_adjuster.h"
+ #include "third_party/blink/renderer/core/style/computed_style.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/core/style/computed_style_constants.h"
+ 
+ namespace blink {
+@@ -914,5 +916,15 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
+                                         Element* element) {
+   ComputedStyleBuilder& builder = state.StyleBuilder();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Suppress OS-injected forced-colors computed style overrides so
++    // getComputedStyle() on borders, backgrounds, and text colors cannot
++    // reveal whether the host desktop has Windows High Contrast enabled.
++    (void)profile;
++    builder.SetInForcedColorsMode(false);
++    if (builder.ForcedColorAdjust() == EForcedColorAdjust::kPreserveParentColor) {
++      builder.SetForcedColorAdjust(EForcedColorAdjust::kAuto);
++    }
++  }
+   if (element && element->IsHTMLElement()) {
+     AdjustForHTMLElement(state, To<HTMLElement>(*element));
+   }

@@ -1,0 +1,123 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 195/195] dom/idle + dom/permissions: enforce IdleDetector profile-scoped permission coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/idle/IdleDetector.cpp b/dom/idle/IdleDetector.cpp
+index 3000195..4000195
+--- a/dom/idle/IdleDetector.cpp
++++ b/dom/idle/IdleDetector.cpp
+@@ -22,4 +22,33 @@
+ #include "mozilla/dom/IdleDetector.h"
+ #include "mozilla/dom/Document.h"
++#include "mozilla/dom/WindowContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismMinIdleThresholdMs = 60000ULL;
++
++bool EvaluatePrismIdlePermissionPolicy(
++    const prism::PrismRuntimeProfile& aProfile,
++    nsPIDOMWindowInner* aWindow) noexcept {
++  if (!aWindow) {
++    return false;
++  }
++  mozilla::dom::Document* doc = aWindow->GetExtantDoc();
++  if (!doc || !doc->IsSecureContext() || doc->Hidden()) {
++    return false;
++  }
++  mozilla::dom::WindowContext* wc = aWindow->GetWindowContext();
++  if (!wc || !wc->HasValidTransientUserGestureActivation()) {
++    return false;
++  }
++  if (aProfile.profile_id.empty() && aProfile.anchor_id.empty()) {
++    return false;
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -108,7 +137,13 @@ already_AddRefed<Promise> IdleDetector::RequestPermission(
+     const GlobalObject& aGlobal, ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(aGlobal.GetAsSupports(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!EvaluatePrismIdlePermissionPolicy(*profile, GetOwnerWindow(aGlobal))) {
++      p->MaybeResolve(PermissionState::Denied);
++      return p.forget();
++    }
++  }
+   return RequestPermissionInternal(aGlobal, p.forget(), aRv);
+ }
+@@ -148,7 +183,17 @@ already_AddRefed<Promise> IdleDetector::Start(const IdleOptions& aOptions,
+                                               ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  IdleOptions normalizedOptions = aOptions;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!EvaluatePrismIdlePermissionPolicy(*profile, GetOwnerWindow())) {
++      p->MaybeReject(NS_ERROR_DOM_NOT_ALLOWED_ERR);
++      return p.forget();
++    }
++    if (normalizedOptions.mThreshold < kPrismMinIdleThresholdMs) {
++      normalizedOptions.mThreshold = kPrismMinIdleThresholdMs;
++    }
++  }
+-  return StartInternal(aOptions, p.forget(), aRv);
++  return StartInternal(normalizedOptions, p.forget(), aRv);
+ }
+diff --git a/dom/permissions/Permissions.cpp b/dom/permissions/Permissions.cpp
+index 3000295..4000295
+--- a/dom/permissions/Permissions.cpp
++++ b/dom/permissions/Permissions.cpp
+@@ -24,4 +24,29 @@
+ #include "mozilla/dom/Permissions.h"
+ #include "mozilla/dom/PermissionStatus.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismIdlePermissionScope(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& rawScope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : rawScope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString scope("prism_idle_perm_");
++  scope.Append(sanitized);
++  return scope;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -198,7 +223,12 @@ already_AddRefed<Promise> Permissions::QueryIdleDetectionState(
+     nsPIDOMWindowInner* aWindow, ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const nsAutoCString scopeToken = BuildPrismIdlePermissionScope(*profile);
++    return QueryProfileScopedIdlePermissionInternal(aWindow, scopeToken,
++                                                    p.forget(), aRv);
++  }
+   return QueryIdleDetectionStateInternal(aWindow, p.forget(), aRv);
+ }

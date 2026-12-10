@@ -1,0 +1,161 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 572/575] dom/media/webrtc: anchor RTCRtpCodecStats clockRate and sdpFmtpLine to active Prism OS/hardware codec profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+index 3000572..4000572
+--- a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
++++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+@@ -28,4 +28,71 @@
+ #include "PeerConnectionImpl.h"
+ #include "mozilla/dom/RTCStatsReportBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++namespace {
++
++constexpr uint32_t kPrismAudioOpusClockRateHz = 48000u;
++constexpr uint32_t kPrismAudioPcmClockRateHz = 8000u;
++constexpr uint32_t kPrismVideoStandardClockRateHz = 90000u;
++
++[[nodiscard]] bool IsMobilePrismCodecOs(prism::OsFamily aOs) noexcept {
++  return aOs == prism::OsFamily::kAndroid || aOs == prism::OsFamily::kIOS;
++}
++
++[[nodiscard]] std::string ToLowerAscii(std::string_view aInput) {
++  std::string out(aInput);
++  for (char& ch : out) {
++    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
++  }
++  return out;
++}
++
++[[nodiscard]] uint32_t ResolvePrismAnchorCodecClockRate(
++    std::string_view aMimeType, uint32_t aRawClockRate) noexcept {
++  const std::string mime = ToLowerAscii(aMimeType);
++  if (mime.rfind("video/", 0) == 0) {
++    return kPrismVideoStandardClockRateHz;
++  }
++  if (mime == "audio/opus") {
++    return kPrismAudioOpusClockRateHz;
++  }
++  if (mime == "audio/pcmu" || mime == "audio/pcma" || mime == "audio/g722") {
++    return kPrismAudioPcmClockRateHz;
++  }
++  if (mime.rfind("audio/", 0) == 0) {
++    return aRawClockRate >= 32000u ? kPrismAudioOpusClockRateHz
++                                   : kPrismAudioPcmClockRateHz;
++  }
++  return aRawClockRate;
++}
++
++[[nodiscard]] std::string ResolvePrismAnchorCodecFmtpLine(
++    std::string_view aMimeType,
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string mime = ToLowerAscii(aMimeType);
++  if (mime == "audio/opus") {
++    return "minptime=10;useinbandfec=1";
++  }
++  if (mime == "video/h264") {
++    if (IsMobilePrismCodecOs(aProfile.os_family_enum)) {
++      return "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f";
++    }
++    return "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
++  }
++  if (mime == "video/vp9") {
++    return "profile-id=0";
++  }
++  if (mime == "video/av1") {
++    return "profile=0;level-idx=5;tier=0";
++  }
++  return {};
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -3412,6 +3479,27 @@ void PeerConnectionImpl::PopulateCodecStats(
+   for (auto& codec : aReport.mCodecStats.Value()) {
+     if (!codec.mMimeType.WasPassed()) {
+       continue;
+     }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        NS_ConvertUTF16toUTF8 mimeUtf8(codec.mMimeType.Value());
++        const std::string_view mimeView(mimeUtf8.get(), mimeUtf8.Length());
++        const uint32_t rawClock =
++            codec.mClockRate.WasPassed() ? codec.mClockRate.Value() : 0u;
++        const uint32_t anchorClock =
++            ResolvePrismAnchorCodecClockRate(mimeView, rawClock);
++        if (anchorClock > 0u) {
++          codec.mClockRate.Construct(anchorClock);
++        }
++        const std::string anchorFmtp =
++            ResolvePrismAnchorCodecFmtpLine(mimeView, *profile);
++        if (!anchorFmtp.empty()) {
++          codec.mSdpFmtpLine.Construct(
++              NS_ConvertUTF8toUTF16(anchorFmtp.data(), anchorFmtp.size()));
++        } else if (codec.mSdpFmtpLine.WasPassed()) {
++          codec.mSdpFmtpLine.Reset();
++        }
++      }
++    }
+   }
+ }
+diff --git a/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp b/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp
+index 3000672..4000672
+--- a/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp
++++ b/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp
+@@ -26,4 +26,31 @@
+ #include "VideoConduit.h"
+ #include "VideoStreamFactory.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
++
++namespace {
++
++constexpr uint32_t kPrismConduitVideoClockRateHz = 90000u;
++
++[[nodiscard]] bool IsPrismVideoCodecStatsAnchorActive(
++    bool& aOutIsMobile) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutIsMobile = profile->os_family_enum == prism::OsFamily::kAndroid ||
++                     profile->os_family_enum == prism::OsFamily::kIOS;
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] const char* ResolvePrismH264FmtpAnchor(bool aIsMobile) noexcept {
++  return aIsMobile
++             ? "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"
++             : "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1620,3 +1647,15 @@ void WebrtcVideoConduit::CollectCodecStats(
+   aOutStats.mClockRate.Construct(aConfig.mClockRate);
++  bool isMobile = false;
++  if (IsPrismVideoCodecStatsAnchorActive(isMobile)) {
++    aOutStats.mClockRate.Construct(kPrismConduitVideoClockRateHz);
++    if (aConfig.mName.EqualsLiteral("H264")) {
++      const char* fmtp = ResolvePrismH264FmtpAnchor(isMobile);
++      aOutStats.mSdpFmtpLine.Construct(NS_ConvertASCIItoUTF16(fmtp));
++    } else if (aConfig.mName.EqualsLiteral("VP9")) {
++      aOutStats.mSdpFmtpLine.Construct(u"profile-id=0"_ns);
++    } else if (aOutStats.mSdpFmtpLine.WasPassed()) {
++      aOutStats.mSdpFmtpLine.Reset();
++    }
++  }
+   FinalizeVideoCodecStats(aOutStats);
+ }

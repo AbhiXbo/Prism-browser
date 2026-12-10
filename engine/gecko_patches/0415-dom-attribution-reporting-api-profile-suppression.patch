@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 415/415] dom/privateattribution + netwerk/protocol/http: suppress Attribution Reporting API registrations and conversion measurements under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/privateattribution/PrivateAttributionService.cpp b/dom/privateattribution/PrivateAttributionService.cpp
+index 3000415..4000415
+--- a/dom/privateattribution/PrivateAttributionService.cpp
++++ b/dom/privateattribution/PrivateAttributionService.cpp
+@@ -20,4 +20,16 @@
+ #include "PrivateAttributionService.h"
+ #include "mozilla/Preferences.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool ShouldSuppressPrismAttributionApi() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,5 +124,8 @@ nsresult PrivateAttributionService::SaveImpression(
+     const nsACString& aSourceHost, const nsACString& aAdHost,
+     const nsACString& aTargetHost) {
+   MOZ_ASSERT(NS_IsMainThread());
++  if (ShouldSuppressPrismAttributionApi()) {
++    return NS_OK;
++  }
+   return PersistImpressionRecord(aSourceHost, aAdHost, aTargetHost);
+ }
+@@ -168,5 +183,9 @@ nsresult PrivateAttributionService::MeasureConversion(
+     const nsACString& aTask, const nsACString& aTargetHost,
+     nsACString& aOutReport) {
+   MOZ_ASSERT(NS_IsMainThread());
++  if (ShouldSuppressPrismAttributionApi()) {
++    aOutReport.Truncate();
++    return NS_OK;
++  }
+   return BuildAggregatedConversionReport(aTask, aTargetHost, aOutReport);
+ }
+diff --git a/netwerk/protocol/http/HttpBaseChannel.cpp b/netwerk/protocol/http/HttpBaseChannel.cpp
+index 3000515..4000515
+--- a/netwerk/protocol/http/HttpBaseChannel.cpp
++++ b/netwerk/protocol/http/HttpBaseChannel.cpp
+@@ -36,4 +36,25 @@
+ #include "HttpBaseChannel.h"
+ #include "nsHttpHeaderArray.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool IsPrismAttributionHeaderSuppressionActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void StripAttributionReportingHeaders(mozilla::net::nsHttpHeaderArray& aHeaders) {
++  aHeaders.ClearHeader(mozilla::net::nsHttp::ResolveAtom(
++      "Attribution-Reporting-Eligible"));
++  aHeaders.ClearHeader(mozilla::net::nsHttp::ResolveAtom(
++      "Attribution-Reporting-Register-Source"));
++  aHeaders.ClearHeader(mozilla::net::nsHttp::ResolveAtom(
++      "Attribution-Reporting-Register-Trigger"));
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -2640,5 +2661,10 @@ nsresult HttpBaseChannel::ProcessAttributionReportingHeaders() {
+   if (!mResponseHead) {
+     return NS_OK;
+   }
++  if (IsPrismAttributionHeaderSuppressionActive()) {
++    StripAttributionReportingHeaders(mRequestHead.Headers());
++    StripAttributionReportingHeaders(mResponseHead->Headers());
++    return NS_OK;
++  }
+   return DispatchAttributionRegistrations();
+ }

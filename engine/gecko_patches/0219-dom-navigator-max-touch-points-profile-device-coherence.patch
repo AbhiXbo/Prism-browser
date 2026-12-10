@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 219/220] dom/base + dom/events: enforce Navigator maxTouchPoints and TouchEvent capability profile device coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000219..4000219
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,41 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++uint32_t ResolvePrismDeviceMaxTouchPoints(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const uint32_t minDim = std::min(aProfile.screen_width, aProfile.screen_height);
++  const uint32_t maxDim = std::max(aProfile.screen_width, aProfile.screen_height);
++  const bool isTabletGeometry = minDim >= 768u && maxDim >= 1024u;
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kAndroid:
++      return isTabletGeometry ? 10u : 5u;
++    case prism::OsFamily::kIOS:
++      return 5u;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++      return 0u;
++    case prism::OsFamily::kUnknown:
++    default: {
++      const std::string_view ua(aProfile.user_agent);
++      if (ua.find("Android") != std::string_view::npos) {
++        return isTabletGeometry ? 10u : 5u;
++      }
++      if (ua.find("iPhone") != std::string_view::npos ||
++          ua.find("iPad") != std::string_view::npos) {
++        return 5u;
++      }
++      return 0u;
++    }
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1480,6 +1517,9 @@ uint32_t Navigator::MaxTouchPoints(CallerType aCallerType) {
+   if (ShouldResistFingerprinting(RFPTarget::MaxTouchPoints)) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismDeviceMaxTouchPoints(*profile);
++  }
+   nsCOMPtr<nsIWidget> widget = GetWidget();
+   return widget ? widget->GetMaxTouchPoints() : 0u;
+ }
+diff --git a/dom/events/TouchEvent.cpp b/dom/events/TouchEvent.cpp
+index 3000319..4000319
+--- a/dom/events/TouchEvent.cpp
++++ b/dom/events/TouchEvent.cpp
+@@ -26,4 +26,30 @@
+ #include "mozilla/dom/TouchEvent.h"
+ #include "nsIDocShell.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++bool ResolvePrismTouchEventCapability(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return true;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++      return false;
++    case prism::OsFamily::kUnknown:
++    default: {
++      const std::string_view ua(aProfile.user_agent);
++      return ua.find("Android") != std::string_view::npos ||
++             ua.find("iPhone") != std::string_view::npos ||
++             ua.find("iPad") != std::string_view::npos;
++    }
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -238,2 +264,5 @@ bool TouchEvent::PrefEnabled(nsIDocShell* aDocShell) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismTouchEventCapability(*profile);
++  }
+   return PrefEnabledInternal(aDocShell);
+ }

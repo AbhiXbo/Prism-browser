@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 123/125] blink/navigator: gate Presentation API and RemotePlayback receiver discovery behind active Prism profile isolation policy
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_request.cc b/third_party/blink/renderer/modules/presentation/presentation_request.cc
+index a0000e9..b0000e9 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_request.cc
++++ b/third_party/blink/renderer/modules/presentation/presentation_request.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/modules/presentation/presentation_request.h"
+ #include "third_party/blink/renderer/modules/presentation/presentation_availability.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -148,6 +149,15 @@ ScriptPromise<PresentationConnection> PresentationRequest::start(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<PresentationConnection>>(
++            script_state);
++    resolver->Reject(MakeGarbageCollected<DOMException>(
++        DOMExceptionCode::kNotAllowedError,
++        "Presentation API is gated by the active Prism profile policy."));
++    return resolver->Promise();
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<PresentationConnection>>(
+           script_state);
+@@ -196,6 +206,15 @@ ScriptPromise<PresentationAvailability> PresentationRequest::getAvailability(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<PresentationAvailability>>(
++            script_state);
++    resolver->Reject(MakeGarbageCollected<DOMException>(
++        DOMExceptionCode::kNotSupportedError,
++        "Presentation availability is gated by the active Prism profile policy."));
++    return resolver->Promise();
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<PresentationAvailability>>(
+           script_state);
+diff --git a/third_party/blink/renderer/modules/remoteplayback/remote_playback.cc b/third_party/blink/renderer/modules/remoteplayback/remote_playback.cc
+index a0000ea..b0000ea 100644
+--- a/third_party/blink/renderer/modules/remoteplayback/remote_playback.cc
++++ b/third_party/blink/renderer/modules/remoteplayback/remote_playback.cc
+@@ -20,4 +20,5 @@
+ #include "third_party/blink/renderer/modules/remoteplayback/remote_playback.h"
+ #include "third_party/blink/renderer/core/html/media/html_media_element.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -114,6 +115,14 @@ ScriptPromise<IDLInt32> RemotePlayback::watchAvailability(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<IDLInt32>>(script_state);
++    resolver->Reject(MakeGarbageCollected<DOMException>(
++        DOMExceptionCode::kNotSupportedError,
++        "RemotePlayback availability is gated by the active Prism profile policy."));
++    return resolver->Promise();
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLInt32>>(script_state);
+   auto promise = resolver->Promise();
+@@ -184,6 +193,14 @@ ScriptPromise<IDLUndefined> RemotePlayback::prompt(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
++    resolver->Reject(MakeGarbageCollected<DOMException>(
++        DOMExceptionCode::kNotAllowedError,
++        "RemotePlayback prompt is gated by the active Prism profile policy."));
++    return resolver->Promise();
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+   auto promise = resolver->Promise();

@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 380/380] blink/css: anchor CSS font metrics ascent and descent to deterministic OS-profile subpixel grid
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/simple_font_data.cc b/third_party/blink/renderer/platform/fonts/simple_font_data.cc
+index a0002e8..b0002e8
+--- a/third_party/blink/renderer/platform/fonts/simple_font_data.cc
++++ b/third_party/blink/renderer/platform/fonts/simple_font_data.cc
+@@ -34,4 +34,9 @@
+ #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
+ #include "third_party/blink/renderer/platform/fonts/font_metrics.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
++#include <string>
+ 
+ namespace blink {
+@@ -264,6 +269,33 @@ void SimpleFontData::PlatformInit(bool subpixel_ascent_descent,
+   font_metrics_.SetAscent(ascent);
+   font_metrics_.SetDescent(descent);
+   font_metrics_.SetLineGap(line_gap);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::uint64_t derived_seed =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->rects_seed, prism::seed_domain::kClientRects, 0x666DU);
++    const std::string family_utf8 =
++        platform_data_.FontFamilyName().Utf8();
++    const prism::fonts::TextMetrics raw_metrics{
++        0.0,
++        static_cast<double>(ascent),
++        static_cast<double>(descent),
++        static_cast<double>(ascent),
++        static_cast<double>(descent),
++    };
++    const prism::fonts::MetricsPerturbationKey key{
++        derived_seed, profile->anchor_id, family_utf8, "css-ascent-descent"};
++    const prism::fonts::TextMetrics normalized =
++        prism::fonts::NormalizeTextMetrics(raw_metrics, key);
++    constexpr double kGrid = 64.0;
++    auto snap = [](double value) noexcept -> float {
++      return std::isfinite(value)
++                 ? static_cast<float>(std::round(value * kGrid) / kGrid)
++                 : static_cast<float>(value);
++    };
++    font_metrics_.SetAscent(snap(normalized.font_bounding_box_ascent));
++    font_metrics_.SetDescent(snap(normalized.font_bounding_box_descent));
++    font_metrics_.SetLineGap(snap(static_cast<double>(line_gap)));
++  }
+   font_metrics_.SetLineSpacing(lroundf(font_metrics_.Ascent()) +
+                                lroundf(font_metrics_.Descent()) +
+                                lroundf(font_metrics_.LineGap()));
+diff --git a/third_party/blink/renderer/platform/fonts/font_metrics.cc b/third_party/blink/renderer/platform/fonts/font_metrics.cc
+index a0002e9..b0002e9
+--- a/third_party/blink/renderer/platform/fonts/font_metrics.cc
++++ b/third_party/blink/renderer/platform/fonts/font_metrics.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/platform/fonts/font_metrics.h"
+ #include "third_party/skia/include/core/SkFont.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -94,5 +97,22 @@ void FontMetrics::AscentDescentWithHacks(
+   ascent = std::max(0.0f, ascent);
+   descent = std::max(0.0f, descent);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Snap CSS ascent/descent baseline hacks onto a deterministic 1/64-px grid
++    // so DirectWrite, CoreText, and FreeType hinting deltas stay coherent.
++    constexpr float kSubpixelGrid = 64.0f;
++    auto quantize = [](float v) noexcept -> float {
++      return std::isfinite(v) ? std::round(v * kSubpixelGrid) / kSubpixelGrid
++                              : v;
++    };
++    ascent = quantize(ascent);
++    descent = quantize(descent);
++    if (profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kIOS) {
++      // Preserve Apple CoreText integer-aligned line box rounding semantics.
++      ascent = std::ceil(ascent * 4.0f) / 4.0f;
++      descent = std::ceil(descent * 4.0f) / 4.0f;
++    }
++  }
+   SetAscent(ascent);
+   SetDescent(descent);
+ }

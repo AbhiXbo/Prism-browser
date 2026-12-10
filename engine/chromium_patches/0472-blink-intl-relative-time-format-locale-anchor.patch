@@ -1,0 +1,91 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 472/475] v8/intl+blink/text: anchor Intl.RelativeTimeFormat format/formatToParts and LocaleICU data to active Prism profile locale
+License: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-relative-time-format.cc b/v8/src/objects/js-relative-time-format.cc
+index a000473..b000473
+--- a/v8/src/objects/js-relative-time-format.cc
++++ b/v8/src/objects/js-relative-time-format.cc
+@@ -22,4 +22,6 @@
+ #include "src/objects/js-relative-time-format.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace v8 {
+@@ -318,6 +320,24 @@ MaybeDirectHandle<String> JSRelativeTimeFormat::Format(
+   icu::RelativeDateTimeFormatter* formatter =
+       format_holder->icu_formatter()->raw();
+   CHECK_NOT_NULL(formatter);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor ICU RelativeDateTimeFormatter to the active Prism profile
++      // locale so relative-time strings never reflect host OS ICU defaults.
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale anchored_locale =
++          icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++      if (U_SUCCESS(status) && !anchored_locale.isBogus()) {
++        icu::RelativeDateTimeFormatter anchored_formatter(
++            anchored_locale, nullptr, GetIcuStyle(format_holder->style()),
++            UDISPCTX_CAPITALIZATION_NONE, status);
++        if (U_SUCCESS(status)) {
++          return FormatCommon(isolate, value, unit, &anchored_formatter,
++                              format_holder->numeric());
++        }
++      }
++    }
++  }
+   return FormatCommon(isolate, value, unit, formatter,
+                       format_holder->numeric());
+ }
+@@ -356,6 +376,24 @@ MaybeDirectHandle<JSArray> JSRelativeTimeFormat::FormatToParts(
+   icu::RelativeDateTimeFormatter* formatter =
+       format_holder->icu_formatter()->raw();
+   CHECK_NOT_NULL(formatter);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Ensure formatToParts emits literal/integer tokens strictly coherent
++      // with the active Prism profile locale anchor.
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale anchored_locale =
++          icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++      if (U_SUCCESS(status) && !anchored_locale.isBogus()) {
++        icu::RelativeDateTimeFormatter anchored_formatter(
++            anchored_locale, nullptr, GetIcuStyle(format_holder->style()),
++            UDISPCTX_CAPITALIZATION_NONE, status);
++        if (U_SUCCESS(status)) {
++          return FormatToPartsCommon(isolate, value, unit, &anchored_formatter,
++                                     format_holder->numeric());
++        }
++      }
++    }
++  }
+   return FormatToPartsCommon(isolate, value, unit, formatter,
+                              format_holder->numeric());
+ }
+diff --git a/third_party/blink/renderer/platform/text/locale_icu.cc b/third_party/blink/renderer/platform/text/locale_icu.cc
+index a000474..b000474
+--- a/third_party/blink/renderer/platform/text/locale_icu.cc
++++ b/third_party/blink/renderer/platform/text/locale_icu.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/platform/text/locale_icu.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -64,5 +66,14 @@ LocaleICU::LocaleICU(const char* locale)
+     : locale_(locale ? locale : ""),
+       did_create_decimal_format_(false),
+       did_create_short_date_format_(false) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Override empty or host-default ICU locale tags with the active
++      // Prism profile locale anchor for consistent formatting metadata.
++      if (locale_.empty() || locale_ == "C" || locale_ == "POSIX") {
++        locale_ = profile->locale;
++      }
++    }
++  }
+ }
+ 

@@ -1,0 +1,149 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 779/780] dom/indexedDB: apply deterministic First-Party Isolation bucket quota padding in IndexedDatabaseManager and QuotaManager
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/indexedDB/IndexedDatabaseManager.cpp b/dom/indexedDB/IndexedDatabaseManager.cpp
+index 3000779..4000779
+--- a/dom/indexedDB/IndexedDatabaseManager.cpp
++++ b/dom/indexedDB/IndexedDatabaseManager.cpp
+@@ -26,4 +26,61 @@
+ #include "IndexedDatabaseManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
++#include <algorithm>
++#include <cstdint>
++#include <string>
++
++namespace {
++
++// Apply deterministic per-profile and per-FPI-partition padding to IndexedDB
++// bucket quota accounting so cross-site observers cannot infer write payloads
++// or correlate partitions through navigator.storage.estimate() deltas.
++constexpr uint64_t kPrismIdbPadStepDesktop = 256ULL * 1024ULL;  // 256 KiB
++constexpr uint64_t kPrismIdbPadStepMobile = 128ULL * 1024ULL;   // 128 KiB
++constexpr uint64_t kPrismIdbPadMaxQuanta = 4ULL;
++constexpr uint64_t kPrismIdbBucketPadSalt = 0x49444251554F5441ULL;
++
++[[nodiscard]] bool IsPrismIdbBucketPadActive(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] uint64_t ComputePrismIdbFpiBucketPadBytes(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs,
++    uint64_t aRawBucketUsageBytes) noexcept {
++  if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++      aOriginAttrs.mPartitionKey.IsEmpty()) {
++    return 0ULL;
++  }
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t step = isMobile ? kPrismIdbPadStepMobile
++                                 : kPrismIdbPadStepDesktop;
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  const uint64_t partHash =
++      prism::storage_quota::ComputePartitionedStorageKeyHash(
++          scopeId,
++          NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain).get(),
++          NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey).get());
++  const uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.rects_seed ^ partHash, kPrismIdbBucketPadSalt,
++      static_cast<uint64_t>(aOriginAttrs.mUserContextId));
++  const uint64_t extraQuanta = (seed % kPrismIdbPadMaxQuanta) + 1ULL;
++  const uint64_t quantizedUsage =
++      ((aRawBucketUsageBytes + step - 1ULL) / step) * step;
++  return quantizedUsage + (extraQuanta * step);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::indexedDB {
+@@ -842,5 +899,17 @@ uint64_t IndexedDatabaseManager::GetOriginBucketUsageForQuota(
+     const OriginAttributes& aOriginAttrs, uint64_t aRawBucketBytes,
+     uint64_t aBucketQuotaCeiling) const {
+   uint64_t effectiveUsage = aRawBucketBytes;
++  if (IsPrismIdbBucketPadActive(aOriginAttrs)) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        const uint64_t padded = ComputePrismIdbFpiBucketPadBytes(
++            *profile, aOriginAttrs, effectiveUsage);
++        const uint64_t clampedCeiling =
++            prism::storage_quota::ClampReportedStorageQuotaBytes(
++                aBucketQuotaCeiling);
++        return std::min(padded, clampedCeiling);
++      }
++    }
++  }
+   return std::min(effectiveUsage, aBucketQuotaCeiling);
+ }
+diff --git a/dom/quota/QuotaManager.cpp b/dom/quota/QuotaManager.cpp
+index 3000879..4000879
+--- a/dom/quota/QuotaManager.cpp
++++ b/dom/quota/QuotaManager.cpp
+@@ -32,4 +32,35 @@
+ #include "QuotaManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismQuotaBucketStepBytes = 256ULL * 1024ULL;  // 256 KiB
++
++[[nodiscard]] bool ShouldPadPrismQuotaIdbBucket(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] uint64_t QuantizePrismQuotaBucketCeiling(
++    uint64_t aRawQuotaBytes) noexcept {
++  const uint64_t clamped =
++      prism::storage_quota::ClampReportedStorageQuotaBytes(aRawQuotaBytes);
++  const uint64_t aligned =
++      (clamped / kPrismQuotaBucketStepBytes) * kPrismQuotaBucketStepBytes;
++  return std::max(kPrismQuotaBucketStepBytes, aligned);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::quota {
+@@ -4312,5 +4343,19 @@ nsresult QuotaManager::FinalizeIndexedDBBucketEstimate(
+     const OriginAttributes& aOriginAttrs, uint64_t* aUsageBytes,
+     uint64_t* aQuotaBytes) {
+   MOZ_ASSERT(aUsageBytes && aQuotaBytes);
++  if (ShouldPadPrismQuotaIdbBucket(aOriginAttrs)) {
++    if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++        aOriginAttrs.mPartitionKey.IsEmpty()) {
++      *aUsageBytes = 0ULL;
++      *aQuotaBytes = QuantizePrismQuotaBucketCeiling(*aQuotaBytes);
++      return NS_OK;
++    }
++    *aQuotaBytes = QuantizePrismQuotaBucketCeiling(*aQuotaBytes);
++    const uint64_t paddedUsage =
++        ((*aUsageBytes + kPrismQuotaBucketStepBytes - 1ULL) /
++         kPrismQuotaBucketStepBytes) *
++        kPrismQuotaBucketStepBytes;
++    *aUsageBytes = std::min(paddedUsage, *aQuotaBytes);
++  }
+   return NS_OK;
+ }

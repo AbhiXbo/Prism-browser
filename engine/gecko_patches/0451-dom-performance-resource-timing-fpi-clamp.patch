@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 451/455] dom/performance: clamp PerformanceResourceTiming body sizes, nextHopProtocol, and buffer ceiling under FPI and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceResourceTiming.cpp b/dom/performance/PerformanceResourceTiming.cpp
+index 3000451..4000451
+--- a/dom/performance/PerformanceResourceTiming.cpp
++++ b/dom/performance/PerformanceResourceTiming.cpp
+@@ -26,4 +26,34 @@
+ #include "PerformanceResourceTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismBodySizeQuantumBytes = 256ULL;
++
++[[nodiscard]] bool IsPrismResourceClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint64_t ClampPrismBodySizeBytes(uint64_t aRawBytes,
++                                               bool aSameOriginWithFirstParty,
++                                               bool aRfpEnabled) noexcept {
++  if (!aSameOriginWithFirstParty) {
++    return 0ULL;
++  }
++  if (!aRfpEnabled || aRawBytes == 0ULL) {
++    return aRawBytes;
++  }
++  return ((aRawBytes + kPrismBodySizeQuantumBytes - 1ULL) /
++          kPrismBodySizeQuantumBytes) *
++         kPrismBodySizeQuantumBytes;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -392,12 +422,24 @@ uint64_t PerformanceResourceTiming::EncodedBodySize() const {
+   if (!TimingAllowedForCaller()) {
+     return 0;
+   }
++  const uint64_t raw = mTimingData->EncodedBodySize();
++  if (IsPrismResourceClampActive()) {
++    const bool sameOrigin = mTimingData->IsSameOriginWithFirstParty();
++    const bool rfp = ShouldResistFingerprinting();
++    return ClampPrismBodySizeBytes(raw, sameOrigin, rfp);
++  }
+-  return mTimingData->EncodedBodySize();
++  return raw;
+ }
+ 
+ uint64_t PerformanceResourceTiming::DecodedBodySize() const {
+   if (!TimingAllowedForCaller()) {
+     return 0;
+   }
++  const uint64_t raw = mTimingData->DecodedBodySize();
++  if (IsPrismResourceClampActive()) {
++    const bool sameOrigin = mTimingData->IsSameOriginWithFirstParty();
++    const bool rfp = ShouldResistFingerprinting();
++    return ClampPrismBodySizeBytes(raw, sameOrigin, rfp);
++  }
+-  return mTimingData->DecodedBodySize();
++  return raw;
+ }
+@@ -436,6 +478,10 @@ void PerformanceResourceTiming::GetNextHopProtocol(
+   if (!TimingAllowedForCaller()) {
+     aNextHopProtocol.Truncate();
+     return;
+   }
++  if (IsPrismResourceClampActive() && !mTimingData->IsSameOriginWithFirstParty()) {
++    aNextHopProtocol.Truncate();
++    return;
++  }
+   mTimingData->GetNextHopProtocol(aNextHopProtocol);
+ }
+diff --git a/dom/performance/Performance.cpp b/dom/performance/Performance.cpp
+index 3000551..4000551
+--- a/dom/performance/Performance.cpp
++++ b/dom/performance/Performance.cpp
+@@ -34,4 +34,11 @@
+ #include "mozilla/dom/Performance.h"
+ #include "mozilla/dom/PerformanceResourceTiming.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++constexpr uint32_t kPrismMaxResourceTimingBufferSize = 250U;
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -268,5 +275,10 @@ void Performance::SetResourceTimingBufferSize(uint32_t aMaxSize) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aMaxSize = std::min(aMaxSize, kPrismMaxResourceTimingBufferSize);
++    }
++  }
+   mResourceTimingBufferSize = aMaxSize;
+   if (mResourceEntries.Length() > mResourceTimingBufferSize) {
+     mResourceEntries.TruncateLength(mResourceTimingBufferSize);
+   }
+ }

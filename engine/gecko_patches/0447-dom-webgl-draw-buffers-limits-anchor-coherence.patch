@@ -1,0 +1,113 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 447/450] dom/canvas: anchor WebGL draw buffers and color attachment limits to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLFramebuffer.cpp b/dom/canvas/WebGLFramebuffer.cpp
+index 3000447..4000447
+--- a/dom/canvas/WebGLFramebuffer.cpp
++++ b/dom/canvas/WebGLFramebuffer.cpp
+@@ -24,4 +24,38 @@
+ #include "WebGLFramebuffer.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismDrawBuffersLimitsAnchor {
++  std::uint32_t max_draw_buffers;
++  std::uint32_t max_color_attachments;
++  std::uint32_t max_dual_source_draw_buffers;
++};
++
++[[nodiscard]] PrismDrawBuffersLimitsAnchor ResolvePrismDrawBuffersAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kAndroid:
++      return {4u, 4u, 1u};
++    case prism::OsFamily::kMacOS:
++      return {8u, 8u, 1u};
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {8u, 8u, 1u};
++  }
++}
++
++[[nodiscard]] std::uint32_t ClampDrawBuffersLimit(
++    std::uint32_t aReported, std::uint32_t aAnchored) noexcept {
++  return std::min(aReported, aAnchored);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -412,9 +446,20 @@ void WebGLFramebuffer::DrawBuffers(const dom::Sequence<GLenum>& aBuffers) {
+   if (!mContext) {
+     return;
+   }
++  uint32_t maxDrawBuffers = mContext->mGLMaxDrawBuffers;
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const auto anchor = ResolvePrismDrawBuffersAnchor(*profile);
++    maxDrawBuffers =
++        ClampDrawBuffersLimit(maxDrawBuffers, anchor.max_draw_buffers);
++  }
++  if (aBuffers.Length() > maxDrawBuffers) {
++    mContext->ErrorInvalidValue(
++        "drawBuffers length exceeds anchored MAX_DRAW_BUFFERS.");
++    return;
++  }
+   if (aBuffers.Length() > mContext->mGLMaxDrawBuffers) {
+     mContext->ErrorInvalidValue("drawBuffers length exceeds MAX_DRAW_BUFFERS.");
+     return;
+   }
+   ApplyDrawBuffers(aBuffers);
+ }
+diff --git a/dom/canvas/WebGLContextState.cpp b/dom/canvas/WebGLContextState.cpp
+index 3000547..4000547
+--- a/dom/canvas/WebGLContextState.cpp
++++ b/dom/canvas/WebGLContextState.cpp
+@@ -28,4 +28,7 @@
+ #include "WebGLContext.h"
+ #include "WebGLFormats.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -348,11 +351,29 @@ Maybe<double> WebGLContext::GetParameterInt(GLenum aPname) const {
+   switch (aPname) {
+     case LOCAL_GL_MAX_DRAW_BUFFERS: {
+-      return Some(static_cast<double>(mGLMaxDrawBuffers));
++      GLint reported = static_cast<GLint>(mGLMaxDrawBuffers);
++      if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++        const GLint anchored =
++            (profile->os_family_enum == prism::OsFamily::kIOS ||
++             profile->os_family_enum == prism::OsFamily::kAndroid)
++                ? 4
++                : 8;
++        reported = std::min(reported, anchored);
++      }
++      return Some(static_cast<double>(reported));
+     }
+     case LOCAL_GL_MAX_COLOR_ATTACHMENTS: {
+-      return Some(static_cast<double>(mGLMaxColorAttachments));
++      GLint reported = static_cast<GLint>(mGLMaxColorAttachments);
++      if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++        const GLint anchored =
++            (profile->os_family_enum == prism::OsFamily::kIOS ||
++             profile->os_family_enum == prism::OsFamily::kAndroid)
++                ? 4
++                : 8;
++        reported = std::min(reported, anchored);
++      }
++      return Some(static_cast<double>(reported));
+     }
+     default:
+       break;
+   }
+ }

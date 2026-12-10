@@ -1,0 +1,35 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 78/79] netwerk/protocol/http: enforce OS- and scheme-coherent Accept-Encoding token ordering on HTTP requests
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000078..4000078 100644
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -44,4 +44,5 @@
+ #include "nsHttpChannel.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+@@ -7040,7 +7041,20 @@ nsresult nsHttpChannel::AddAcceptEncodingHeader() {
+   if (mRequestHead.HasHeader(nsHttp::Accept_Encoding)) {
+     return NS_OK;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    bool isHttps = false;
++    if (mURI) {
++      (void)mURI->SchemeIs("https", &isHttps);
++    }
++    const bool isMobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const nsLiteralCString encodingOrder =
++        isHttps ? (isMobile ? "gzip, deflate, br"_ns : "gzip, deflate, br, zstd"_ns)
++                : "gzip, deflate"_ns;
++    return mRequestHead.SetHeader(nsHttp::Accept_Encoding, encodingOrder);
++  }
+   nsAutoCString acceptEncodings;
+   gHttpHandler->GetAcceptEncodings(mURI, acceptEncodings);
+   return mRequestHead.SetHeader(nsHttp::Accept_Encoding, acceptEncodings);
+ }

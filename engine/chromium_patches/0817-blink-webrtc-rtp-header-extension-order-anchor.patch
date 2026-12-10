@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 817/820] blink/webrtc: anchor RTCRtpSender capabilities and RTCRtpTransceiver RTP header extension ordering
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
+index a000818..b000818
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_capabilities.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
+ 
+ namespace blink {
+@@ -412,5 +415,34 @@ RTCRtpCapabilities* RTCRtpSender::getCapabilities(const String& kind) {
+   if (!capabilities) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++        return nullptr;
++      }
++      // Sort RTCRtpSender headerExtensions into a canonical lexicographical
++      // URI order and deduplicate entries so platform-specific codec/RTP
++      // extension registration order cannot be fingerprinted.
++      HeapVector<Member<RTCRtpHeaderExtensionCapability>> extensions =
++          capabilities->headerExtensions();
++      std::sort(extensions.begin(), extensions.end(),
++                [](const Member<RTCRtpHeaderExtensionCapability>& a,
++                   const Member<RTCRtpHeaderExtensionCapability>& b) {
++                  return CodeUnitCompareLessThan(a->uri(), b->uri());
++                });
++      HeapVector<Member<RTCRtpHeaderExtensionCapability>> canonical;
++      String last_uri;
++      for (const auto& ext : extensions) {
++        if (!ext || ext->uri().empty() || ext->uri() == last_uri) {
++          continue;
++        }
++        last_uri = ext->uri();
++        canonical.push_back(ext);
++      }
++      capabilities->setHeaderExtensions(std::move(canonical));
++    }
++  }
+   return capabilities;
+ }
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.cc
+index a000819..b000819
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.cc
+@@ -24,4 +24,6 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_header_extension_capability.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -296,5 +298,21 @@ HeapVector<Member<RTCRtpHeaderExtensionCapability>>
+ RTCRtpTransceiver::headerExtensionsToNegotiate() const {
+   HeapVector<Member<RTCRtpHeaderExtensionCapability>> result;
+   for (const auto& ext : platform_transceiver_->GetHeaderExtensionsToNegotiate()) {
+     auto* capability = RTCRtpHeaderExtensionCapability::Create();
+     capability->setUri(String::FromUTF8(ext.uri));
+     result.push_back(capability);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor negotiated RTP header extension order to canonical URI sorting
++      // so transceiver defaults match the active Prism profile deterministically.
++      std::sort(result.begin(), result.end(),
++                [](const Member<RTCRtpHeaderExtensionCapability>& a,
++                   const Member<RTCRtpHeaderExtensionCapability>& b) {
++                  return CodeUnitCompareLessThan(a->uri(), b->uri());
++                });
++    }
++  }
+   return result;
+ }

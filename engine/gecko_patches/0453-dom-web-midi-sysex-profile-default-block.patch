@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 453/455] dom/midi: default-block WebMIDI SysEx capability and outgoing SysEx frames under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/midi/MIDIAccess.cpp b/dom/midi/MIDIAccess.cpp
+index 3000453..4000453
+--- a/dom/midi/MIDIAccess.cpp
++++ b/dom/midi/MIDIAccess.cpp
+@@ -20,4 +20,23 @@
+ #include "mozilla/dom/MIDIAccess.h"
+ #include "mozilla/dom/MIDIOutput.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint8_t kMidiSysexStartStatus = 0xF0U;
++
++[[nodiscard]] bool IsPrismMidiSysexDefaultBlocked() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool ContainsMidiSysexByte(const nsTArray<uint8_t>& aData) noexcept {
++  return !aData.IsEmpty() && aData[0] == kMidiSysexStartStatus;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,2 +131,5 @@ bool MIDIAccess::SysexEnabled() const {
++  if (IsPrismMidiSysexDefaultBlocked()) {
++    return false;
++  }
+   return mSysexEnabled;
+ }
+@@ -224,5 +246,10 @@ void MIDIAccess::SendMessage(const nsAString& aPortId,
+                              const nsTArray<uint8_t>& aData,
+                              const DOMHighResTimeStamp aTimestamp,
+                              ErrorResult& aRv) {
++  if (IsPrismMidiSysexDefaultBlocked() && ContainsMidiSysexByte(aData)) {
++    aRv.ThrowInvalidAccessError(
++        "WebMIDI SysEx messages are blocked by default under the active Prism profile.");
++    return;
++  }
+   SendMessageInternal(aPortId, aData, aTimestamp, aRv);
+ }
+diff --git a/dom/midi/MIDIOutput.cpp b/dom/midi/MIDIOutput.cpp
+index 3000553..4000553
+--- a/dom/midi/MIDIOutput.cpp
++++ b/dom/midi/MIDIOutput.cpp
+@@ -18,4 +18,17 @@
+ #include "mozilla/dom/MIDIOutput.h"
+ #include "mozilla/dom/MIDIAccess.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++[[nodiscard]] bool IsPrismMidiOutputSysexBlocked() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -86,7 +99,13 @@ void MIDIOutput::Send(const Sequence<uint8_t>& aData,
+                       const Optional<double>& aTimestamp,
+                       ErrorResult& aRv) {
++  if (IsPrismMidiOutputSysexBlocked() && !aData.IsEmpty() &&
++      aData[0] == 0xF0U) {
++    aRv.ThrowInvalidAccessError(
++        "WebMIDI SysEx transmission is blocked by default in active Prism profile.");
++    return;
++  }
+   if (mState == MIDIPortDeviceState::Disconnected) {
+     return;
+   }
+   SendDataToPort(aData, aTimestamp, aRv);
+ }

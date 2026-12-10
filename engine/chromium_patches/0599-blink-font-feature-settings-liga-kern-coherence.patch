@@ -1,0 +1,77 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 599/600] blink/fonts: enforce bundled OS font coherence for OpenType font-feature-settings liga and kern shaping
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/shaping/font_features.cc b/third_party/blink/renderer/platform/fonts/shaping/font_features.cc
+index a0005a1..b0005a1
+--- a/third_party/blink/renderer/platform/fonts/shaping/font_features.cc
++++ b/third_party/blink/renderer/platform/fonts/shaping/font_features.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/platform/fonts/shaping/font_features.h"
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -164,5 +166,33 @@ void FontFeatures::Initialize(const FontDescription& description) {
+   const FontFeatureSettings* settings = description.FeatureSettings();
+   if (settings) {
+     Append(*settings);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce canonical OpenType kerning and standard ligature feature flags
++      // (kern, liga, clig) against the bundled OS font tables so host-specific
++      // GPOS/GSUB discretionary shaping differences cannot fingerprint the OS.
++      constexpr std::uint32_t kTagKern = HB_TAG('k', 'e', 'r', 'n');
++      constexpr std::uint32_t kTagLiga = HB_TAG('l', 'i', 'g', 'a');
++      constexpr std::uint32_t kTagClig = HB_TAG('c', 'l', 'i', 'g');
++      constexpr std::uint32_t kTagDlig = HB_TAG('d', 'l', 'i', 'g');
++      bool has_kern = false;
++      bool has_liga = false;
++      for (auto& feature : features_) {
++        if (feature.tag == kTagKern) {
++          has_kern = true;
++          feature.value = feature.value ? 1u : 0u;
++        } else if (feature.tag == kTagLiga || feature.tag == kTagClig) {
++          has_liga = true;
++          feature.value = feature.value ? 1u : 0u;
++        } else if (feature.tag == kTagDlig) {
++          feature.value = 0u;
++        }
++      }
++      if (!has_kern)
++        Append({kTagKern, 1u});
++      if (!has_liga)
++        Append({kTagLiga, 1u});
++    }
++  }
+ }
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_description.cc b/third_party/blink/renderer/platform/fonts/font_description.cc
+index a0005a2..b0005a2
+--- a/third_party/blink/renderer/platform/fonts/font_description.cc
++++ b/third_party/blink/renderer/platform/fonts/font_description.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
+ #include "third_party/blink/renderer/platform/fonts/opentype/font_settings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -418,5 +419,15 @@ FontDescription::Kerning FontDescription::GetKerning() const {
+   const Kerning kerning = static_cast<Kerning>(fields_.kerning_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Resolve kAutoKerning deterministically to kNormalKerning under active
++      // Prism profiles so bundled OS font kerning tables do not diverge by
++      // host platform auto-kerning heuristics or font-size thresholds.
++      if (kerning == kAutoKerning) {
++        return kNormalKerning;
++      }
++    }
++  }
+   return kerning;
+ }
+ 
+ FontDescription::LigaturesState FontDescription::CommonLigaturesState() const {

@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 394/395] media/audio+blink: isolate audio output device sinkId validation and origin-scoped device hashing per profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/audio_output_devices/html_media_element_audio_output_device.cc b/third_party/blink/renderer/modules/audio_output_devices/html_media_element_audio_output_device.cc
+index a0002f7..b0002f7
+--- a/third_party/blink/renderer/modules/audio_output_devices/html_media_element_audio_output_device.cc
++++ b/third_party/blink/renderer/modules/audio_output_devices/html_media_element_audio_output_device.cc
+@@ -20,4 +20,10 @@
+ #include "third_party/blink/renderer/modules/audio_output_devices/html_media_element_audio_output_device.h"
+ #include "third_party/blink/renderer/core/html/media/html_media_element.h"
++#include "prism/media/prism_media_devices.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <iomanip>
++#include <sstream>
++#include <string>
+ 
+ namespace blink {
+@@ -162,9 +168,33 @@ ScriptPromise<IDLUndefined> HTMLMediaElementAudioOutputDevice::setSinkId(
+     const String& sink_id,
+     ExceptionState& exception_state) {
+   ExecutionContext* context = ExecutionContext::From(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!sink_id.empty() && sink_id != "default") {
++      // Derive the sole profile+origin-scoped canonical audio output sinkId
++      // so cross-origin or raw host hardware sink IDs cannot be probed.
++      const std::string origin_str =
++          (context && context->GetSecurityOrigin())
++              ? context->GetSecurityOrigin()->ToString().Utf8()
++              : std::string("null");
++      std::uint64_t h = prism::media_devices::detail::kFnv1aOffsetBasis64;
++      h = prism::media_devices::detail::Fnv1aUpdateUint64(h,
++                                                          profile->audio_seed);
++      h = prism::media_devices::detail::Fnv1aUpdateBytes(h, origin_str);
++      h = prism::media_devices::detail::Fnv1aUpdateBytes(h, "audiooutput:0");
++      std::ostringstream oss;
++      oss << std::hex << std::setfill('0') << std::setw(16) << h;
++      const String expected_sink = String::FromUTF8(oss.str());
++      if (sink_id != expected_sink) {
++        exception_state.ThrowDOMException(
++            DOMExceptionCode::kNotFoundError,
++            "Requested audio output device is not available in active profile.");
++        return EmptyPromise();
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+   auto promise = resolver->Promise();
+   SetSinkIdInternal(element, sink_id, resolver);
+   return promise;
+ }
+diff --git a/content/browser/renderer_host/media/audio_output_authorization_handler.cc b/content/browser/renderer_host/media/audio_output_authorization_handler.cc
+index a0002f8..b0002f8
+--- a/content/browser/renderer_host/media/audio_output_authorization_handler.cc
++++ b/content/browser/renderer_host/media/audio_output_authorization_handler.cc
+@@ -26,4 +26,7 @@
+ #include "content/browser/renderer_host/media/audio_output_authorization_handler.h"
+ #include "media/audio/audio_device_description.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
+ 
+ namespace content {
+@@ -118,11 +121,25 @@ void AudioOutputAuthorizationHandler::RequestDeviceAuthorization(
+     const std::string& device_id,
+     AuthorizationCompletedCallback cb) const {
+   DCHECK_CURRENTLY_ON(BrowserThread::IO);
++  std::string effective_device_id = device_id;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Collapse communications and empty aliases onto the canonical default
++      // output sink so host multi-endpoint audio routing is not exposed.
++      if (effective_device_id.empty() ||
++          effective_device_id ==
++              media::AudioDeviceDescription::kDefaultDeviceId ||
++          effective_device_id ==
++              media::AudioDeviceDescription::kCommunicationsDeviceId) {
++        effective_device_id = media::AudioDeviceDescription::kDefaultDeviceId;
++      }
++    }
++  }
+   if (media::AudioDeviceDescription::IsDefaultDevice(effective_device_id)) {
+     GetDeviceParameters(std::move(cb),
+                         media::AudioDeviceDescription::kDefaultDeviceId);
+     return;
+   }
+   CheckAccessAndTranslateDeviceId(render_frame_id, session_id,
+-                                  device_id, std::move(cb));
++                                  effective_device_id, std::move(cb));
+ }

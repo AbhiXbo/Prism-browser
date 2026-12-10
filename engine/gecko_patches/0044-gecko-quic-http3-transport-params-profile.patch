@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 44/44] netwerk/protocol/http: enforce QUIC and HTTP/3 transport parameters and QPACK pseudo-header profile
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000044..4000044 100644
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -28,7 +28,29 @@
+ #include "Http3Session.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace mozilla::net {
+ 
++namespace {
++
++prism::tls::TlsHttp2Profile BuildPrismQuicTransportProfile(
++    const prism::PrismRuntimeProfile& profile) {
++  prism::tls::ProfileSynthesisOptions opts;
++  opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++  opts.seed =
++      profile.canvas_seed != 0 ? profile.canvas_seed : 0x505249534d343400ULL;
++  opts.has_sni_domain = true;
++  opts.enable_grease = true;
++  opts.permute_extensions = true;
++  opts.include_alps = true;
++  opts.include_ech = true;
++  auto synthesized = prism::tls::SynthesizeChromiumProfile(opts);
++  synthesized.tls.transport = prism::tls::TransportProtocol::kQuic;
++  return synthesized;
++}
++
++}  // namespace
++
+ nsresult Http3Session::Init(const nsHttpConnectionInfo* aConnInfo,
+                             nsINetAddr* aSelfAddr, nsINetAddr* aPeerAddr,
+@@ -264,5 +286,23 @@ nsresult Http3Session::Init(const nsHttpConnectionInfo* aConnInfo,
+   uint32_t maxTableSize = gHttpHandler->Http3QpackTableSize();
+   uint16_t maxBlockedStreams = gHttpHandler->Http3QpackMaxBlockedStreams();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto quicProfile = BuildPrismQuicTransportProfile(*profile);
++    if (prism::tls::VerifyTlsHttp2Parity(quicProfile).ok) {
++      maxTableSize = prism::tls::kChromiumH2HeaderTableSize;
++      maxBlockedStreams = 100u;
++      mQuicInitialMaxData =
++          static_cast<uint64_t>(prism::tls::kChromiumH2ConnectionWindowUpdate) +
++          65535ULL;
++      mQuicInitialMaxStreamDataBidiLocal =
++          prism::tls::kChromiumH2InitialWindowSize;
++      mQuicInitialMaxStreamDataBidiRemote =
++          prism::tls::kChromiumH2InitialWindowSize;
++      mQuicInitialMaxStreamDataUni = 1048576ULL;
++      mQuicMaxIdleTimeoutMs = 30000ULL;
++      mQuicEnableGreaseTransportParams = quicProfile.tls.grease_enabled;
++      mQuicMaxHeaderListSize = prism::tls::kChromiumH2MaxHeaderListSize;
++    }
++  }
+   nsresult rv = mHttp3Connection->Init(
+       aConnInfo->Origin(), alpn, aSelfAddr, aPeerAddr, maxTableSize,
+       maxBlockedStreams);
+diff --git a/netwerk/protocol/http/Http3Stream.cpp b/netwerk/protocol/http/Http3Stream.cpp
+index 3000144..4000144 100644
+--- a/netwerk/protocol/http/Http3Stream.cpp
++++ b/netwerk/protocol/http/Http3Stream.cpp
+@@ -22,5 +22,7 @@
+ #include "Http3Stream.h"
+ #include "Http3Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace mozilla::net {
+ 
+@@ -342,2 +344,29 @@ nsresult Http3Stream::SendRequestHeaders() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::tls::ProfileSynthesisOptions opts;
++    opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++    opts.seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534d343400ULL;
++    const auto synthesized = prism::tls::SynthesizeChromiumProfile(opts);
++    if (prism::tls::VerifyTlsHttp2Parity(synthesized).ok) {
++      nsTArray<nsCString> orderedPseudoNames;
++      for (const auto ph : synthesized.http2.pseudo_header_order) {
++        switch (ph) {
++          case prism::tls::H2PseudoHeader::kMethod:
++            orderedPseudoNames.AppendElement(":method"_ns);
++            break;
++          case prism::tls::H2PseudoHeader::kAuthority:
++            orderedPseudoNames.AppendElement(":authority"_ns);
++            break;
++          case prism::tls::H2PseudoHeader::kScheme:
++            orderedPseudoNames.AppendElement(":scheme"_ns);
++            break;
++          case prism::tls::H2PseudoHeader::kPath:
++            orderedPseudoNames.AppendElement(":path"_ns);
++            break;
++        }
++      }
++      mSession->SetPrismQpackPseudoHeaderOrder(orderedPseudoNames);
++    }
++  }
+   return SendRequestHeadersInternal();
+ }

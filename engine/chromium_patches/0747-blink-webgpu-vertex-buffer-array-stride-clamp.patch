@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 747/750] blink/webgpu: clamp requiredLimits.maxVertexBufferArrayStride in GPUAdapter and guard vertex buffer slots in GPURenderPassEncoder
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index a000748..b000748
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -24,4 +24,8 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <limits>
+ 
+ namespace blink {
+@@ -216,6 +220,31 @@ ScriptPromise<GPUDevice> GPUAdapter::requestDevice(
+   wgpu::RequiredLimits required_limits = {};
+   if (descriptor && descriptor->hasRequiredLimits()) {
+     if (!ConvertRequiredLimits(descriptor->requiredLimits(), &required_limits,
+                                exception_state)) {
+       return EmptyPromise();
+     }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Enforce anchored maxVertexBufferArrayStride and 4-byte WebGPU spec
++        // alignment during requestDevice() so callers cannot probe discrete
++        // host GPU drivers that advertise 4096-byte or higher vertex strides.
++        constexpr std::uint32_t kAnchoredMaxVertexBufferArrayStride = 2048u;
++        constexpr std::uint32_t kAnchoredMaxVertexBuffers = 8u;
++        const std::uint32_t req_stride =
++            required_limits.limits.maxVertexBufferArrayStride;
++        if (req_stride != wgpu::kLimitU32Undefined) {
++          if (req_stride > kAnchoredMaxVertexBufferArrayStride ||
++              (req_stride % 4u) != 0u) {
++            exception_state.ThrowDOMException(
++                DOMExceptionCode::kOperationError,
++                "Requested maxVertexBufferArrayStride exceeds anchored limit.");
++            return EmptyPromise();
++          }
++          required_limits.limits.maxVertexBufferArrayStride =
++              std::min(req_stride, kAnchoredMaxVertexBufferArrayStride);
++        }
++        const std::uint32_t req_buffers =
++            required_limits.limits.maxVertexBuffers;
++        if (req_buffers != wgpu::kLimitU32Undefined &&
++            req_buffers > kAnchoredMaxVertexBuffers) {
++          exception_state.ThrowDOMException(
++              DOMExceptionCode::kOperationError,
++              "Requested maxVertexBuffers exceeds anchored limit.");
++          return EmptyPromise();
++        }
++      }
++    }
+     dawn_desc.requiredLimits = &required_limits;
+   }
+ 
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_render_pass_encoder.cc b/third_party/blink/renderer/modules/webgpu/gpu_render_pass_encoder.cc
+index a000749..b000749
+--- a/third_party/blink/renderer/modules/webgpu/gpu_render_pass_encoder.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_render_pass_encoder.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_render_pass_encoder.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_buffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <algorithm>
+ 
+ namespace blink {
+@@ -148,7 +151,26 @@ void GPURenderPassEncoder::setVertexBuffer(uint32_t slot,
+                                            uint64_t offset,
+                                            std::optional<uint64_t> size) {
+   wgpu::Buffer dawn_buffer = buffer ? buffer->GetHandle() : nullptr;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Guard vertex buffer slot index and 4-byte offset alignment against
++      // anchored WebGPU vertex-input limits before forwarding to Dawn so
++      // host drivers with >8 vertex slots emit identical validation errors.
++      constexpr std::uint32_t kAnchoredMaxVertexBuffers = 8u;
++      if (slot >= kAnchoredMaxVertexBuffers) {
++        device()->InjectError(
++            wgpu::ErrorType::Validation,
++            "Vertex buffer slot exceeds anchored maxVertexBuffers limit.");
++        return;
++      }
++      if ((offset & 3ULL) != 0ULL) {
++        device()->InjectError(
++            wgpu::ErrorType::Validation,
++            "Vertex buffer offset must be a multiple of 4 bytes.");
++        return;
++      }
++    }
++  }
+   uint64_t dawn_size = size.value_or(wgpu::kWholeSize);
+   GetHandle().SetVertexBuffer(slot, dawn_buffer, offset, dawn_size);
+ }

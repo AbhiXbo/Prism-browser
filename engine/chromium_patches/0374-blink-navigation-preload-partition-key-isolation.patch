@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 374/375] blink/service_worker: enforce partitioned StorageKey isolation on NavigationPreloadManager state and preload requests
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/service_worker/navigation_preload_manager.cc b/third_party/blink/renderer/modules/service_worker/navigation_preload_manager.cc
+index a000377..b000377 100644
+--- a/third_party/blink/renderer/modules/service_worker/navigation_preload_manager.cc
++++ b/third_party/blink/renderer/modules/service_worker/navigation_preload_manager.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/service_worker/navigation_preload_manager.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -34,3 +36,21 @@ ScriptPromise<IDLUndefined> NavigationPreloadManager::enable(
+     ScriptState* script_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string nav_preload_scope =
++          "prism_nav_preload_enable:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)nav_preload_scope;
++      ExecutionContext* context = ExecutionContext::From(script_state);
++      if (!context || !context->GetSecurityOrigin() ||
++          context->GetSecurityOrigin()->IsOpaque() ||
++          context->GetStorageKey().IsThirdPartyContext()) {
++        return ScriptPromise<IDLUndefined>::RejectWithDOMException(
++            script_state,
++            MakeGarbageCollected<DOMException>(
++                DOMExceptionCode::kSecurityError,
++                "NavigationPreload enable blocked by Prism partition isolation."));
++      }
++    }
++  }
+   return SetEnabled(true, script_state);
+ }
+@@ -58,4 +78,25 @@ ScriptPromise<IDLUndefined> NavigationPreloadManager::setHeaderValue(
+     ScriptState* script_state,
+     const String& value) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string nav_preload_hdr_scope =
++          "prism_nav_preload_header:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)nav_preload_hdr_scope;
++      ExecutionContext* context = ExecutionContext::From(script_state);
++      // Reject custom Service-Worker-Navigation-Preload headers in opaque or
++      // third-party storage partitions to prevent cross-site state tagging.
++      if (!context || !context->GetSecurityOrigin() ||
++          context->GetSecurityOrigin()->IsOpaque() ||
++          context->GetStorageKey().IsThirdPartyContext() ||
++          value.length() > 256u) {
++        return ScriptPromise<IDLUndefined>::RejectWithDOMException(
++            script_state,
++            MakeGarbageCollected<DOMException>(
++                DOMExceptionCode::kSecurityError,
++                "NavigationPreload header blocked by Prism partition isolation."));
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+diff --git a/content/browser/service_worker/service_worker_fetch_dispatcher.cc b/content/browser/service_worker/service_worker_fetch_dispatcher.cc
+index a000378..b000378 100644
+--- a/content/browser/service_worker/service_worker_fetch_dispatcher.cc
++++ b/content/browser/service_worker/service_worker_fetch_dispatcher.cc
+@@ -34,4 +34,6 @@
+ #include "content/browser/service_worker/service_worker_fetch_dispatcher.h"
+ #include "content/browser/service_worker/service_worker_version.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -712,5 +714,23 @@ bool ServiceWorkerFetchDispatcher::MaybeStartNavigationPreload(
+     const network::ResourceRequest& original_request,
+     base::OnceClosure on_response) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string sw_preload_dispatch_scope =
++          "prism_nav_preload_dispatch:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)sw_preload_dispatch_scope;
++      // Do not issue navigation preload requests when the Service Worker
++      // StorageKey is third-party/opaque or lacks a partitioned isolation key.
++      if (version_->key().IsThirdPartyContext() ||
++          version_->key().origin().opaque() ||
++          !original_request.trusted_params.has_value() ||
++          original_request.trusted_params->isolation_info
++              .network_anonymization_key()
++              .IsEmpty()) {
++        return false;
++      }
++    }
++  }
+   if (resource_type_ != blink::mojom::ResourceType::kMainFrame &&
+       resource_type_ != blink::mojom::ResourceType::kSubFrame) {
+     return false;

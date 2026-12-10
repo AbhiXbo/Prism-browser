@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 620/620] blink/attribution_reporting: disable Attribution Reporting API triggers and source registration under active Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/attribution_src_loader.cc b/third_party/blink/renderer/core/frame/attribution_src_loader.cc
+index a00061e..b00061e
+--- a/third_party/blink/renderer/core/frame/attribution_src_loader.cc
++++ b/third_party/blink/renderer/core/frame/attribution_src_loader.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/core/frame/attribution_src_loader.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -446,6 +448,17 @@ std::optional<blink::Impression> AttributionSrcLoader::RegisterNavigation(
+     const KURL& navigation_url,
+     const AtomicString& attribution_src,
+     HTMLAnchorElement* element) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_attribution_nav_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable navigation-bound Attribution Reporting source registration
++      // under active Prism FPI so impressions never cross first-party bounds.
++      return std::nullopt;
++    }
++  }
+   if (!CanRegister(navigation_url, element, /*request_id=*/std::nullopt)) {
+     return std::nullopt;
+   }
+@@ -512,5 +525,16 @@ bool AttributionSrcLoader::MaybeRegisterAttributionHeaders(
+     const ResourceRequest& request,
+     const ResourceResponse& response,
+     const Resource* resource) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_attribution_resp_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Ignore Attribution-Reporting-Register-Source and -Trigger response
++      // headers in Blink under active Prism FPI.
++      return false;
++    }
++  }
+   if (!CanRegister(response.CurrentRequestUrl(), /*element=*/nullptr,
+                    request.InspectorId())) {
+
+diff --git a/content/browser/attribution_reporting/attribution_manager_impl.cc b/content/browser/attribution_reporting/attribution_manager_impl.cc
+index a00061f..b00061f
+--- a/content/browser/attribution_reporting/attribution_manager_impl.cc
++++ b/content/browser/attribution_reporting/attribution_manager_impl.cc
+@@ -38,4 +38,6 @@
+ #include "content/browser/attribution_reporting/attribution_manager_impl.h"
+ #include "content/browser/attribution_reporting/attribution_trigger.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -568,4 +570,15 @@ void AttributionManagerImpl::HandleTrigger(
+     AttributionTrigger trigger,
+     GlobalRenderFrameHostId render_frame_host_id) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_attribution_trigger_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Drop browser-side Attribution Reporting trigger ingestion under active
++      // Prism FPI so conversion triggers are never matched or reported.
++      return;
++    }
++  }
+   MaybeEnqueueEvent(SourceOrTrigger{std::move(trigger), render_frame_host_id});
+ }
+
+diff --git a/content/browser/attribution_reporting/attribution_data_host_manager_impl.cc b/content/browser/attribution_reporting/attribution_data_host_manager_impl.cc
+index a000620..b000620
+--- a/content/browser/attribution_reporting/attribution_data_host_manager_impl.cc
++++ b/content/browser/attribution_reporting/attribution_data_host_manager_impl.cc
+@@ -34,4 +34,6 @@
+ #include "content/browser/attribution_reporting/attribution_data_host_manager_impl.h"
+ #include "content/browser/attribution_reporting/attribution_suitable_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -812,6 +814,17 @@ void AttributionDataHostManagerImpl::NotifyNavigationRegistrationStarted(
+     const AttributionSuitableContext& suitable_context,
+     const blink::AttributionSrcToken& attribution_src_token,
+     int64_t navigation_id) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_attribution_datahost_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable browser-side navigation source/trigger data host registration
++      // under active Prism FPI.
++      return;
++    }
++  }
+   if (registrations_.size() >= kMaxRegistrations) {
+     return;
+   }

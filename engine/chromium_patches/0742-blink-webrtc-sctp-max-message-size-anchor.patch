@@ -1,0 +1,100 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 742/745] blink+webrtc/sctp: anchor dcSCTP transport and outbound SDP max-message-size to Prism profile ceiling
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/webrtc/media/sctp/dcsctp_transport.cc b/third_party/webrtc/media/sctp/dcsctp_transport.cc
+index a000743..b000743
+--- a/third_party/webrtc/media/sctp/dcsctp_transport.cc
++++ b/third_party/webrtc/media/sctp/dcsctp_transport.cc
+@@ -26,4 +26,7 @@
+ #include "media/sctp/dcsctp_transport.h"
+ #include "net/dcsctp/public/dcsctp_options.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace webrtc {
+@@ -188,7 +191,26 @@ bool DcSctpTransport::Start(const SctpOptions& options) {
+   dcsctp::DcSctpOptions dcsctp_options;
+   dcsctp_options.local_port = options.local_port;
+   dcsctp_options.remote_port = options.remote_port;
+   dcsctp_options.max_message_size = options.max_message_size;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce Prism OS-profile SCTP max_message_size ceiling directly at the
++      // dcSCTP socket initialization layer so transport buffers cannot expose
++      // host-specific WebRTC stack defaults.
++      if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++        return false;
++      }
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const size_t canonical_max_msg = is_mobile ? 65536U : 262144U;
++      if (dcsctp_options.max_message_size == 0U ||
++          dcsctp_options.max_message_size > canonical_max_msg) {
++        dcsctp_options.max_message_size = canonical_max_msg;
++      }
++      max_message_size_ = static_cast<int>(dcsctp_options.max_message_size);
++    }
++  }
+   if (options.max_send_buffer_size.has_value()) {
+     dcsctp_options.max_send_buffer_size = *options.max_send_buffer_size;
+   }
+@@ -242,7 +266,20 @@ void DcSctpTransport::SetMaxMessageSize(int max_message_size) {
+   RTC_DCHECK_RUN_ON(network_thread_);
+   if (max_message_size <= 0) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++        max_message_size_ = 0;
++        return;
++      }
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const int canonical_max_msg = is_mobile ? 65536 : 262144;
++      max_message_size = std::min(max_message_size, canonical_max_msg);
++    }
++  }
+   max_message_size_ = max_message_size;
+ }
+ 
+diff --git a/third_party/webrtc/pc/media_session.cc b/third_party/webrtc/pc/media_session.cc
+index a000744..b000744
+--- a/third_party/webrtc/pc/media_session.cc
++++ b/third_party/webrtc/pc/media_session.cc
+@@ -28,4 +28,7 @@
+ #include "pc/media_session.h"
+ #include "pc/session_description.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace webrtc {
+@@ -2114,6 +2117,22 @@ bool MediaSessionDescriptionFactory::AddSctpDataContentForOffer(
+   data->set_port(kSctpDefaultPort);
+   data->set_max_message_size(kSctpSendBufferSize);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor outbound SDP a=max-message-size advertisement to the active
++      // Prism OS profile ceiling before SDP serialization.
++      if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++        data->set_max_message_size(0);
++      } else {
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const int canonical_max_msg = is_mobile ? 65536 : 262144;
++        data->set_max_message_size(
++            std::min(data->max_message_size(), canonical_max_msg));
++      }
++    }
++  }
+   offer->AddContent(content_name, MediaProtocolType::kSctp,
+                     /*rejected=*/false, std::move(data));
+   return true;
+ }

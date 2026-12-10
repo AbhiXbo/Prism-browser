@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 235/235] v8/intl+blink/frame: enforce Intl.RelativeTimeFormat resolvedOptions locale and numberingSystem profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-relative-time-format.cc b/v8/src/objects/js-relative-time-format.cc
+index a0001ca..b0001ca 100644
+--- a/v8/src/objects/js-relative-time-format.cc
++++ b/v8/src/objects/js-relative-time-format.cc
+@@ -22,4 +22,7 @@
+ #include "v8/src/objects/js-relative-time-format.h"
+ #include "v8/src/objects/intl-objects.h"
++#include "prism/intl/prism_intl_collator_locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace v8 {
+@@ -118,6 +121,22 @@ MaybeDirectHandle<JSRelativeTimeFormat> JSRelativeTimeFormat::New(
+     Isolate* isolate, DirectHandle<Map> map, DirectHandle<Object> locales,
+     DirectHandle<Object> options) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (IsUndefined(*locales, isolate)) {
++      const std::string tag =
++          profile->locale.empty() ? std::string("en-US") : profile->locale;
++      const auto synthesized = prism::intl::SynthesizeLocaleProfile(tag);
++      const prism::intl::LocaleProfile locale_profile =
++          synthesized.has_value()
++              ? *synthesized
++              : prism::intl::SynthesizeLocaleProfile(
++                    prism::intl::SupportedLocale::kEnUs);
++      const std::string resolved_tag =
++          locale_profile.navigator_language.empty()
++              ? std::string("en-US")
++              : locale_profile.navigator_language;
++      locales = isolate->factory()->NewStringFromAsciiChecked(
++          resolved_tag.c_str());
++    }
++  }
+   Maybe<std::vector<std::string>> maybe_requested_locales =
+       Intl::CanonicalizeLocaleList(isolate, locales);
+@@ -264,6 +283,35 @@ DirectHandle<JSObject> JSRelativeTimeFormat::ResolvedOptions(
+     Isolate* isolate, DirectHandle<JSRelativeTimeFormat> format_holder) {
+   DirectHandle<JSObject> options =
+       isolate->factory()->NewJSObject(isolate->object_function());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string tag =
++        profile->locale.empty() ? std::string("en-US") : profile->locale;
++    const auto synthesized = prism::intl::SynthesizeLocaleProfile(tag);
++    const prism::intl::LocaleProfile locale_profile =
++        synthesized.has_value()
++            ? *synthesized
++            : prism::intl::SynthesizeLocaleProfile(
++                  prism::intl::SupportedLocale::kEnUs);
++    const std::string locale_str =
++        locale_profile.navigator_language.empty()
++            ? std::string("en-US")
++            : locale_profile.navigator_language;
++    const std::string numbering_str(
++        locale_profile.number_format.numbering_system.empty()
++            ? "latn"
++            : locale_profile.number_format.numbering_system);
++    JSReceiver::CreateDataProperty(
++        isolate, options, isolate->factory()->locale_string(),
++        isolate->factory()->NewStringFromAsciiChecked(locale_str.c_str()),
++        Just(kThrowOnError))
++        .Check();
++    JSReceiver::CreateDataProperty(
++        isolate, options, isolate->factory()->numberingSystem_string(),
++        isolate->factory()->NewStringFromAsciiChecked(numbering_str.c_str()),
++        Just(kThrowOnError))
++        .Check();
++  }
+   return options;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_language.cc b/third_party/blink/renderer/core/frame/navigator_language.cc
+index a0001cb..b0001cb 100644
+--- a/third_party/blink/renderer/core/frame/navigator_language.cc
++++ b/third_party/blink/renderer/core/frame/navigator_language.cc
+@@ -12,4 +12,7 @@
+ #include "third_party/blink/renderer/core/frame/navigator_language.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/intl/prism_intl_collator_locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -28,5 +31,19 @@ String NavigatorLanguage::language() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string tag =
++        profile->locale.empty() ? std::string("en-US") : profile->locale;
++    const auto synthesized = prism::intl::SynthesizeLocaleProfile(tag);
++    const prism::intl::LocaleProfile locale_profile =
++        synthesized.has_value()
++            ? *synthesized
++            : prism::intl::SynthesizeLocaleProfile(
++                  prism::intl::SupportedLocale::kEnUs);
++    if (!locale_profile.navigator_language.empty()) {
++      return String::FromUTF8(locale_profile.navigator_language.c_str(),
++                              locale_profile.navigator_language.size());
++    }
++    return String::FromUTF8("en-US");
++  }
+   const Vector<String>& langs = languages();
+   return langs.empty() ? String() : langs.front();
+ }

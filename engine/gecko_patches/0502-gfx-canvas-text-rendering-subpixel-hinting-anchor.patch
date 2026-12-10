@@ -1,0 +1,114 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 502/505] gfx/thebes + gfx/2d: enforce Canvas 2D text subpixel hinting and antialiasing OS-anchor coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxFont.cpp b/gfx/thebes/gfxFont.cpp
+index 3000502..4000502
+--- a/gfx/thebes/gfxFont.cpp
++++ b/gfx/thebes/gfxFont.cpp
+@@ -34,4 +34,48 @@
+ #include "gfxFont.h"
+ #include "gfxTextRun.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++enum class PrismHintingLevel : uint8_t {
++  kNone = 0,
++  kSlight = 1,
++  kNormal = 2,
++};
++
++struct PrismTextHintingAnchor {
++  PrismHintingLevel hinting = PrismHintingLevel::kSlight;
++  bool allowSubpixelPositioning = true;
++  bool forceGrayscaleAA = true;
++};
++
++[[nodiscard]] PrismTextHintingAnchor ResolvePrismTextHintingAnchor(
++    prism::OsFamily aOsFamily) noexcept {
++  PrismTextHintingAnchor anchor;
++  switch (aOsFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      anchor.hinting = PrismHintingLevel::kNone;
++      anchor.allowSubpixelPositioning = true;
++      anchor.forceGrayscaleAA = true;
++      break;
++    case prism::OsFamily::kWindows:
++      anchor.hinting = PrismHintingLevel::kSlight;
++      anchor.allowSubpixelPositioning = true;
++      anchor.forceGrayscaleAA = false;
++      break;
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    default:
++      anchor.hinting = PrismHintingLevel::kSlight;
++      anchor.allowSubpixelPositioning = false;
++      anchor.forceGrayscaleAA = true;
++      break;
++  }
++  return anchor;
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -2410,3 +2454,14 @@ void gfxFont::ConfigureCanvasGlyphRendering(
+     CanvasGlyphRenderParams& aOutParams) const {
+   PopulateHostGlyphRenderParams(aOutParams);
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const PrismTextHintingAnchor anchor =
++          ResolvePrismTextHintingAnchor(profile->os_family_enum);
++      aOutParams.mHintingMode = static_cast<uint8_t>(anchor.hinting);
++      aOutParams.mSubpixelPositioning = anchor.allowSubpixelPositioning;
++      aOutParams.mUseGrayscaleAntialiasing = anchor.forceGrayscaleAA;
++      aOutParams.mDisableHostAutoHint = true;
++      aOutParams.mDisableLcdSubpixelFilter = anchor.forceGrayscaleAA;
++    }
++  }
+ }
+diff --git a/gfx/2d/DrawTargetSkia.cpp b/gfx/2d/DrawTargetSkia.cpp
+index 3000602..4000602
+--- a/gfx/2d/DrawTargetSkia.cpp
++++ b/gfx/2d/DrawTargetSkia.cpp
+@@ -28,4 +28,20 @@
+ #include "DrawTargetSkia.h"
+ #include "ScaledFontBase.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldAnchorCanvasSubpixelHinting(
++    prism::OsFamily& aOutOsFamily) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutOsFamily = profile->os_family_enum;
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -1364,3 +1380,15 @@ void DrawTargetSkia::ApplyFontHintingForCanvas2D(
+     SkFont& aFont, const DrawOptions& aOptions) const {
+   ConfigureDefaultSkFontHinting(aFont, aOptions);
++  prism::OsFamily osFamily = prism::OsFamily::kUnknown;
++  if (ShouldAnchorCanvasSubpixelHinting(osFamily)) {
++    const bool isApple =
++        (osFamily == prism::OsFamily::kMacOS ||
++         osFamily == prism::OsFamily::kIOS);
++    const bool isWindows = (osFamily == prism::OsFamily::kWindows);
++    aFont.setForceAutoHinting(false);
++    aFont.setHinting(isApple ? SkFontHinting::kNone : SkFontHinting::kSlight);
++    aFont.setSubpixel(isApple || isWindows);
++    aFont.setEdging(isWindows ? SkFont::Edging::kSubpixelAntiAlias
++                              : SkFont::Edging::kAntiAlias);
++  }
+ }

@@ -1,0 +1,68 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 794/795] blink/css: anchor MediaValuesDynamic and MediaValuesCached HDR dynamic-range capability state to active OS display profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a000794..b000794
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -248,4 +250,18 @@ ColorSpaceGamut MediaValuesDynamic::ColorGamut() const {
+ bool MediaValuesDynamic::DeviceSupportsHDR() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor CSS dynamic-range HDR capability queries directly to the active
++      // OS display profile instead of the host monitor's EDID/color-space
++      // HDR headroom. Standard Windows, Linux, and Android profiles anchor to
++      // SDR; high-DPI macOS/iOS wide-gamut profiles report HDR only when DPR
++      // meets the Retina/XDR tier (>= 2.0).
++      const bool high_dpi_apple =
++          (profile->os_family_enum == prism::OsFamily::kMacOS ||
++           profile->os_family_enum == prism::OsFamily::kIOS) &&
++          std::isfinite(profile->dpr) && profile->dpr >= 2.0;
++      return high_dpi_apple;
++    }
++  }
+   return MediaValues::CalculateDeviceSupportsHDR(frame_);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a000794..b000794
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -112,5 +114,21 @@ MediaValuesCached::MediaValuesCachedData::MediaValuesCachedData(
+     color_gamut = MediaValues::CalculateColorGamut(frame);
+     device_supports_hdr = MediaValues::CalculateDeviceSupportsHDR(frame);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Keep cached MediaValues snapshots synchronized with the active OS
++        // display profile so off-main-thread style evaluation and cached
++        // @media (dynamic-range: high|standard) queries cannot observe raw
++        // host display HDR headroom.
++        const bool high_dpi_apple =
++            (profile->os_family_enum == prism::OsFamily::kMacOS ||
++             profile->os_family_enum == prism::OsFamily::kIOS) &&
++            std::isfinite(profile->dpr) && profile->dpr >= 2.0;
++        device_supports_hdr = high_dpi_apple;
++        if (!high_dpi_apple && color_gamut == ColorSpaceGamut::kRec2020) {
++          color_gamut = ColorSpaceGamut::kSRGB;
++        }
++      }
++    }
+     preferred_color_scheme =
+         MediaValues::CalculatePreferredColorScheme(frame);
+     forced_colors = MediaValues::CalculateForcedColors(frame);

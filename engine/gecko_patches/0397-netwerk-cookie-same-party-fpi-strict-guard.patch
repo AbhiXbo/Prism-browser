@@ -1,0 +1,116 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 397/400] netwerk/cookie: enforce strict SameParty and FPI profile guard in CookieCommons and CookieStorage
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/cookie/CookieCommons.cpp b/netwerk/cookie/CookieCommons.cpp
+index 3000397..4000397
+--- a/netwerk/cookie/CookieCommons.cpp
++++ b/netwerk/cookie/CookieCommons.cpp
+@@ -30,4 +30,38 @@
+ #include "CookieCommons.h"
+ #include "nsILoadInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++bool HasPrismScopedPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  if (aOriginAttributes.mPartitionKey.IsEmpty()) {
++    return false;
++  }
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoString expectedPrefix;
++  expectedPrefix.AssignLiteral(u"prism_cookie_fpi:");
++  expectedPrefix.Append(NS_ConvertUTF8toUTF16(
++      nsDependentCSubstring(scopeId.data(), scopeId.size())));
++  return StringBeginsWith(aOriginAttributes.mPartitionKey, expectedPrefix);
++}
++
++bool ShouldDenySamePartyCrossSiteCookie(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    bool aIsThirdPartyContext) noexcept {
++  if (!aIsThirdPartyContext) {
++    return false;
++  }
++  if (aOriginAttributes.mFirstPartyDomain.IsEmpty()) {
++    return true;
++  }
++  return !HasPrismScopedPartitionKey(aProfile, aOriginAttributes);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -412,6 +446,17 @@ bool CookieCommons::ShouldIncludeCrossSiteCookie(
+     nsIChannel* aChannel, nsIURI* aURI, bool aIsForeign) {
+   if (!aChannel || !aURI) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      nsCOMPtr<nsILoadInfo> loadInfo = aChannel->LoadInfo();
++      if (loadInfo) {
++        const OriginAttributes oa = loadInfo->GetOriginAttributes();
++        if (ShouldDenySamePartyCrossSiteCookie(*profile, oa, aIsForeign)) {
++          return false;
++        }
++      }
++    }
++  }
+   return CheckSameSite(aChannel, aURI, aIsForeign);
+ }
+diff --git a/netwerk/cookie/CookieStorage.cpp b/netwerk/cookie/CookieStorage.cpp
+index 3000497..4000497
+--- a/netwerk/cookie/CookieStorage.cpp
++++ b/netwerk/cookie/CookieStorage.cpp
+@@ -22,4 +22,26 @@
+ #include "CookieStorage.h"
+ #include "CookieCommons.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++mozilla::OriginAttributes BuildPrismCookieOriginAttributes(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aBaseAttrs) {
++  mozilla::OriginAttributes scoped = aBaseAttrs;
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoString key;
++  key.AssignLiteral(u"prism_cookie_fpi:");
++  key.Append(NS_ConvertUTF8toUTF16(
++      nsDependentCSubstring(scopeId.data(), scopeId.size())));
++  key.Append(u'|');
++  key.Append(aBaseAttrs.mFirstPartyDomain);
++  scoped.mPartitionKey = key;
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -318,5 +340,17 @@ void CookieStorage::GetCookiesWithOriginAttributes(
+     const OriginAttributesPattern& aPattern, const nsACString& aBaseDomain,
+     nsTArray<RefPtr<Cookie>>& aMatches) {
+   aMatches.Clear();
++  OriginAttributesPattern effectivePattern = aPattern;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      OriginAttributes baseAttrs;
++      if (aPattern.mFirstPartyDomain.WasPassed()) {
++        baseAttrs.mFirstPartyDomain = aPattern.mFirstPartyDomain.Value();
++      }
++      OriginAttributes scoped =
++          BuildPrismCookieOriginAttributes(*profile, baseAttrs);
++      effectivePattern.mPartitionKey.Construct(scoped.mPartitionKey);
++    }
++  }
+-  CollectMatchingCookies(aPattern, aBaseDomain, aMatches);
++  CollectMatchingCookies(effectivePattern, aBaseDomain, aMatches);
+ }

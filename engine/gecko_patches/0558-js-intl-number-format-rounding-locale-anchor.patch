@@ -1,0 +1,138 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 558/560] js/src/builtin/intl + intl/components: anchor ECMA-402 Intl.NumberFormat roundingMode and currencyDisplay to active Prism locale profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/NumberFormat.cpp b/js/src/builtin/intl/NumberFormat.cpp
+index 3000558..4000558
+--- a/js/src/builtin/intl/NumberFormat.cpp
++++ b/js/src/builtin/intl/NumberFormat.cpp
+@@ -28,4 +28,50 @@
+ #include "builtin/intl/NumberFormat.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string CanonicalizePrismNfRoundingLocale(
++    std::string_view aRaw) {
++  std::string tag(aRaw);
++  std::replace(tag.begin(), tag.end(), '_', '-');
++  const auto sep = tag.find('-');
++  for (std::size_t i = 0; i < tag.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(tag[i]);
++    if (sep == std::string::npos || i < sep) {
++      tag[i] = static_cast<char>(std::tolower(ch));
++    } else if (i > sep && tag.size() - sep - 1 == 2) {
++      tag[i] = static_cast<char>(std::toupper(ch));
++    }
++  }
++  return tag;
++}
++
++[[nodiscard]] std::string ResolvePrismNfRoundingAnchorLocale() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      return CanonicalizePrismNfRoundingLocale(profile->locale);
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      return "en-US";
++    }
++  }
++  return {};
++}
++
++[[nodiscard]] std::string_view ResolvePrismDefaultRoundingMode() noexcept {
++  return "halfExpand";
++}
++
++[[nodiscard]] std::string_view ResolvePrismDefaultCurrencyDisplay() noexcept {
++  return "symbol";
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -618,5 +664,27 @@ bool js::intl_ResolveNumberFormatRoundingAndCurrency(JSContext* cx,
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<NumberFormatObject*> numberFormat(
+       cx, &args[0].toObject().as<NumberFormatObject>());
++  const std::string anchorLocale = ResolvePrismNfRoundingAnchorLocale();
++  if (!anchorLocale.empty()) {
++    if (numberFormat->usesDefaultRoundingMode()) {
++      const std::string_view roundingMode = ResolvePrismDefaultRoundingMode();
++      RootedString modeStr(cx, NewStringCopyN<CanGC>(cx, roundingMode.data(),
++                                                     roundingMode.size()));
++      if (!modeStr) {
++        return false;
++      }
++      numberFormat->setResolvedRoundingMode(modeStr);
++    }
++    if (numberFormat->isCurrencyStyle() &&
++        numberFormat->usesDefaultCurrencyDisplay()) {
++      const std::string_view display = ResolvePrismDefaultCurrencyDisplay();
++      RootedString displayStr(
++          cx, NewStringCopyN<CanGC>(cx, display.data(), display.size()));
++      if (!displayStr) {
++        return false;
++      }
++      numberFormat->setResolvedCurrencyDisplay(displayStr);
++    }
++  }
+   return ResolveNumberFormatOptionsImpl(cx, numberFormat, args.rval());
+ }
+diff --git a/intl/components/src/NumberFormat.cpp b/intl/components/src/NumberFormat.cpp
+index 3000658..4000658
+--- a/intl/components/src/NumberFormat.cpp
++++ b/intl/components/src/NumberFormat.cpp
+@@ -18,4 +18,25 @@
+ #include "mozilla/intl/NumberFormat.h"
+ #include "mozilla/intl/ICU4CGlue.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool ResolvePrismIcuNumberLocale(std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      aOutLocale = profile->locale;
++      return true;
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      aOutLocale = "en-US";
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::intl {
+@@ -142,4 +163,19 @@ Result<UniquePtr<NumberFormat>, ICUError> NumberFormat::TryCreate(
+     std::string_view aLocale, const NumberFormatOptions& aOptions) {
+   NumberFormatOptions normalized = aOptions;
++  std::string anchorLocale;
++  if (ResolvePrismIcuNumberLocale(anchorLocale)) {
++    if (aLocale.empty()) {
++      aLocale = anchorLocale;
++    }
++    if (normalized.mRoundingMode == NumberFormatOptions::RoundingMode::Default) {
++      normalized.mRoundingMode = NumberFormatOptions::RoundingMode::HalfExpand;
++    }
++    if (normalized.mCurrency.isSome() &&
++        normalized.mCurrency->second ==
++            NumberFormatOptions::CurrencyDisplay::NarrowSymbol) {
++      normalized.mCurrency->second =
++          NumberFormatOptions::CurrencyDisplay::Symbol;
++    }
++  }
+   return NumberFormat::Initialize(aLocale, normalized);
+ }

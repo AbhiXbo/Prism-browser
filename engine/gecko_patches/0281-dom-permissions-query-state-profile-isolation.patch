@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 281/285] dom/permission: enforce profile-isolated permission query state keys
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/permission/Permissions.cpp b/dom/permission/Permissions.cpp
+index 3000281..4000281
+--- a/dom/permission/Permissions.cpp
++++ b/dom/permission/Permissions.cpp
+@@ -24,4 +24,22 @@
+ #include "Permissions.h"
+ #include "PermissionStatus.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedPermissionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aOriginKey) {
++  nsCString scoped;
++  scoped.AssignLiteral("prism_perm:");
++  scoped.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aOriginKey.IsEmpty()) {
++    scoped.Append('|');
++    scoped.Append(aOriginKey);
++  }
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -148,5 +166,10 @@ already_AddRefed<Promise> Permissions::Query(
+   nsAutoCString permissionKey(aOriginKey);
+   MOZ_ASSERT(!permissionKey.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      permissionKey = BuildProfileIsolatedPermissionKey(*profile, permissionKey);
++    }
++  }
+   return QueryPermissionStateInternal(permissionKey, aPermission, aRv);
+ }
+@@ -234,5 +257,10 @@ already_AddRefed<Promise> Permissions::Revoke(
+   nsAutoCString permissionKey(aOriginKey);
+   MOZ_ASSERT(!permissionKey.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      permissionKey = BuildProfileIsolatedPermissionKey(*profile, permissionKey);
++    }
++  }
+   return RevokePermissionStateInternal(permissionKey, aPermission, aRv);
+ }
+diff --git a/dom/permission/PermissionStatus.cpp b/dom/permission/PermissionStatus.cpp
+index 3000381..4000381
+--- a/dom/permission/PermissionStatus.cpp
++++ b/dom/permission/PermissionStatus.cpp
+@@ -22,4 +22,5 @@
+ #include "PermissionStatus.h"
+ #include "PermissionUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -112,6 +113,11 @@ nsresult PermissionStatus::UpdateState(
+   nsAutoCString originScope;
+   aPrincipal->GetOrigin(originScope);
+   originScope.Append(mType);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return UpdateProfileIsolatedPermissionState(profile->profile_id, originScope);
++    }
++  }
+   return ApplyPermissionStateUpdate(originScope);
+ }

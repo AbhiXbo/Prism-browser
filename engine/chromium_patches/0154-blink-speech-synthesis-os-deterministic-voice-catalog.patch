@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 154/155] blink/speech+content: enforce SpeechSynthesis::getVoices OS-anchored deterministic voice catalog
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+index a000128..b000128 100644
+--- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
++++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+@@ -30,5 +30,8 @@
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis.h"
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis_voice.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/speech/prism_speech_voices_synth.h"
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -168,6 +171,36 @@ const HeapVector<Member<SpeechSynthesisVoice>>& SpeechSynthesis::getVoices() {
+   if (!voice_list_.empty()) {
+     return voice_list_;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::speech::SpeechProfileConfig cfg;
++    cfg.platform = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                       ? prism::speech::OsPlatform::kMacOS
++                   : (profile->os_family_enum == prism::OsFamily::kLinux)
++                       ? prism::speech::OsPlatform::kLinux
++                   : (profile->os_family_enum == prism::OsFamily::kAndroid)
++                       ? prism::speech::OsPlatform::kAndroid
++                   : (profile->os_family_enum == prism::OsFamily::kIOS)
++                       ? prism::speech::OsPlatform::kIOS
++                       : prism::speech::OsPlatform::kWindows;
++    cfg.profile_seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->audio_seed, 0x5350454543485643ULL);
++    cfg.primary_locale =
++        profile->locale.empty() ? std::string("en-US") : profile->locale;
++    cfg.accepted_locales = {cfg.primary_locale};
++    cfg.locale_filter_mode = prism::speech::LocaleFilterMode::kAcceptedLanguages;
++    cfg.readiness_mode = prism::speech::AsyncReadinessMode::kImmediate;
++    const auto catalog = prism::speech::SynthesizeVoiceCatalog(cfg);
++    for (const auto& entry : catalog) {
++      auto platform_voice = std::make_unique<PlatformSpeechSynthesisVoice>(
++          String::FromUTF8(entry.voice_uri.c_str()),
++          String::FromUTF8(entry.name.c_str()),
++          String::FromUTF8(entry.lang.c_str()), entry.local_service,
++          entry.is_default);
++      voice_list_.push_back(
++          MakeGarbageCollected<SpeechSynthesisVoice>(std::move(platform_voice)));
++    }
++    return voice_list_;
++  }
+   if (!platform_speech_synthesizer_) {
+     InitializeController();
+   }
+diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/speech/tts_controller_impl.cc
+index a000129..b000129 100644
+--- a/content/browser/speech/tts_controller_impl.cc
++++ b/content/browser/speech/tts_controller_impl.cc
+@@ -22,5 +22,8 @@
+ #include "content/browser/speech/tts_controller_impl.h"
+ #include "content/public/browser/tts_platform.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/speech/prism_speech_voices_synth.h"
++#include <string>
+ 
+ namespace content {
+ 
+@@ -426,6 +429,34 @@ void TtsControllerImpl::GetVoices(BrowserContext* browser_context,
+   if (!out_voices) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::speech::SpeechProfileConfig cfg;
++    cfg.platform = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                       ? prism::speech::OsPlatform::kMacOS
++                   : (profile->os_family_enum == prism::OsFamily::kLinux)
++                       ? prism::speech::OsPlatform::kLinux
++                   : (profile->os_family_enum == prism::OsFamily::kAndroid)
++                       ? prism::speech::OsPlatform::kAndroid
++                   : (profile->os_family_enum == prism::OsFamily::kIOS)
++                       ? prism::speech::OsPlatform::kIOS
++                       : prism::speech::OsPlatform::kWindows;
++    cfg.profile_seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->audio_seed, 0x5350454543485643ULL);
++    cfg.primary_locale =
++        profile->locale.empty() ? std::string("en-US") : profile->locale;
++    cfg.accepted_locales = {cfg.primary_locale};
++    cfg.locale_filter_mode = prism::speech::LocaleFilterMode::kAcceptedLanguages;
++    const auto catalog = prism::speech::SynthesizeVoiceCatalog(cfg);
++    out_voices->clear();
++    for (const auto& entry : catalog) {
++      VoiceData voice;
++      voice.name = entry.name;
++      voice.lang = entry.lang;
++      voice.remote = !entry.local_service;
++      out_voices->push_back(std::move(voice));
++    }
++    return;
++  }
+   TtsPlatform* tts_platform = GetTtsPlatform();
+   if (tts_platform) {
+     tts_platform->GetVoices(out_voices);

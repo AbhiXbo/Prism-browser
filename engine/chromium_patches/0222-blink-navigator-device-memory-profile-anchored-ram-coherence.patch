@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 222/225] blink/frame+workers: enforce Navigator.deviceMemory profile-anchored RAM bucket coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+index a0001b0..b0001b0 100644
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -10,4 +10,7 @@
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -18,4 +21,29 @@ float NavigatorDeviceMemory::deviceMemory() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const double configured_gb =
++        (std::isfinite(profile->device_memory_gb) &&
++         profile->device_memory_gb > 0.0)
++            ? profile->device_memory_gb
++            : (is_mobile ? 4.0 : 8.0);
++    if (configured_gb >= 8.0) {
++      return 8.0f;
++    }
++    if (configured_gb >= 4.0) {
++      return 4.0f;
++    }
++    if (configured_gb >= 2.0) {
++      return 2.0f;
++    }
++    if (configured_gb >= 1.0) {
++      return 1.0f;
++    }
++    if (configured_gb >= 0.5) {
++      return 0.5f;
++    }
++    return 0.25f;
++  }
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/workers/worker_navigator.cc b/third_party/blink/renderer/core/workers/worker_navigator.cc
+index a0001b1..b0001b1 100644
+--- a/third_party/blink/renderer/core/workers/worker_navigator.cc
++++ b/third_party/blink/renderer/core/workers/worker_navigator.cc
+@@ -14,4 +14,7 @@
+ #include "third_party/blink/renderer/core/workers/worker_navigator.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -52,4 +55,25 @@ float WorkerNavigator::deviceMemory() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const double configured_gb =
++        (std::isfinite(profile->device_memory_gb) &&
++         profile->device_memory_gb > 0.0)
++            ? profile->device_memory_gb
++            : (is_mobile ? 4.0 : 8.0);
++    const auto tier = prism::timing::NormalizeDeviceMemoryGb(
++        static_cast<std::uint32_t>(std::lround(configured_gb)));
++    switch (tier) {
++      case prism::timing::DeviceMemoryTierGb::k4Gb:
++        return 4.0f;
++      case prism::timing::DeviceMemoryTierGb::k8Gb:
++      case prism::timing::DeviceMemoryTierGb::k16Gb:
++      case prism::timing::DeviceMemoryTierGb::k32Gb:
++      default:
++        return 8.0f;
++    }
++  }
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 

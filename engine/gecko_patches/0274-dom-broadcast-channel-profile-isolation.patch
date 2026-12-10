@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 274/275] dom/broadcastchannel: enforce profile-isolated channel partitioning in BroadcastChannelService
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/broadcastchannel/BroadcastChannelService.cpp b/dom/broadcastchannel/BroadcastChannelService.cpp
+index 3000274..4000274
+--- a/dom/broadcastchannel/BroadcastChannelService.cpp
++++ b/dom/broadcastchannel/BroadcastChannelService.cpp
+@@ -26,4 +26,22 @@
+ #include "BroadcastChannelService.h"
+ #include "BroadcastChannelParent.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedBroadcastKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aOriginKey) {
++  nsCString partitioned;
++  partitioned.AssignLiteral("prism_bc:");
++  partitioned.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aOriginKey.IsEmpty()) {
++    partitioned.Append('|');
++    partitioned.Append(aOriginKey);
++  }
++  return partitioned;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,5 +130,10 @@ void BroadcastChannelService::RegisterActor(
+   nsAutoCString originKey(aOrigin);
+   NS_ENSURE_TRUE_VOID(!originKey.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      originKey = BuildProfileIsolatedBroadcastKey(*profile, originKey);
++    }
++  }
+   RegisterActorInternal(aParent, originKey);
+ }
+@@ -178,5 +201,10 @@ void BroadcastChannelService::PostMessage(
+   nsAutoCString originKey(aOrigin);
+   NS_ENSURE_TRUE_VOID(!originKey.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      originKey = BuildProfileIsolatedBroadcastKey(*profile, originKey);
++    }
++  }
+   PostMessageInternal(aParent, aData, originKey);
+ }
+diff --git a/dom/broadcastchannel/BroadcastChannelParent.cpp b/dom/broadcastchannel/BroadcastChannelParent.cpp
+index 3000374..4000374
+--- a/dom/broadcastchannel/BroadcastChannelParent.cpp
++++ b/dom/broadcastchannel/BroadcastChannelParent.cpp
+@@ -24,4 +24,5 @@
+ #include "BroadcastChannelParent.h"
+ #include "BroadcastChannelService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -88,6 +89,11 @@ mozilla::ipc::IPCResult BroadcastChannelParent::RecvPostMessage(
+   if (!mService) {
+     return IPC_FAIL_NO_REASON(this);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return DispatchProfileIsolatedMessage(profile->profile_id, aData);
++    }
++  }
+   mService->PostMessage(this, aData, mOrigin);
+   return IPC_OK();
+ }

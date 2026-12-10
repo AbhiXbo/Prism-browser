@@ -1,0 +1,122 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 722/725] dom/media/webrtc: anchor RTCDtlsTransport certificate fingerprint hash algorithm and digest formatting to canonical sha-256 under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsapi/RTCDtlsTransport.cpp b/dom/media/webrtc/jsapi/RTCDtlsTransport.cpp
+index 3000722..4000722
+--- a/dom/media/webrtc/jsapi/RTCDtlsTransport.cpp
++++ b/dom/media/webrtc/jsapi/RTCDtlsTransport.cpp
+@@ -24,4 +24,43 @@
+ #include "RTCDtlsTransport.h"
+ #include "transport/dtlsidentity.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <string>
++#include <string_view>
++
++namespace {
++
++constexpr std::string_view kPrismCanonicalDtlsHashAlg = "sha-256";
++
++[[nodiscard]] bool IsPrismDtlsFingerprintAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] std::string CanonicalizePrismDtlsHashAlgorithm(
++    std::string_view aRawAlg) {
++  std::string lowered(aRawAlg);
++  for (char& ch : lowered) {
++    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
++  }
++  if (lowered != kPrismCanonicalDtlsHashAlg) {
++    return std::string(kPrismCanonicalDtlsHashAlg);
++  }
++  return lowered;
++}
++
++[[nodiscard]] std::string CanonicalizePrismDtlsFingerprintHex(
++    std::string_view aRawValue) {
++  std::string normalized(aRawValue);
++  for (char& ch : normalized) {
++    ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
++  }
++  return normalized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -148,6 +187,13 @@ void RTCDtlsTransport::BuildFingerprintRecord(
+     const std::string& aAlgorithm,
+     const std::string& aDigestValue,
+     RTCDtlsFingerprint& aOutFingerprint) const {
+-  aOutFingerprint.mAlgorithm.Construct(NS_ConvertUTF8toUTF16(aAlgorithm));
+-  aOutFingerprint.mValue.Construct(NS_ConvertUTF8toUTF16(aDigestValue));
++  if (IsPrismDtlsFingerprintAnchorActive()) {
++    const std::string alg = CanonicalizePrismDtlsHashAlgorithm(aAlgorithm);
++    const std::string hex = CanonicalizePrismDtlsFingerprintHex(aDigestValue);
++    aOutFingerprint.mAlgorithm.Construct(NS_ConvertUTF8toUTF16(alg));
++    aOutFingerprint.mValue.Construct(NS_ConvertUTF8toUTF16(hex));
++    return;
++  }
++  aOutFingerprint.mAlgorithm.Construct(NS_ConvertUTF8toUTF16(aAlgorithm));
++  aOutFingerprint.mValue.Construct(NS_ConvertUTF8toUTF16(aDigestValue));
+ }
+diff --git a/dom/media/webrtc/transport/transportlayerdtls.cpp b/dom/media/webrtc/transport/transportlayerdtls.cpp
+index 3000822..4000822
+--- a/dom/media/webrtc/transport/transportlayerdtls.cpp
++++ b/dom/media/webrtc/transport/transportlayerdtls.cpp
+@@ -22,4 +22,35 @@
+ #include "transportlayerdtls.h"
+ #include "dtlsidentity.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
++#include <string_view>
++
++namespace {
++
++constexpr size_t kPrismSha256DigestBytes = 32u;
++constexpr std::string_view kPrismTransportDtlsHashAlg = "sha-256";
++
++[[nodiscard]] bool IsPrismTransportDtlsHashAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsCanonicalSha256Algorithm(std::string_view aAlgorithm) {
++  if (aAlgorithm.size() != kPrismTransportDtlsHashAlg.size()) {
++    return false;
++  }
++  for (size_t i = 0; i < aAlgorithm.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(aAlgorithm[i]);
++    if (static_cast<char>(std::tolower(ch)) != kPrismTransportDtlsHashAlg[i]) {
++      return false;
++    }
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -412,6 +443,12 @@ nsresult TransportLayerDtls::SetVerificationDigest(
+     const std::string& aAlgorithm,
+     const unsigned char* aDigestValue,
+     size_t aDigestLength) {
++  if (IsPrismTransportDtlsHashAnchorActive()) {
++    if (!IsCanonicalSha256Algorithm(aAlgorithm) ||
++        aDigestLength != kPrismSha256DigestBytes) {
++      return NS_ERROR_INVALID_ARG;
++    }
++  }
+   digests_.emplace_back(aAlgorithm, aDigestValue, aDigestLength);
+   return NS_OK;
+ }

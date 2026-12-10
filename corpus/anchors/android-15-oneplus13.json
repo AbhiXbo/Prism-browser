@@ -1,0 +1,62 @@
+{
+  "anchor_id": "android-15-oneplus13",
+  "os_family": "android",
+  "os_version": "15.0.0",
+  "platform": "Linux aarch64",
+  "architecture": "arm",
+  "bitness": "64",
+  "user_agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
+  "sec_ch_ua": "\"Chromium\";v=\"159\", \"Google Chrome\";v=\"159\", \"Not_A Brand\";v=\"24\"",
+  "sec_ch_ua_platform": "\"Android\"",
+  "sec_ch_ua_platform_version": "\"15.0.0\"",
+  "webgl_vendor": "Google Inc. (Qualcomm)",
+  "webgl_renderer": "ANGLE (Qualcomm, Adreno (TM) 830, OpenGL ES 3.2)",
+  "graphics_backend": "vulkan",
+  "cpu_cores": 8,
+  "device_memory_gb": 16,
+  "screen_width": 412,
+  "screen_height": 919,
+  "dpr": 3.0,
+  "audio_sample_rate": 48000,
+  "max_touch_points": 5,
+  "languages": [
+    "en-US",
+    "en"
+  ],
+  "locale": "en-US",
+  "timezone": "America/New_York",
+  "webrtc_policy": "disable_non_proxied_udp",
+  "canvas_seed": 5008291451639169861,
+  "audio_seed": 9935100392255262022,
+  "rects_seed": 17319426288240362213,
+  "fonts": [
+    "Roboto",
+    "Noto Sans",
+    "Noto Serif",
+    "Droid Sans Mono",
+    "Noto Color Emoji"
+  ],
+  "native_cpp_enforcement": true,
+  "label": "Android 15 \u00b7 OnePlus 13 (Adreno 830)",
+  "corpus_schema_version": "0.0.1-alpha-b12",
+  "tls_ja4_profile": "t13d1516h2_android_arm",
+  "webgpu_adapter": {
+    "backend": "vulkan",
+    "vendor": "Google Inc. (Qualcomm)",
+    "architecture": "arm",
+    "max_texture_dimension_2d": 16384
+  },
+  "audio_fingerprint": {
+    "sample_rate": 48000,
+    "max_channel_count": 2,
+    "base_latency": 0.012
+  },
+  "client_hints": {
+    "sec_ch_ua": "\"Chromium\";v=\"159\", \"Google Chrome\";v=\"159\", \"Not_A Brand\";v=\"24\"",
+    "sec_ch_ua_platform": "\"Android\"",
+    "sec_ch_ua_platform_version": "\"15.0.0\"",
+    "sec_ch_ua_arch": "\"arm\"",
+    "sec_ch_ua_bitness": "\"64\"",
+    "sec_ch_ua_mobile": "?1"
+  }
+}

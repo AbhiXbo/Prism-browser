@@ -1,0 +1,124 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 201/205] dom/events + dom/system: enforce DeviceMotionEvent profile sensor rate quantization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/events/DeviceMotionEvent.cpp b/dom/events/DeviceMotionEvent.cpp
+index 3000201..4000201
+--- a/dom/events/DeviceMotionEvent.cpp
++++ b/dom/events/DeviceMotionEvent.cpp
+@@ -16,4 +16,48 @@
+ #include "mozilla/dom/DeviceMotionEvent.h"
+ #include "mozilla/dom/DeviceMotionEventBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <string>
++
++namespace {
++
++constexpr double kPrismAccelQuantumMs2 = 0.1;
++constexpr double kPrismRotationRateQuantumDegS = 0.5;
++constexpr double kPrismMotionIntervalQuantumMs = 16.0;
++
++uint64_t DerivePrismMotionAnchorHash(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string& scope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  uint64_t hash = 14695981039346656037ULL ^ aProfile.canvas_seed;
++  constexpr uint64_t kPrime = 1099511628211ULL;
++  for (const char ch : scope) {
++    hash ^= static_cast<uint64_t>(static_cast<unsigned char>(ch));
++    hash *= kPrime;
++  }
++  return hash;
++}
++
++Nullable<double> QuantizePrismMotionSample(const Nullable<double>& aSample,
++                                           double aQuantum,
++                                           uint64_t aAnchorBits,
++                                           double aMinVal,
++                                           double aMaxVal) noexcept {
++  if (aSample.IsNull() || !std::isfinite(aSample.Value())) {
++    return Nullable<double>();
++  }
++  const double snapped = std::round(aSample.Value() / aQuantum) * aQuantum;
++  const int32_t bucket = static_cast<int32_t>(aAnchorBits % 5ULL) - 2;
++  const double bias = static_cast<double>(bucket) * (aQuantum * 0.25);
++  return Nullable<double>(std::clamp(snapped + bias, aMinVal, aMaxVal));
++}
++
++Nullable<double> QuantizePrismMotionInterval(
++    const Nullable<double>& aIntervalMs) noexcept {
++  if (aIntervalMs.IsNull() || !std::isfinite(aIntervalMs.Value())) {
++    return Nullable<double>(kPrismMotionIntervalQuantumMs);
++  }
++  const double clamped = std::max(aIntervalMs.Value(),
++                                  kPrismMotionIntervalQuantumMs);
++  return Nullable<double>(
++      std::ceil(clamped / kPrismMotionIntervalQuantumMs) *
++      kPrismMotionIntervalQuantumMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -62,4 +106,12 @@ Nullable<double> DeviceAcceleration::GetX() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t anchor = DerivePrismMotionAnchorHash(*profile);
++    return QuantizePrismMotionSample(mX, kPrismAccelQuantumMs2, anchor,
++                                     -100.0, 100.0);
++  }
+   return mX;
+ }
+@@ -74,4 +126,12 @@ Nullable<double> DeviceRotationRate::GetAlpha() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t anchor = DerivePrismMotionAnchorHash(*profile) >> 11u;
++    return QuantizePrismMotionSample(mAlpha, kPrismRotationRateQuantumDegS,
++                                     anchor, -3600.0, 3600.0);
++  }
+   return mAlpha;
+ }
+@@ -112,4 +172,9 @@ Nullable<double> DeviceMotionEvent::GetInterval() const {
++  if (prism::PrismProfileLoader::GetActive()) {
++    return QuantizePrismMotionInterval(mInterval);
++  }
+   return mInterval;
+ }
+diff --git a/dom/system/nsDeviceSensors.cpp b/dom/system/nsDeviceSensors.cpp
+index 3000301..4000301
+--- a/dom/system/nsDeviceSensors.cpp
++++ b/dom/system/nsDeviceSensors.cpp
+@@ -20,4 +20,23 @@
+ #include "nsDeviceSensors.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismMinMotionDispatchIntervalMs = 16u;
++
++bool CanDeliverPrismMotionSensor(nsPIDOMWindowInner* aWindow) noexcept {
++  if (!aWindow) {
++    return false;
++  }
++  mozilla::dom::Document* doc = aWindow->GetExtantDoc();
++  return doc && doc->IsSecureContext() && !doc->Hidden();
++}
++
++}  // namespace
+ 
+ nsresult nsDeviceSensors::AddWindowListener(uint32_t aType,
+@@ -94,4 +113,11 @@ void nsDeviceSensors::FireDOMMotionEvent(nsPIDOMWindowInner* aWindow,
++  if (prism::PrismProfileLoader::GetActive()) {
++    if (!CanDeliverPrismMotionSensor(aWindow)) {
++      return;
++    }
++    mUpdateIntervalMs =
++        std::max(mUpdateIntervalMs, kPrismMinMotionDispatchIntervalMs);
++  }
+   DispatchMotionEventInternal(aWindow, aAccel, aAccelWithGravity, aRotRate);
+ }

@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 21/22] dom/performance + dom/media/webaudio: enforce monotonic high-resolution timing precision guard
+License: MIT OR Apache-2.0
+
+diff --git a/dom/performance/Performance.cpp b/dom/performance/Performance.cpp
+index 3000021..4000021 100644
+--- a/dom/performance/Performance.cpp
++++ b/dom/performance/Performance.cpp
+@@ -28,9 +28,39 @@
+ #include "mozilla/dom/Performance.h"
+ #include "mozilla/TimeStamp.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
+ 
+ namespace mozilla::dom {
+ 
++namespace {
++
++prism::timing::PrismPerformanceTiming& GetPrismTimingGuard(
++    const prism::PrismRuntimeProfile& profile) noexcept {
++  static prism::timing::PrismPerformanceTiming guard([&] {
++    prism::timing::TimingConfig tcfg;
++    tcfg.seed.k0 =
++        profile.canvas_seed != 0 ? profile.canvas_seed : 0x707269736d5f7631ULL;
++    tcfg.seed.k1 =
++        profile.audio_seed != 0 ? profile.audio_seed : 0x305f77617665375fULL;
++    tcfg.perf_quantum_ms = 0.1;
++    tcfg.perf_max_jitter_ms = 0.025;
++    tcfg.preserve_zero_origin = true;
++    return tcfg;
++  }(), [&] {
++    prism::timing::MemoryConfig mcfg;
++    mcfg.seed.k0 =
++        profile.canvas_seed != 0 ? profile.canvas_seed : 0x707269736d5f7631ULL;
++    mcfg.device_memory_gb = prism::timing::NormalizeDeviceMemoryGb(
++        profile.device_memory_gb > 0.0
++            ? static_cast<std::uint32_t>(profile.device_memory_gb)
++            : 8U);
++    mcfg.os_bitness = prism::timing::OsBitness::k64Bit;
++    return mcfg;
++  }());
++  return guard;
++}
++
++}  // namespace
++
+ DOMHighResTimeStamp Performance::Now() const {
+@@ -264,5 +294,10 @@ DOMHighResTimeStamp Performance::Now() const {
+   TimeDuration duration = TimeStamp::Now() - CreationTimeStamp();
+-  return nsRFPService::ReduceTimePrecisionAsMSecs(
++  const DOMHighResTimeStamp rawMs = nsRFPService::ReduceTimePrecisionAsMSecs(
+       duration.ToMilliseconds(), GetRandomTimelineSeed(), GetRTPCallerType());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return GetPrismTimingGuard(*profile).NowMs(rawMs);
++  }
++  return rawMs;
+ }
+ 
+@@ -298,5 +333,10 @@ DOMHighResTimeStamp Performance::TimeOrigin() const {
+   DOMHighResTimeStamp originMs = CreationTime();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return GetPrismTimingGuard(*profile).clamper().EvaluatePerformanceNowMs(
++        originMs);
++  }
+   return originMs;
+ }
+diff --git a/dom/media/webaudio/AudioContext.cpp b/dom/media/webaudio/AudioContext.cpp
+index 3000031..4000031 100644
+--- a/dom/media/webaudio/AudioContext.cpp
++++ b/dom/media/webaudio/AudioContext.cpp
+@@ -34,8 +34,26 @@
+ #include "mozilla/dom/AudioContext.h"
+ #include "AudioDestinationNode.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
+ 
+ namespace mozilla::dom {
+ 
++namespace {
++
++prism::timing::MonotonicTimingClamper& GetAudioClockClamper(
++    const prism::PrismRuntimeProfile& profile) noexcept {
++  static prism::timing::MonotonicTimingClamper clamper([&] {
++    prism::timing::TimingConfig tcfg;
++    tcfg.seed.k0 =
++        profile.audio_seed != 0 ? profile.audio_seed : 0x707269736d5f7631ULL;
++    tcfg.seed.k1 =
++        profile.canvas_seed != 0 ? profile.canvas_seed : 0x305f77617665375fULL;
++    tcfg.audio_sample_rate_hz = 48000.0;
++    tcfg.audio_render_quantum_frames = 128;
++    tcfg.audio_min_quantum_sec = 0.001;
++    tcfg.audio_max_jitter_sec = 0.00025;
++    return tcfg;
++  }());
++  return clamper;
++}
++
++}  // namespace
++
+ double AudioContext::CurrentTime() const {
+@@ -412,5 +430,10 @@ double AudioContext::CurrentTime() const {
+   double rawSec = mDestination ? mDestination->CurrentTime() : 0.0;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return GetAudioClockClamper(*profile).ClampAudioCurrentTimeSec(rawSec);
++  }
+   return rawSec;
+ }

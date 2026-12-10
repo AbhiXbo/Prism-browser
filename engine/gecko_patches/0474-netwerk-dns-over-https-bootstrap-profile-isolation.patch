@@ -1,0 +1,108 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 474/475] netwerk/dns: isolate DNS-over-HTTPS (DoH) bootstrap address resolution and TRR connection state per active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/dns/TRRService.cpp b/netwerk/dns/TRRService.cpp
+index 3000474..4000474
+--- a/netwerk/dns/TRRService.cpp
++++ b/netwerk/dns/TRRService.cpp
+@@ -26,4 +26,35 @@
+ #include "TRRService.h"
+ #include "nsIDNSService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++std::string gPrismActiveDohBootstrapProfileId;
++
++[[nodiscard]] std::string GetActivePrismDohBootstrapScopeId() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return profile->profile_id;
++    }
++    if (!profile->anchor_id.empty()) {
++      return profile->anchor_id;
++    }
++  }
++  return {};
++}
++
++nsCString BuildScopedBootstrapKey(std::string_view aScopeId,
++                                  const nsACString& aHost) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_doh_boot:");
++  key.Append(aScopeId.data(), aScopeId.size());
++  key.Append('|');
++  key.Append(aHost);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -418,5 +449,17 @@ nsresult TRRService::GetBootstrapAddress(const nsACString& aHost,
+                                          nsACString& aOutAddr) {
+   MutexAutoLock lock(mLock);
++  const std::string scopeId = GetActivePrismDohBootstrapScopeId();
++  if (!scopeId.empty()) {
++    if (gPrismActiveDohBootstrapProfileId != scopeId) {
++      mBootstrapAddresses.Clear();
++      gPrismActiveDohBootstrapProfileId = scopeId;
++    }
++    const nsCString scopedKey = BuildScopedBootstrapKey(scopeId, aHost);
++    if (!mBootstrapAddresses.Get(scopedKey, &aOutAddr)) {
++      return NS_ERROR_NOT_AVAILABLE;
++    }
++    return NS_OK;
++  }
+   if (!mBootstrapAddresses.Get(aHost, &aOutAddr)) {
+     return NS_ERROR_NOT_AVAILABLE;
+   }
+diff --git a/netwerk/dns/TRRServiceBase.cpp b/netwerk/dns/TRRServiceBase.cpp
+index 3000574..4000574
+--- a/netwerk/dns/TRRServiceBase.cpp
++++ b/netwerk/dns/TRRServiceBase.cpp
+@@ -20,4 +20,25 @@
+ #include "TRRServiceBase.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++mozilla::OriginAttributes BuildPrismDohBootstrapOriginAttributes(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aBaseAttrs) {
++  mozilla::OriginAttributes scoped = aBaseAttrs;
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoString key;
++  key.AssignLiteral(u"prism_doh_bootstrap:");
++  key.Append(NS_ConvertUTF8toUTF16(
++      nsDependentCSubstring(scopeId.data(), scopeId.size())));
++  scoped.mPartitionKey = key;
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -188,6 +209,13 @@ nsresult TRRServiceBase::MaybeBootstrap(const nsACString& aTrrHost,
+                                         const OriginAttributes& aOriginAttributes) {
+   if (aTrrHost.IsEmpty()) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  OriginAttributes bootstrapAttrs = aOriginAttributes;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      bootstrapAttrs =
++          BuildPrismDohBootstrapOriginAttributes(*profile, bootstrapAttrs);
++    }
++  }
+-  return StartBootstrapLookup(aTrrHost, aOriginAttributes);
++  return StartBootstrapLookup(aTrrHost, bootstrapAttrs);
+ }

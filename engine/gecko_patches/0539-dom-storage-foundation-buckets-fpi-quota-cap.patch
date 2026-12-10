@@ -1,0 +1,132 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 539/540] dom/quota: enforce Storage Buckets API per-bucket quota rounding and FPI partition cap in Gecko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/quota/StorageBucketManager.cpp b/dom/quota/StorageBucketManager.cpp
+index 3000539..4000539
+--- a/dom/quota/StorageBucketManager.cpp
++++ b/dom/quota/StorageBucketManager.cpp
+@@ -24,4 +24,50 @@
+ #include "StorageBucketManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismBucketQuotaGranularityBytes = 64ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismMobileBucketQuotaCapBytes = 512ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kPrismDesktopBucketQuotaCapBytes = 2048ULL * 1024ULL * 1024ULL;
++constexpr uint32_t kPrismMaxBucketsPerFpiPartition = 16u;
++
++nsAutoCString BuildPrismBucketFpiScopeKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_bucket_fpi:");
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  return key;
++}
++
++[[nodiscard]] uint64_t ComputePrismBucketQuotaCap(
++    const prism::PrismRuntimeProfile& aProfile, uint64_t aRequestedQuota) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t profileCap =
++      isMobile ? kPrismMobileBucketQuotaCapBytes : kPrismDesktopBucketQuotaCapBytes;
++  const uint64_t requested =
++      aRequestedQuota > 0ULL ? aRequestedQuota : profileCap;
++  const uint64_t bounded = std::min(requested, profileCap);
++  const uint64_t rounded =
++      (bounded / kPrismBucketQuotaGranularityBytes) *
++      kPrismBucketQuotaGranularityBytes;
++  return std::max(rounded, kPrismBucketQuotaGranularityBytes);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::quota {
+@@ -156,4 +202,22 @@ already_AddRefed<Promise> StorageBucketManager::Open(
+     const nsAString& aName, const StorageBucketOptions& aOptions,
+     ErrorResult& aRv) {
++  StorageBucketOptions scopedOptions(aOptions);
++  nsAutoCString partitionScope;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const OriginAttributes& oa = mPrincipal->OriginAttributesRef();
++      partitionScope = BuildPrismBucketFpiScopeKey(*profile, oa);
++      if (CountActiveBucketsForScope(partitionScope) >=
++          kPrismMaxBucketsPerFpiPartition) {
++        aRv.ThrowQuotaExceededError(
++            "Storage Bucket partition limit reached for active Prism FPI scope");
++        return nullptr;
++      }
++      const uint64_t reqQuota =
++          scopedOptions.mQuota.WasPassed() ? scopedOptions.mQuota.Value() : 0ULL;
++      scopedOptions.mQuota.Construct(
++          ComputePrismBucketQuotaCap(*profile, reqQuota));
++    }
++  }
+   return OpenScopedBucketInternal(partitionScope, aName, scopedOptions, aRv);
+ }
+diff --git a/dom/quota/StorageBucket.cpp b/dom/quota/StorageBucket.cpp
+index 3000639..4000639
+--- a/dom/quota/StorageBucket.cpp
++++ b/dom/quota/StorageBucket.cpp
+@@ -20,4 +20,22 @@
+ #include "StorageBucket.h"
+ #include "mozilla/dom/StorageManagerBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismBucketUsageQuantumBytes = 1024ULL * 1024ULL;
++constexpr uint64_t kPrismBucketQuotaQuantumBytes = 64ULL * 1024ULL * 1024ULL;
++
++[[nodiscard]] uint64_t RoundUpToQuantum(
++    uint64_t aValue, uint64_t aQuantum) noexcept {
++  if (aValue == 0ULL || aQuantum == 0ULL) {
++    return 0ULL;
++  }
++  return ((aValue + aQuantum - 1ULL) / aQuantum) * aQuantum;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::quota {
+@@ -198,4 +216,21 @@ void StorageBucket::PopulateEstimateResult(
+     uint64_t aUsageBytes, uint64_t aQuotaBytes, StorageEstimate& aOut) const {
++  uint64_t effectiveUsage = aUsageBytes;
++  uint64_t effectiveQuota = aQuotaBytes;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile = profile->os_family_enum == prism::OsFamily::kAndroid ||
++                            profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint64_t cap = isMobile ? (512ULL * 1024ULL * 1024ULL)
++                                    : (2048ULL * 1024ULL * 1024ULL);
++      effectiveQuota = std::max(
++          (std::min(aQuotaBytes, cap) / kPrismBucketQuotaQuantumBytes) *
++              kPrismBucketQuotaQuantumBytes,
++          kPrismBucketQuotaQuantumBytes);
++      effectiveUsage = std::min(
++          RoundUpToQuantum(aUsageBytes, kPrismBucketUsageQuantumBytes),
++          effectiveQuota);
++    }
++  }
+   aOut.mUsage.Construct(effectiveUsage);
+   aOut.mQuota.Construct(effectiveQuota);
+ }

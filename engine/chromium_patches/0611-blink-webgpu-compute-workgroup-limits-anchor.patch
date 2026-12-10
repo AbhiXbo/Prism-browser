@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 611/615] blink/webgpu: clamp maxComputeWorkgroupSizeX/Y/Z and maxComputeInvocationsPerWorkgroup to hardware profile anchor in GPUAdapter and GPUDevice
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index a000611..b000611
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -20,4 +20,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -286,5 +289,36 @@ ScriptPromise<GPUDevice> GPUAdapter::requestDevice(
+     ScriptState* script_state,
+     const GPUDeviceDescriptor* descriptor,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && descriptor &&
++        descriptor->hasRequiredLimits()) {
++      // Reject requestDevice() compute workgroup limit negotiations that
++      // exceed the active hardware profile anchor so discrete host GPUs cannot
++      // be distinguished by elevated workgroup size or invocation ceilings.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::uint32_t max_wg_x = is_mobile ? 256u : 256u;
++      const std::uint32_t max_wg_y = is_mobile ? 256u : 256u;
++      const std::uint32_t max_wg_z = is_mobile ? 64u : 64u;
++      const std::uint32_t max_invocations = is_mobile ? 256u : 256u;
++      for (const auto& [limit_name, requested_value] :
++           descriptor->requiredLimits()) {
++        if ((limit_name == "maxComputeWorkgroupSizeX" &&
++             requested_value > max_wg_x) ||
++            (limit_name == "maxComputeWorkgroupSizeY" &&
++             requested_value > max_wg_y) ||
++            (limit_name == "maxComputeWorkgroupSizeZ" &&
++             requested_value > max_wg_z) ||
++            (limit_name == "maxComputeInvocationsPerWorkgroup" &&
++             requested_value > max_invocations)) {
++          exception_state.ThrowDOMException(
++              DOMExceptionCode::kOperationError,
++              "Requested compute workgroup limit exceeds hardware profile anchor.");
++          return EmptyPromise();
++        }
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<GPUDevice>>(script_state);
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_device.cc b/third_party/blink/renderer/modules/webgpu/gpu_device.cc
+index a000612..b000612
+--- a/third_party/blink/renderer/modules/webgpu/gpu_device.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_device.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -168,5 +171,27 @@ GPUDevice::GPUDevice(ExecutionContext* execution_context,
+   wgpu::Limits limits = {};
+   GetProcs().deviceGetLimits(GetHandle(), &limits);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp live GPUDevice compute workgroup dimension and invocation limits
++      // to the active profile hardware anchor before constructing
++      // GPUSupportedLimits so device.limits never leaks host GPU tier caps.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::uint32_t max_wg_x = is_mobile ? 256u : 256u;
++      const std::uint32_t max_wg_y = is_mobile ? 256u : 256u;
++      const std::uint32_t max_wg_z = is_mobile ? 64u : 64u;
++      const std::uint32_t max_invocations = is_mobile ? 256u : 256u;
++      limits.maxComputeWorkgroupSizeX =
++          std::min<std::uint32_t>(limits.maxComputeWorkgroupSizeX, max_wg_x);
++      limits.maxComputeWorkgroupSizeY =
++          std::min<std::uint32_t>(limits.maxComputeWorkgroupSizeY, max_wg_y);
++      limits.maxComputeWorkgroupSizeZ =
++          std::min<std::uint32_t>(limits.maxComputeWorkgroupSizeZ, max_wg_z);
++      limits.maxComputeInvocationsPerWorkgroup = std::min<std::uint32_t>(
++          limits.maxComputeInvocationsPerWorkgroup, max_invocations);
++    }
++  }
+   limits_ = MakeGarbageCollected<GPUSupportedLimits>(limits);
+ }
+ 

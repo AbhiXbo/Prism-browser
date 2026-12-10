@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 366/370] netwerk/protocol/http: enforce FPI and profile isolation for preconnect socket pool
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/nsHttpHandler.cpp b/netwerk/protocol/http/nsHttpHandler.cpp
+index 3000366..4000366
+--- a/netwerk/protocol/http/nsHttpHandler.cpp
++++ b/netwerk/protocol/http/nsHttpHandler.cpp
+@@ -42,4 +42,38 @@
+ #include "nsHttpHandler.h"
+ #include "nsHttpConnectionInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoString BuildPrismPreconnectPartitionTag(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoString tag;
++  tag.AssignLiteral(u"prism_preconnect_fpi:");
++  tag.Append(NS_ConvertUTF8toUTF16(nsDependentCSubstring(
++      aProfile.profile_id.data(), aProfile.profile_id.size())));
++  if (!aOriginAttributes.mFirstPartyDomain.IsEmpty()) {
++    tag.Append(u'|');
++    tag.Append(aOriginAttributes.mFirstPartyDomain);
++  }
++  if (!aOriginAttributes.mPartitionKey.IsEmpty()) {
++    tag.Append(u'|');
++    tag.Append(aOriginAttributes.mPartitionKey);
++  }
++  return tag;
++}
++
++bool ShouldSuppressUnpartitionedPreconnect(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++           aOriginAttributes.mPartitionKey.IsEmpty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -2210,9 +2244,18 @@ nsresult nsHttpHandler::SpeculativeConnectInternal(
+     nsIURI* aURI, nsIPrincipal* aPrincipal,
+     Maybe<OriginAttributes>&& aOriginAttributes,
+     nsIInterfaceRequestor* aCallbacks, bool aAnonymous) {
+   OriginAttributes originAttributes =
+       aOriginAttributes.valueOrFrom([&]() { return aPrincipal->OriginAttributesRef(); });
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (ShouldSuppressUnpartitionedPreconnect(*profile, originAttributes)) {
++        return NS_OK;
++      }
++      originAttributes.mPartitionKey =
++          BuildPrismPreconnectPartitionTag(*profile, originAttributes);
++    }
++  }
+   RefPtr<nsHttpConnectionInfo> ci = CreateConnectionInfo(
+       aURI, originAttributes, aAnonymous);
+   return mConnMgr->SpeculativeConnect(ci, aCallbacks);
+ }
+diff --git a/netwerk/protocol/http/nsHttpConnectionMgr.cpp b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+index 3000466..4000466
+--- a/netwerk/protocol/http/nsHttpConnectionMgr.cpp
++++ b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+@@ -44,4 +44,26 @@
+ #include "nsHttpConnectionMgr.h"
+ #include "nsHttpConnectionInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsCString BuildPrismPreconnectPoolKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aBaseHashKey) {
++  nsCString scopedKey;
++  scopedKey.AssignLiteral("prism_preconnect_fpi:");
++  scopedKey.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  scopedKey.Append('|');
++  scopedKey.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  scopedKey.Append('|');
++  scopedKey.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  scopedKey.Append('|');
++  scopedKey.Append(aBaseHashKey);
++  return scopedKey;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -2518,7 +2540,19 @@ void nsHttpConnectionMgr::OnMsgSpeculativeConnect(
+     int32_t aParam, ARefBase* aData) {
+   MOZ_ASSERT(OnSocketThread());
+   auto* trans = static_cast<SpeculativeTransaction*>(aData);
+   nsHttpConnectionInfo* ci = trans->ConnectionInfo();
+   nsCString hashKey = ci->HashKey();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const OriginAttributes& oa = ci->GetOriginAttributes();
++      nsCString scopedKey = BuildPrismPreconnectPoolKey(*profile, oa, hashKey);
++      ConnectionEntry* entry = LookupConnectionEntryByHashKey(scopedKey);
++      if (!entry) {
++        entry = CreateConnectionEntryForHashKey(scopedKey, ci);
++      }
++      StartSpeculativeConnectOnEntry(entry, trans);
++      return;
++    }
++  }
+   StartSpeculativeConnect(ci, trans);
+ }

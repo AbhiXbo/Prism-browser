@@ -1,0 +1,76 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 812/815] net/tls: disable TLS 1.3 0-RTT early_data extension and early-data write emission across BoringSSL ClientHello and SSLClientSocketImpl
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/boringssl/src/ssl/extensions.cc b/third_party/boringssl/src/ssl/extensions.cc
+index a000812a..b000812a
+--- a/third_party/boringssl/src/ssl/extensions.cc
++++ b/third_party/boringssl/src/ssl/extensions.cc
+@@ -28,4 +28,7 @@
+ #include "internal.h"
+ #include <openssl/bytestring.h>
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ BSSL_NAMESPACE_BEGIN
+@@ -2184,6 +2187,25 @@ static bool ext_early_data_add_clienthello(const SSL_HANDSHAKE *hs, CBB *out,
+                                            CBB *out_compressible,
+                                            ssl_client_hello_type_t type) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string early_data_scope =
++          "prism_tls13_zero_rtt_disable:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)early_data_scope;
++      // Suppress RFC 8446 Section 4.2.10 early_data (0x002a) extension
++      // emission in TLS 1.3 ClientHello under active Prism profiles to block
++      // 0-RTT replay attacks and session-ticket-linked 0-RTT client tracking.
++      SSL_HANDSHAKE *mutable_hs = const_cast<SSL_HANDSHAKE *>(hs);
++      mutable_hs->early_data_offered = false;
++      if (mutable_hs->ssl && mutable_hs->ssl->s3) {
++        mutable_hs->ssl->s3->early_data_reason =
++            ssl_early_data_disabled;
++      }
++      return true;
++    }
++  }
+   if (!hs->early_data_offered || type == ssl_client_hello_outer) {
+     return true;
+   }
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index a000812b..b000812b
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -42,4 +42,7 @@
+ #include "net/socket/ssl_client_socket_impl.h"
+ #include "third_party/boringssl/src/include/openssl/ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace net {
+@@ -412,6 +415,24 @@ int SSLClientSocketImpl::Connect(CompletionOnceCallback callback) {
+   DCHECK(user_connect_callback_.is_null());
+   DCHECK_EQ(next_handshake_state_, STATE_NONE);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string socket_zero_rtt_scope =
++          "prism_ssl_socket_zero_rtt_disable:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)socket_zero_rtt_scope;
++      // Disable TLS 1.3 0-RTT early data on SSLClientSocketImpl before
++      // entering the BoringSSL handshake state machine so cached PSK tickets
++      // cannot carry replayable early application data across connections.
++      ssl_config_.early_data_enabled = false;
++      if (ssl_) {
++        SSL_set_early_data_enabled(ssl_.get(), 0);
++      }
++    }
++  }
+   int rv = Init();
+   if (rv != OK) {
+     return rv;
+   }

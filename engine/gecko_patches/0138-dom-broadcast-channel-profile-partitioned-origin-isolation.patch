@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 138/140] dom/broadcastchannel: enforce profile-partitioned origin isolation for BroadcastChannel messaging
+License: MIT OR Apache-2.0
+
+diff --git a/dom/broadcastchannel/BroadcastChannel.cpp b/dom/broadcastchannel/BroadcastChannel.cpp
+index 3000138..4000138
+--- a/dom/broadcastchannel/BroadcastChannel.cpp
++++ b/dom/broadcastchannel/BroadcastChannel.cpp
+@@ -26,4 +26,34 @@
+ #include "mozilla/dom/BroadcastChannel.h"
+ #include "mozilla/dom/BroadcastChannelChild.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoString SanitizePrismChannelProfileToken(std::string_view aProfileId) {
++  nsAutoString token;
++  for (const char ch : aProfileId) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      token.Append(static_cast<char16_t>(ch));
++    }
++  }
++  if (token.IsEmpty()) {
++    token.AssignLiteral(u"default");
++  }
++  return token;
++}
++
++nsAutoString BuildPrismScopedChannelKey(const nsAString& aChannelName,
++                                        std::string_view aProfileId) {
++  nsAutoString scoped;
++  scoped.AssignLiteral(u"prism_bc:");
++  scoped.Append(SanitizePrismChannelProfileToken(aProfileId));
++  scoped.Append(u':');
++  scoped.Append(aChannelName);
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -218,3 +248,10 @@ already_AddRefed<BroadcastChannel> BroadcastChannel::Constructor(
+     const GlobalObject& aGlobal, const nsAString& aChannel, ErrorResult& aRv) {
+   nsAutoString routingChannel(aChannel);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->profile_id.empty()) {
++    routingChannel = BuildPrismScopedChannelKey(aChannel, profile->profile_id);
++  }
++  RefPtr<BroadcastChannel> bc =
++      CreateChannelWithRoutingKey(aGlobal, aChannel, routingChannel, aRv);
++  return bc.forget();
+ }
+diff --git a/dom/broadcastchannel/BroadcastChannelService.cpp b/dom/broadcastchannel/BroadcastChannelService.cpp
+index 3000238..4000238
+--- a/dom/broadcastchannel/BroadcastChannelService.cpp
++++ b/dom/broadcastchannel/BroadcastChannelService.cpp
+@@ -22,4 +22,24 @@
+ #include "BroadcastChannelService.h"
+ #include "BroadcastChannelParent.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++nsAutoCString SanitizePrismServiceProfileToken(std::string_view aProfileId) {
++  nsAutoCString token;
++  for (const char ch : aProfileId) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      token.Append(ch);
++    }
++  }
++  if (token.IsEmpty()) {
++    token.AssignLiteral("default");
++  }
++  return token;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -174,6 +194,15 @@ nsAutoCString BroadcastChannelService::ResolveOriginPartitionKey(
+     const nsACString& aOriginKey) const {
+   if (aOriginKey.IsEmpty()) {
+     return nsAutoCString();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->profile_id.empty()) {
++    nsAutoCString partitioned;
++    partitioned.AssignLiteral("prism_bc_origin:");
++    partitioned.Append(SanitizePrismServiceProfileToken(profile->profile_id));
++    partitioned.Append(':');
++    partitioned.Append(aOriginKey);
++    return partitioned;
++  }
+   return nsAutoCString(aOriginKey);
+ }

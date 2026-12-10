@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 637/640] blink/peerconnection: coarsen WebRTC Insertable Streams encoded underlying source frame timestamps under Prism RFP
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_underlying_source.cc b/third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_underlying_source.cc
+index a000638..b000638
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_underlying_source.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_underlying_source.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_underlying_source.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -84,8 +87,25 @@ void RTCEncodedVideoUnderlyingSource::OnFrameFromSource(
+     std::unique_ptr<webrtc::TransformableVideoFrameInterface> webrtc_frame) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   if (!Controller()) {
+     return;
+   }
++  if (webrtc_frame) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++          webrtc_frame->SetRTPTimestamp(0U);
++        } else {
++          // Coarsen Insertable Streams encoded video frame 90 kHz RTP
++          // timestamps onto a 2 ms (180-tick) RFP grid at stream ingress so
++          // worker transforms cannot fingerprint hardware encoder clock skew.
++          constexpr uint32_t kVideoStreamRtpQuantum = 180U;
++          const uint32_t raw_ts = webrtc_frame->GetTimestamp();
++          webrtc_frame->SetRTPTimestamp(
++              (raw_ts / kVideoStreamRtpQuantum) * kVideoStreamRtpQuantum);
++        }
++      }
++    }
++  }
+   RTCEncodedVideoFrame* encoded_frame =
+       MakeGarbageCollected<RTCEncodedVideoFrame>(std::move(webrtc_frame));
+   Controller()->Enqueue(encoded_frame);
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_underlying_source.cc b/third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_underlying_source.cc
+index a000639..b000639
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_underlying_source.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_underlying_source.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_underlying_source.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -78,8 +81,25 @@ void RTCEncodedAudioUnderlyingSource::OnFrameFromSource(
+     std::unique_ptr<webrtc::TransformableAudioFrameInterface> webrtc_frame) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   if (!Controller()) {
+     return;
+   }
++  if (webrtc_frame) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++          webrtc_frame->SetRTPTimestamp(0U);
++        } else {
++          // Coarsen Insertable Streams encoded audio frame 48 kHz RTP
++          // timestamps onto a 2 ms (96-tick) RFP grid at stream ingress to
++          // block audio hardware oscillator drift fingerprinting.
++          constexpr uint32_t kAudioStreamRtpQuantum = 96U;
++          const uint32_t raw_ts = webrtc_frame->GetTimestamp();
++          webrtc_frame->SetRTPTimestamp(
++              (raw_ts / kAudioStreamRtpQuantum) * kAudioStreamRtpQuantum);
++        }
++      }
++    }
++  }
+   RTCEncodedAudioFrame* encoded_frame =
+       MakeGarbageCollected<RTCEncodedAudioFrame>(std::move(webrtc_frame));
+   Controller()->Enqueue(encoded_frame);

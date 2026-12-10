@@ -1,0 +1,138 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 810/810] dom/reporting: isolate ReportingObserver buffered report queues and ReportDeliver delivery dispatch by origin and First-Party Isolation partition key
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/reporting/ReportingObserver.cpp b/dom/reporting/ReportingObserver.cpp
+index 3000810..4000810
+--- a/dom/reporting/ReportingObserver.cpp
++++ b/dom/reporting/ReportingObserver.cpp
+@@ -22,4 +22,43 @@
+ #include "mozilla/dom/ReportingObserver.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismReportingObserverIsolationActive(
++    const mozilla::OriginAttributes& aObserverAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aObserverAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aObserverAttrs.mPartitionKey.IsEmpty() ||
++         aObserverAttrs.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] bool MatchesIsolatedReportingPartition(
++    const mozilla::OriginAttributes& aObserverAttrs,
++    const nsACString& aObserverOrigin,
++    const mozilla::OriginAttributes& aReportAttrs,
++    const nsACString& aReportOrigin) noexcept {
++  if (aObserverOrigin.IsEmpty() || aReportOrigin.IsEmpty()) {
++    return false;
++  }
++  if (!aObserverOrigin.Equals(aReportOrigin)) {
++    return false;
++  }
++  if (aObserverAttrs.mFirstPartyDomain.IsEmpty() &&
++      aObserverAttrs.mPartitionKey.IsEmpty() &&
++      aObserverAttrs.mPrivateBrowsingId == 0) {
++    return false;
++  }
++  return aObserverAttrs.mFirstPartyDomain == aReportAttrs.mFirstPartyDomain &&
++         aObserverAttrs.mPartitionKey == aReportAttrs.mPartitionKey &&
++         aObserverAttrs.mUserContextId == aReportAttrs.mUserContextId &&
++         aObserverAttrs.mPrivateBrowsingId == aReportAttrs.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -164,4 +203,11 @@ bool ReportingObserver::FilterOriginIsolatedReport(
+     const OriginAttributes& aObserverAttrs, const nsACString& aObserverOrigin,
+     const OriginAttributes& aReportAttrs, const nsACString& aReportOrigin) {
++  if (IsPrismReportingObserverIsolationActive(aObserverAttrs)) {
++    if (!MatchesIsolatedReportingPartition(aObserverAttrs, aObserverOrigin,
++                                           aReportAttrs, aReportOrigin)) {
++      // Drop cross-origin or cross-partition reports before queuing.
++      return false;
++    }
++  }
+   return aObserverOrigin.Equals(aReportOrigin);
+ }
+diff --git a/dom/reporting/ReportDeliver.cpp b/dom/reporting/ReportDeliver.cpp
+index 3000810..4000810
+--- a/dom/reporting/ReportDeliver.cpp
++++ b/dom/reporting/ReportDeliver.cpp
+@@ -26,4 +26,46 @@
+ #include "mozilla/dom/ReportDeliver.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool ShouldIsolateReportDeliverQueue(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString BuildIsolatedReportDeliverQueueKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs,
++    const nsACString& aSourceOrigin) {
++  const std::string_view scope = !aProfile.profile_id.empty()
++                                     ? std::string_view(aProfile.profile_id)
++                                     : std::string_view(aProfile.anchor_id);
++  nsAutoCString queueKey;
++  queueKey.AssignLiteral("prism_report_deliver:");
++  queueKey.Append(scope.data(), static_cast<uint32_t>(scope.size()));
++  queueKey.Append('|');
++  queueKey.Append(aSourceOrigin);
++  queueKey.Append('|');
++  queueKey.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  queueKey.Append('|');
++  queueKey.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  queueKey.Append('|');
++  queueKey.AppendInt(aOriginAttrs.mUserContextId);
++  queueKey.Append('|');
++  queueKey.AppendInt(aOriginAttrs.mPrivateBrowsingId);
++  return queueKey;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -218,8 +260,21 @@ nsresult ReportDeliver::ResolveOriginIsolatedQueueKey(
+     const OriginAttributes& aOriginAttrs, const nsACString& aSourceOrigin,
+     nsACString& aOutQueueKey) {
+   if (aSourceOrigin.IsEmpty()) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (ShouldIsolateReportDeliverQueue(aOriginAttrs)) {
++    if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++        aOriginAttrs.mPartitionKey.IsEmpty() &&
++        aOriginAttrs.mPrivateBrowsingId == 0) {
++      aOutQueueKey.Truncate();
++      return NS_ERROR_DOM_SECURITY_ERR;
++    }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      aOutQueueKey = BuildIsolatedReportDeliverQueueKey(*profile, aOriginAttrs,
++                                                        aSourceOrigin);
++      return NS_OK;
++    }
++  }
+   aOutQueueKey = aSourceOrigin;
+   return NS_OK;
+ }

@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 421/425] blink/webgl2: anchor WebGL2 multisample renderbuffer sample counts and getInternalformatParameter to active profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000421..b000421
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -22,4 +22,8 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_renderbuffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -3610,6 +3614,30 @@ ScriptValue WebGL2RenderingContextBase::getInternalformatParameter(
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor MSAA sample counts reported by getInternalformatParameter to the
++    // active OS/GPU profile so host discrete GPU 8x/16x MSAA capabilities do
++    // not diverge from the profile's advertised GPU identity.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (target == GL_RENDERBUFFER && pname == GL_SAMPLES) {
++      constexpr std::array<GLint, 2> kDesktopSamples = {4, 2};
++      constexpr std::array<GLint, 1> kMobileSamples = {4};
++      if (is_mobile) {
++        return WebGLAny(script_state,
++                        DOMInt32Array::Create(kMobileSamples.data(),
++                                              kMobileSamples.size()));
++      }
++      return WebGLAny(script_state,
++                      DOMInt32Array::Create(kDesktopSamples.data(),
++                                            kDesktopSamples.size()));
++    }
++    if (target == GL_RENDERBUFFER && pname == GL_NUM_SAMPLE_COUNTS) {
++      const GLint count = is_mobile ? 1 : 2;
++      return WebGLAny(script_state, count);
++    }
++  }
+   if (target != GL_RENDERBUFFER) {
+     SynthesizeGLError(GL_INVALID_ENUM, "getInternalformatParameter",
+                       "invalid target");
+@@ -4120,6 +4148,23 @@ void WebGL2RenderingContextBase::renderbufferStorageMultisample(
+   if (isContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Enforce the same anchored MSAA sample ceiling in renderbuffer storage
++    // allocation so probing samples > 4 yields identical GL_INVALID_OPERATION
++    // behavior regardless of host GPU driver limits.
++    (void)profile;
++    constexpr GLsizei kAnchoredMaxSamples = 4;
++    if (samples < 0) {
++      SynthesizeGLError(GL_INVALID_VALUE, "renderbufferStorageMultisample",
++                        "samples < 0");
++      return;
++    }
++    if (samples > kAnchoredMaxSamples) {
++      SynthesizeGLError(GL_INVALID_OPERATION, "renderbufferStorageMultisample",
++                        "samples exceeds anchored MAX_SAMPLES");
++      return;
++    }
++  }
+   if (!ValidateRenderbufferBinding("renderbufferStorageMultisample", target)) {
+     return;
+   }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a000422..b000422
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -52,4 +52,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_renderbuffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -3820,6 +3823,17 @@ ScriptValue WebGLRenderingContextBase::GetIntParameter(
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (pname == GL_MAX_SAMPLES) {
++      // Keep GL_MAX_SAMPLES strictly coherent with anchored
++      // getInternalformatParameter(GL_SAMPLES) and renderbufferStorageMultisample.
++      (void)profile;
++      constexpr GLint kAnchoredMaxSamples = 4;
++      GLint driver_max = 0;
++      ContextGL()->GetIntegerv(GL_MAX_SAMPLES, &driver_max);
++      return WebGLAny(script_state, std::min(driver_max, kAnchoredMaxSamples));
++    }
++  }
+   GLint value = 0;
+   ContextGL()->GetIntegerv(pname, &value);
+   return WebGLAny(script_state, value);

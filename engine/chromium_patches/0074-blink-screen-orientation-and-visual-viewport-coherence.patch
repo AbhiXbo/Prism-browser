@@ -1,0 +1,62 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 74/75] blink/screen: align ScreenOrientation and VisualViewport metrics with active Prism display profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc b/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
+index a000084..b000084 100644
+--- a/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
++++ b/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
+ 
+ namespace blink {
+@@ -94,6 +96,17 @@ V8OrientationType ScreenOrientation::type() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->screen_width > 0 && profile->screen_height > 0) {
++      const bool is_portrait = profile->screen_height > profile->screen_width;
++      return V8OrientationType(is_portrait
++                                   ? V8OrientationType::Enum::kPortraitPrimary
++                                   : V8OrientationType::Enum::kLandscapePrimary);
++    }
++  }
+   return V8OrientationType(OrientationTypeToV8Enum(type_));
+ }
+ 
+ uint16_t ScreenOrientation::angle() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return 0;
++  }
+   return angle_;
+ }
+diff --git a/third_party/blink/renderer/core/frame/visual_viewport.cc b/third_party/blink/renderer/core/frame/visual_viewport.cc
+index a000085..b000085 100644
+--- a/third_party/blink/renderer/core/frame/visual_viewport.cc
++++ b/third_party/blink/renderer/core/frame/visual_viewport.cc
+@@ -28,4 +28,5 @@
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+ #include "third_party/blink/renderer/core/page/page.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -742,8 +743,18 @@ double VisualViewport::width() const {
+   double css_width = VisibleRect().width() / ScaleFromDIP();
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->screen_width > 0) {
++    const double max_w = static_cast<double>(profile->screen_width);
++    if (css_width > max_w) css_width = max_w;
++  }
+   return css_width;
+ }
+ 
+ double VisualViewport::height() const {
+   double css_height = VisibleRect().height() / ScaleFromDIP();
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->screen_height > 0) {
++    const double max_h = static_cast<double>(profile->screen_height);
++    if (css_height > max_h) css_height = max_h;
++  }
+   return css_height;
+ }

@@ -1,0 +1,111 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 327/330] dom/canvas: enforce deterministic WebGL ReadPixels dithering and float-buffer quantization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/HostWebGLContext.cpp b/dom/canvas/HostWebGLContext.cpp
+index 3000327..4000327
+--- a/dom/canvas/HostWebGLContext.cpp
++++ b/dom/canvas/HostWebGLContext.cpp
+@@ -28,4 +28,42 @@
+ #include "HostWebGLContext.h"
+ #include "WebGLContext.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++#include <cstdint>
++#include <span>
++#include <string_view>
++
++namespace {
++
++void ApplyPrismHostReadPixelsDither(
++    const prism::PrismRuntimeProfile& aProfile, std::string_view aOrigin,
++    uint8_t* aBytes, uint32_t aWidth, uint32_t aHeight, size_t aRowStride,
++    bool aIsOffscreen) noexcept {
++  if (!aBytes || aWidth == 0 || aHeight == 0 || aProfile.canvas_seed == 0) {
++    return;
++  }
++  const size_t minRowBytes = static_cast<size_t>(aWidth) * 4u;
++  const size_t stride = aRowStride >= minRowBytes ? aRowStride : minRowBytes;
++  const size_t totalBytes = stride * static_cast<size_t>(aHeight);
++  const uint64_t ditherSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, prism::seed_domain::kWebGL, 327u);
++  prism::canvas::FarbleConfig cfg;
++  cfg.sample_period = 64u;
++  cfg.skip_pure_black_and_white = true;
++  prism::canvas::CanvasFarbler farbler(cfg);
++  prism::canvas::MutablePixelBufferView view{
++      std::span<uint8_t>(aBytes, totalBytes),
++      aWidth,
++      aHeight,
++      stride,
++  };
++  const auto surface = aIsOffscreen
++                           ? prism::canvas::CanvasSurface::kOffscreenCanvas
++                           : prism::canvas::CanvasSurface::kMainThreadCanvas;
++  (void)farbler.FarbleInPlace(view, ditherSeed, aOrigin, surface);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1120,4 +1158,19 @@ webgl::ReadPixelsResult HostWebGLContext::ReadPixels(
+     const webgl::ReadPixelsDesc& aDesc, const Range<uint8_t>& aDest) const {
+   webgl::ReadPixelsResult res = mContext->ReadPixels(aDesc, aDest);
++  if (!res.subrect.size.x || !res.subrect.size.y) {
++    return res;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->canvas_seed != 0 &&
++      aDesc.pi.format == LOCAL_GL_RGBA &&
++      aDesc.pi.type == LOCAL_GL_UNSIGNED_BYTE) {
++    const uint32_t w = res.subrect.size.x;
++    const uint32_t h = res.subrect.size.y;
++    const size_t stride = res.byteStride;
++    const nsAutoCString origin = GetContextOriginAscii();
++    const std::string_view originView(origin.BeginReading(), origin.Length());
++    ApplyPrismHostReadPixelsDither(*profile, originView, aDest.begin().get(),
++                                   w, h, stride, mContext->IsOffscreen());
++  }
+   return res;
+ }
+diff --git a/dom/canvas/WebGLContextPixels.cpp b/dom/canvas/WebGLContextPixels.cpp
+index 3000427..4000427
+--- a/dom/canvas/WebGLContextPixels.cpp
++++ b/dom/canvas/WebGLContextPixels.cpp
+@@ -24,4 +24,9 @@
+ #include "WebGLContext.h"
+ #include "WebGLFormats.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -642,4 +647,24 @@ void WebGLContext::FinalizeFloatReadPixelsBuffer(
+     float* aChannels, size_t aChannelCount, uint32_t aWidth,
+     uint32_t aHeight) const {
++  if (!aChannels || aChannelCount == 0) {
++    return;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->canvas_seed != 0) {
++    const uint64_t baseSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, prism::seed_domain::kWebGL, 327u);
++    const uint64_t dimMix =
++        (static_cast<uint64_t>(aWidth) << 32) | static_cast<uint64_t>(aHeight);
++    for (size_t i = 0; i < aChannelCount; i += 64u) {
++      const float value = aChannels[i];
++      if (!std::isfinite(value) || value == 0.0f || value == 1.0f) {
++        continue;
++      }
++      const uint64_t h = prism::canvas::CanvasFarbler::SplitMix64(
++          baseSeed ^ dimMix ^ static_cast<uint64_t>(i));
++      const float ditherStep = ((h & 1u) != 0u) ? 1.0e-5f : -1.0e-5f;
++      aChannels[i] = value + ditherStep;
++    }
++  }
+   FinalizeFloatReadPixelsBufferInternal(aChannels, aChannelCount);
+ }

@@ -1,0 +1,79 @@
+# Copyright 2026 Prism Browser Authors. All rights reserved.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Prism Browser v0.0.1-alpha-b01 — Standalone 35-Module C++20 Engine Overlay (Chromium M144-M159)
+
+config("prism_cxx20_config") {
+  include_dirs = [ "//prism" ]
+  if (is_win) {
+    cflags_cc = [ "/std:c++20", "/W4", "/WX" ]
+  } else {
+    cflags_cc = [ "-std=c++20", "-Wall", "-Wextra", "-Wpedantic", "-Werror" ]
+  }
+}
+
+template("prism_module") {
+  source_set(target_name) {
+    forward_variables_from(invoker, [ "sources", "deps", "public_deps" ])
+    public_configs = [ ":prism_cxx20_config" ]
+  }
+}
+
+prism_module("webrtc") { sources = [ "webrtc/prism_webrtc_sdp.h", "webrtc/prism_webrtc_sdp.cc" ] }
+prism_module("ua") { sources = [ "ua/prism_ua_metadata.h", "ua/prism_ua_metadata.cc" ] }
+prism_module("webgl") { sources = [ "webgl/prism_webgl_limits.h", "webgl/prism_webgl_limits.cc" ] }
+prism_module("audio") { sources = [ "audio/prism_audio_farbler.h", "audio/prism_audio_farbler.cc" ] }
+prism_module("canvas") { sources = [ "canvas/prism_canvas_farbler.h", "canvas/prism_canvas_farbler.cc" ] }
+prism_module("fonts") { sources = [ "fonts/prism_fonts_metrics.h", "fonts/prism_fonts_metrics.cc" ] }
+prism_module("tls") { sources = [ "tls/prism_tls_ja4_profile.h", "tls/prism_tls_ja4_profile.cc" ] }
+prism_module("media") { sources = [ "media/prism_media_devices.h", "media/prism_media_devices.cc" ] }
+prism_module("screen") { sources = [ "screen/prism_screen_viewport.h", "screen/prism_screen_viewport.cc" ] }
+prism_module("secondary") { sources = [ "secondary/prism_battery_gamepad_speech.h", "secondary/prism_battery_gamepad_speech.cc" ] }
+prism_module("timezone") { sources = [ "timezone/prism_timezone_icu.h", "timezone/prism_timezone_icu.cc" ] }
+prism_module("webgpu") { sources = [ "webgpu/prism_webgpu_adapter.h", "webgpu/prism_webgpu_adapter.cc" ] }
+prism_module("rects") { sources = [ "rects/prism_client_rects.h", "rects/prism_client_rects.cc" ] }
+prism_module("storage") { sources = [ "storage/prism_storage_quota.h", "storage/prism_storage_quota.cc" ] }
+prism_module("intl") { sources = [ "intl/prism_intl_collator_locale.h", "intl/prism_intl_collator_locale.cc" ] }
+prism_module("sensors") { sources = [ "sensors/prism_sensor_permission_api.h", "sensors/prism_sensor_permission_api.cc" ] }
+prism_module("webgl2") { sources = [ "webgl2/prism_webgl2_shader_precision.h", "webgl2/prism_webgl2_shader_precision.cc" ] }
+prism_module("timing") { sources = [ "timing/prism_performance_timing.h", "timing/prism_performance_timing.cc" ] }
+prism_module("math") { sources = [ "math/prism_math_float_precision.h", "math/prism_math_float_precision.cc" ] }
+prism_module("plugins") { sources = [ "plugins/prism_pdf_plugin_mime.h", "plugins/prism_pdf_plugin_mime.cc" ] }
+prism_module("webrtc_codec") { sources = [ "webrtc_codec/prism_webrtc_codec_caps.h", "webrtc_codec/prism_webrtc_codec_caps.cc" ] }
+prism_module("peripheral") { sources = [ "peripheral/prism_usb_hid_bluetooth.h", "peripheral/prism_usb_hid_bluetooth.cc" ] }
+prism_module("clipboard") { sources = [ "clipboard/prism_clipboard_notifications.h", "clipboard/prism_clipboard_notifications.cc" ] }
+prism_module("geolocation") { sources = [ "geolocation/prism_geolocation_coords.h", "geolocation/prism_geolocation_coords.cc" ] }
+prism_module("speech") { sources = [ "speech/prism_speech_voices_synth.h", "speech/prism_speech_voices_synth.cc" ] }
+prism_module("webgpu_wgsl") { sources = [ "webgpu_wgsl/prism_webgpu_wgsl_limits.h", "webgpu_wgsl/prism_webgpu_wgsl_limits.cc" ] }
+prism_module("webcodecs") { sources = [ "webcodecs/prism_webcodecs_hardware.h", "webcodecs/prism_webcodecs_hardware.cc" ] }
+prism_module("wasm_simd") { sources = [ "wasm_simd/prism_wasm_simd_threads.h", "wasm_simd/prism_wasm_simd_threads.cc" ] }
+prism_module("keyboard_css") { sources = [ "keyboard_css/prism_keyboard_css_color.h", "keyboard_css/prism_keyboard_css_color.cc" ] }
+prism_module("socks5_media_caps") { sources = [ "socks5_media_caps/prism_socks5_rfc1929_media_caps.h", "socks5_media_caps/prism_socks5_rfc1929_media_caps.cc" ] }
+prism_module("cursor_biometrics") { sources = [ "cursor_biometrics/prism_cursor_biometrics.h", "cursor_biometrics/prism_cursor_biometrics.cc" ] }
+prism_module("autofill_vault") { sources = [ "autofill_vault/prism_autofill_isolation.h", "autofill_vault/prism_autofill_isolation.cc" ] }
+prism_module("webauthn_fido2") { sources = [ "webauthn_fido2/prism_webauthn_fido2_guard.h", "webauthn_fido2/prism_webauthn_fido2_guard.cc" ] }
+prism_module("hardware_bus") { sources = [ "hardware_bus/prism_nfc_serial_midi_guard.h", "hardware_bus/prism_nfc_serial_midi_guard.cc" ] }
+prism_module("profile_loader") { sources = [ "profile_loader/prism_profile_loader.h", "profile_loader/prism_profile_loader.cc" ] }
+
+group("prism_all") {
+  deps = [
+    ":webrtc", ":ua", ":webgl", ":audio", ":canvas",
+    ":fonts", ":tls", ":media", ":screen", ":secondary",
+    ":timezone", ":webgpu", ":rects", ":storage", ":intl",
+    ":sensors", ":webgl2", ":timing", ":math", ":plugins",
+    ":webrtc_codec", ":peripheral", ":clipboard", ":geolocation",
+    ":speech", ":webgpu_wgsl", ":webcodecs", ":wasm_simd",
+    ":keyboard_css", ":socks5_media_caps", ":cursor_biometrics",
+    ":autofill_vault", ":webauthn_fido2", ":hardware_bus",
+    ":profile_loader",
+  ]
+}
+
+static_library("prism_core") {
+  public_deps = [ ":prism_all" ]
+}
+
+executable("prism_unit_tests") {
+  testonly = true
+  sources = [ "../../tests/cpp_engine_wave15_tests.cc" ]
+  deps = [ ":prism_core" ]
+}

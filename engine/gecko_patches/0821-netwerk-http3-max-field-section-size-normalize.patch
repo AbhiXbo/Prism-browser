@@ -1,0 +1,129 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 821/825] netwerk/protocol/http + netwerk/socket/neqo_glue: normalize HTTP/3 RFC 9114 SETTINGS_MAX_FIELD_SECTION_SIZE advertised limit and QPACK header-block cap under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000821..4000821
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -28,4 +28,45 @@
+ #include "Http3Session.h"
+ #include "Http3Stream.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <cstdint>
++
++namespace {
++
++// RFC 9114 Section 7.2.4.1 (SETTINGS_MAX_FIELD_SECTION_SIZE, id 0x06):
++// normalize advertised field-section size limits into canonical OS-class byte
++// tiers so local memory heuristics or custom preferences do not create a
++// distinctive HTTP/3 control-stream SETTINGS fingerprint.
++constexpr uint64_t kPrismH3MaxFieldSectionFloorBytes = 16384ULL;
++constexpr uint64_t kPrismH3MaxFieldSectionMobileBytes = 65536ULL;
++constexpr uint64_t kPrismH3MaxFieldSectionDesktopBytes = 262144ULL;
++constexpr std::array<uint64_t, 3> kPrismH3MaxFieldSectionTiers = {
++    16384ULL, 65536ULL, 262144ULL};
++
++[[nodiscard]] bool IsPrismH3MaxFieldSectionNormalizeActive(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++[[nodiscard]] uint64_t NormalizePrismH3MaxFieldSectionSize(
++    uint64_t aRequestedBytes,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t ceiling = isMobile ? kPrismH3MaxFieldSectionMobileBytes
++                                    : kPrismH3MaxFieldSectionDesktopBytes;
++  const uint64_t clamped = std::clamp(
++      aRequestedBytes, kPrismH3MaxFieldSectionFloorBytes, ceiling);
++  uint64_t selected = kPrismH3MaxFieldSectionTiers.front();
++  for (uint64_t tier : kPrismH3MaxFieldSectionTiers) {
++    if (tier <= ceiling && clamped >= tier) {
++      selected = tier;
++    }
++  }
++  return selected;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1278,5 +1319,13 @@ nsresult Http3Session::ConfigureMaxFieldSectionSizeSetting(
+     uint64_t aRequestedMaxBytes, uint64_t* aOutAdvertisedBytes) {
+   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (IsPrismH3MaxFieldSectionNormalizeActive(*profile)) {
++      const uint64_t normalized =
++          NormalizePrismH3MaxFieldSectionSize(aRequestedMaxBytes, *profile);
++      return ApplyMaxFieldSectionSizeSettingInternal(normalized,
++                                                     aOutAdvertisedBytes);
++    }
++  }
+   return ApplyMaxFieldSectionSizeSettingInternal(aRequestedMaxBytes,
+                                                  aOutAdvertisedBytes);
+ }
+diff --git a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+index 3000821..4000821
+--- a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
++++ b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+@@ -44,4 +44,38 @@
+ #include "NeqoHttp3Conn.h"
+ #include "mozilla/net/neqo_glue_ffi_generated.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismNeqoFieldSectionMinBytes = 16384ULL;
++constexpr uint64_t kPrismNeqoFieldSectionMobileCapBytes = 65536ULL;
++constexpr uint64_t kPrismNeqoFieldSectionDesktopCapBytes = 262144ULL;
++
++[[nodiscard]] bool IsPrismNeqoFieldSectionGuardActive(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++[[nodiscard]] uint64_t AlignNeqoMaxFieldSectionCap(
++    uint64_t aRawLimitBytes,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t cap = isMobile ? kPrismNeqoFieldSectionMobileCapBytes
++                                : kPrismNeqoFieldSectionDesktopCapBytes;
++  const uint64_t bounded =
++      std::clamp(aRawLimitBytes, kPrismNeqoFieldSectionMinBytes, cap);
++  if (bounded >= kPrismNeqoFieldSectionDesktopCapBytes) {
++    return kPrismNeqoFieldSectionDesktopCapBytes;
++  }
++  if (bounded >= kPrismNeqoFieldSectionMobileCapBytes) {
++    return kPrismNeqoFieldSectionMobileCapBytes;
++  }
++  return kPrismNeqoFieldSectionMinBytes;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -692,7 +726,16 @@ nsresult NeqoHttp3Conn::SetMaxFieldSectionSizeCap(
+     uint64_t aMaxFieldSectionBytes, uint64_t* aOutAppliedBytes) {
+   if (!aOutAppliedBytes) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (IsPrismNeqoFieldSectionGuardActive(*profile)) {
++      const uint64_t aligned =
++          AlignNeqoMaxFieldSectionCap(aMaxFieldSectionBytes, *profile);
++      *aOutAppliedBytes = aligned;
++      mNormalizedMaxFieldSectionBytes = aligned;
++      return neqo_http3conn_set_max_field_section_size(mConn, aligned);
++    }
++  }
+   *aOutAppliedBytes = aMaxFieldSectionBytes;
+   return neqo_http3conn_set_max_field_section_size(mConn, aMaxFieldSectionBytes);
+ }

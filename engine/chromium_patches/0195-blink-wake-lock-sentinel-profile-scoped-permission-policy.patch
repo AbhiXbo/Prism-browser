@@ -1,0 +1,71 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 195/195] blink/wake_lock+content: enforce WakeLockSentinel profile-scoped permission policy
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/wake_lock/wake_lock_sentinel.cc b/third_party/blink/renderer/modules/wake_lock/wake_lock_sentinel.cc
+index a00017a..b00017a 100644
+--- a/third_party/blink/renderer/modules/wake_lock/wake_lock_sentinel.cc
++++ b/third_party/blink/renderer/modules/wake_lock/wake_lock_sentinel.cc
+@@ -14,5 +14,7 @@
+ #include "third_party/blink/renderer/modules/wake_lock/wake_lock_sentinel.h"
+ #include "third_party/blink/renderer/modules/wake_lock/wake_lock_manager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace blink {
+ 
+@@ -44,6 +46,21 @@ ScriptPromise<IDLUndefined> WakeLockSentinel::release(
+     ScriptState* script_state) {
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    if (profile->profile_id.empty() || cfg.force_suppress_sensors) {
++      if (manager_) {
++        manager_->UnregisterSentinel(this);
++        manager_.Clear();
++      }
++      released_ = true;
++      resolver->Resolve();
++      return resolver->Promise();
++    }
++  }
+   if (manager_) {
+     manager_->UnregisterSentinel(this);
+     manager_.Clear();
+diff --git a/content/browser/wake_lock/wake_lock_service_impl.cc b/content/browser/wake_lock/wake_lock_service_impl.cc
+index a00017b..b00017b 100644
+--- a/content/browser/wake_lock/wake_lock_service_impl.cc
++++ b/content/browser/wake_lock/wake_lock_service_impl.cc
+@@ -16,5 +16,8 @@
+ #include "content/browser/wake_lock/wake_lock_service_impl.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace content {
+ 
+@@ -48,7 +51,19 @@ void WakeLockServiceImpl::GetWakeLock(
+     device::mojom::WakeLockType type,
+     device::mojom::WakeLockReason reason,
+     const std::string& description,
+     mojo::PendingReceiver<device::mojom::WakeLock> receiver) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    if (profile->profile_id.empty() || cfg.force_suppress_sensors ||
++        !render_frame_host().IsActive() ||
++        !render_frame_host().HasTransientUserActivation()) {
++      receiver.reset();
++      return;
++    }
++  }
+   auto* wake_lock_context = render_frame_host().GetWakeLockContext();
+   if (!wake_lock_context) {
+     return;

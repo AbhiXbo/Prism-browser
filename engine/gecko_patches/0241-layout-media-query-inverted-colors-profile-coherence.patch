@@ -1,0 +1,60 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 241/245] layout/style + widget: enforce CSS inverted-colors media query profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/MediaFeatures.cpp b/layout/style/MediaFeatures.cpp
+index 3000241..4000241
+--- a/layout/style/MediaFeatures.cpp
++++ b/layout/style/MediaFeatures.cpp
+@@ -32,4 +32,22 @@
+ #include "mozilla/MediaFeatures.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++mozilla::StyleInvertedColors ResolvePrismInvertedColorsMediaQuery(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++    default:
++      return mozilla::StyleInvertedColors::None;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -680,4 +698,7 @@ StyleInvertedColors Gecko_MediaFeatures_InvertedColors(
+     const Document* aDocument) {
+   MOZ_ASSERT(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismInvertedColorsMediaQuery(*profile);
++  }
+   return GetInvertedColorsMediaInternal(aDocument);
+ }
+diff --git a/widget/nsXPLookAndFeel.cpp b/widget/nsXPLookAndFeel.cpp
+index 3000341..4000341
+--- a/widget/nsXPLookAndFeel.cpp
++++ b/widget/nsXPLookAndFeel.cpp
+@@ -26,4 +26,5 @@
+ #include "nsXPLookAndFeel.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+@@ -734,3 +735,9 @@ nsresult nsXPLookAndFeel::GetIntImpl(IntID aID, int32_t& aResult) {
+   MOZ_ASSERT(aID != IntID::End);
++  if (prism::PrismProfileLoader::GetActive()) {
++    if (aID == IntID::InvertedColors) {
++      aResult = 0;
++      return NS_OK;
++    }
++  }
+   return NativeGetInt(aID, aResult);
+ }

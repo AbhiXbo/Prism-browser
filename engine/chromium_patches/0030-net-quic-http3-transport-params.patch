@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 30/34] net/quic: align QUIC and HTTP/3 transport parameters and GREASE with active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/quic/quic_session_pool.cc b/net/quic/quic_session_pool.cc
+index 1000050..2000050 100644
+--- a/net/quic/quic_session_pool.cc
++++ b/net/quic/quic_session_pool.cc
+@@ -58,5 +58,7 @@
+ #include "net/quic/quic_session_pool.h"
+ #include "net/third_party/quiche/src/quiche/quic/core/quic_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace net {
+ 
+@@ -612,6 +614,32 @@ quic::QuicConfig QuicSessionPool::InitializeQuicConfig(
+   quic::QuicConfig config;
+   config.SetIdleNetworkTimeout(quic::QuicTime::Delta::FromSeconds(
+       params_.idle_connection_timeout.InSeconds()));
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::tls::ProfileSynthesisOptions opts;
++    opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++    if (profile->canvas_seed != 0) {
++      opts.seed = profile->canvas_seed;
++    }
++    const auto tls_h2 = prism::tls::SynthesizeChromiumProfile(opts);
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    const uint32_t stream_window =
++        is_mobile ? 3145728u : prism::tls::kChromiumH2InitialWindowSize;
++    const uint32_t session_window =
++        is_mobile ? 7864320u : (prism::tls::kChromiumH2ConnectionWindowUpdate + 65535u);
++    config.SetInitialMaxStreamDataBytesIncomingBidirectionalToSend(stream_window);
++    config.SetInitialMaxStreamDataBytesOutgoingBidirectionalToSend(stream_window);
++    config.SetInitialMaxStreamDataBytesUnidirectionalToSend(stream_window);
++    config.SetInitialSessionFlowControlWindowToSend(session_window);
++    config.SetMaxBidirectionalStreamsToSend(100u);
++    config.SetMaxUnidirectionalStreamsToSend(103u);
++    config.SetIdleNetworkTimeout(quic::QuicTime::Delta::FromSeconds(30));
++    if (tls_h2.tls.grease_enabled) {
++      config.SetSupportMaxTimeBeforeCryptoHandshake(
++          quic::QuicTime::Delta::FromSeconds(10));
++    }
++  }
+   return config;
+ }
+ 
+diff --git a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc
+index 1000051..2000051 100644
+--- a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc
+@@ -34,5 +34,7 @@
+ #include "quiche/quic/core/http/quic_spdy_session.h"
+ #include "quiche/quic/core/http/http_constants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace quic {
+ 
+@@ -942,7 +944,21 @@ void QuicSpdySession::SendHttp3Settings() {
+   SettingsFrame settings;
+   settings.values[SETTINGS_QPACK_MAX_TABLE_CAPACITY] =
+       qpack_maximum_dynamic_table_capacity_;
+   settings.values[SETTINGS_MAX_FIELD_SECTION_SIZE] =
+       max_inbound_header_list_size_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    settings.values[SETTINGS_QPACK_MAX_TABLE_CAPACITY] =
++        prism::tls::kChromiumH2HeaderTableSize;
++    settings.values[SETTINGS_MAX_FIELD_SECTION_SIZE] =
++        prism::tls::kChromiumH2MaxHeaderListSize;
++    settings.values[SETTINGS_QPACK_BLOCKED_STREAMS] = 100u;
++    settings.values[SETTINGS_H3_DATAGRAM] = 1u;
++    const uint64_t seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534d373030ULL;
++    const uint64_t grease_id =
++        0x1fULL * ((seed % 16ULL) + 1ULL) + 0x21ULL;
++    settings.values[grease_id] = static_cast<uint64_t>(
++        prism::tls::kGreaseValues[seed % prism::tls::kGreaseValues.size()]);
++  }
+   send_control_stream_->SendSettingsFrame(settings);
+ }

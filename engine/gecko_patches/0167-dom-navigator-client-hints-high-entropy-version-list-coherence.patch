@@ -1,0 +1,120 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 167/170] dom/base + netwerk/protocol/http: enforce Navigator client-hints high-entropy version list profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000167..4000167
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -42,4 +42,53 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "mozilla/dom/NavigatorBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
++#include <string>
++
++namespace {
++
++prism::ua::PrismProfileConfig BuildPrismClientHintConfig(
++    const prism::PrismRuntimeProfile& aProfile) {
++  prism::ua::PrismProfileConfig cfg;
++  cfg.major_version = 159u;
++  cfg.full_version = "159.0.0.0";
++  cfg.product_brand = "Firefox";
++  cfg.product_major_version = "159";
++  cfg.product_full_version = "159.0.0.0";
++  cfg.mobile = (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                aProfile.os_family_enum == prism::OsFamily::kIOS);
++  cfg.bitness = "64";
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      cfg.platform = "macOS";
++      cfg.platform_version = "15.2.0";
++      cfg.architecture = "arm";
++      break;
++    case prism::OsFamily::kLinux:
++      cfg.platform = "Linux";
++      cfg.platform_version = "6.8.0";
++      cfg.architecture = "x86";
++      break;
++    case prism::OsFamily::kAndroid:
++      cfg.platform = "Android";
++      cfg.platform_version = "15.0.0";
++      cfg.architecture = "arm";
++      break;
++    case prism::OsFamily::kIOS:
++      cfg.platform = "iOS";
++      cfg.platform_version = "18.2.0";
++      cfg.architecture = "arm";
++      break;
++    case prism::OsFamily::kWindows:
++    default:
++      cfg.platform = "Windows";
++      cfg.platform_version = "19.0.0";
++      cfg.architecture = "x86";
++      break;
++  }
++  return cfg;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1120,4 +1169,20 @@ void Navigator::GetHighEntropyVersionList(
+     nsTArray<nsPair<nsString, nsString>>& aOutFullVersionList) const {
+   aOutFullVersionList.Clear();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::ua::PrismProfileConfig cfg =
++        BuildPrismClientHintConfig(*profile);
++    const prism::ua::UserAgentMetadata metadata =
++        prism::ua::BuildUserAgentMetadata(cfg, false);
++    const prism::ua::NavigatorUADataSnapshot snapshot =
++        prism::ua::BuildNavigatorUADataSnapshot(metadata);
++    for (const auto& entry : snapshot.full_version_list) {
++      aOutFullVersionList.AppendElement(
++          nsPair<nsString, nsString>(
++              NS_ConvertUTF8toUTF16(entry.brand.c_str(), entry.brand.size()),
++              NS_ConvertUTF8toUTF16(entry.version.c_str(),
++                                    entry.version.size())));
++    }
++    return;
++  }
+   GetHighEntropyVersionListInternal(aOutFullVersionList);
+ }
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000267..4000267
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -44,4 +44,7 @@
+ #include "nsHttpChannel.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
++#include <string>
+ 
+ namespace mozilla::net {
+@@ -740,5 +743,23 @@ nsresult nsHttpChannel::ApplyClientHintHeaders() {
+   if (!mRequestHead.HasHeader(nsHttp::ResolveAtom("Sec-CH-UA-Full-Version-List"))) {
+     return NS_OK;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::ua::PrismProfileConfig cfg;
++    cfg.major_version = 159u;
++    cfg.full_version = "159.0.0.0";
++    cfg.product_brand = "Firefox";
++    cfg.product_major_version = "159";
++    cfg.product_full_version = "159.0.0.0";
++    cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                  profile->os_family_enum == prism::OsFamily::kIOS);
++    const prism::ua::UserAgentMetadata metadata =
++        prism::ua::BuildUserAgentMetadata(cfg, false);
++    const prism::ua::HttpClientHintHeaders headers =
++        prism::ua::BuildHttpClientHintHeaders(metadata);
++    (void)mRequestHead.SetHeader(
++        nsHttp::ResolveAtom("Sec-CH-UA-Full-Version-List"),
++        nsDependentCString(headers.sec_ch_ua_full_version_list.c_str(),
++                           headers.sec_ch_ua_full_version_list.size()));
++  }
+   return ApplyClientHintHeadersInternal();
+ }

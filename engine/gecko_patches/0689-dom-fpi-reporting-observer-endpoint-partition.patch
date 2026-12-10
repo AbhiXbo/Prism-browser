@@ -1,0 +1,135 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 689/690] dom/reporting + netwerk/protocol/http: partition Reporting-Endpoints and NEL collectors by FPI key and suppress cross-origin report leaks
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/reporting/ReportingEndpointManager.cpp b/dom/reporting/ReportingEndpointManager.cpp
+index 3000689..4000689
+--- a/dom/reporting/ReportingEndpointManager.cpp
++++ b/dom/reporting/ReportingEndpointManager.cpp
+@@ -20,4 +20,46 @@
+ #include "mozilla/dom/ReportingEndpointManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "nsIPrincipal.h"
++#include "nsIURI.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismReportingPartitionActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool HasReportingFpiKey(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty();
++}
++
++nsAutoCString BuildReportingEndpointPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs,
++    const nsACString& aEndpointName) {
++  const std::string_view scope = !aProfile.profile_id.empty()
++                                     ? std::string_view(aProfile.profile_id)
++                                     : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_reporting:");
++  key.Append(scope.data(), static_cast<uint32_t>(scope.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttrs.mUserContextId);
++  key.Append('|');
++  key.Append(aEndpointName);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -118,7 +160,23 @@ nsresult ReportingEndpointManager::RegisterEndpointsFromHeader(
+     nsIPrincipal* aPrincipal, const nsACString& aEndpointName,
+     nsIURI* aEndpointUri, const OriginAttributes& aOriginAttrs) {
+   if (!aPrincipal || !aEndpointUri) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (IsPrismReportingPartitionActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!HasReportingFpiKey(aOriginAttrs)) {
++        return NS_OK;
++      }
++      bool isSameOrigin = false;
++      if (NS_FAILED(aPrincipal->IsSameOrigin(aEndpointUri, &isSameOrigin)) ||
++          !isSameOrigin) {
++        // Suppress cross-origin Reporting-Endpoints to prevent side-channel leaks.
++        return NS_OK;
++      }
++      const nsAutoCString partitionedName =
++          BuildReportingEndpointPartitionKey(*profile, aOriginAttrs, aEndpointName);
++      return StorePartitionedEndpoint(partitionedName, aEndpointUri, aOriginAttrs);
++    }
++  }
+   return StoreEndpointInternal(aEndpointName, aEndpointUri, aOriginAttrs);
+ }
+diff --git a/netwerk/protocol/http/NetworkErrorLoggingService.cpp b/netwerk/protocol/http/NetworkErrorLoggingService.cpp
+index 3000689..4000689
+--- a/netwerk/protocol/http/NetworkErrorLoggingService.cpp
++++ b/netwerk/protocol/http/NetworkErrorLoggingService.cpp
+@@ -26,4 +26,33 @@
+ #include "NetworkErrorLoggingService.h"
+ #include "mozilla/OriginAttributes.h"
++#include "nsIURI.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldSuppressCrossOriginNel(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] bool IsSameHostNelTarget(nsIURI* aSourceUri,
++                                       nsIURI* aCollectorUri) {
++  nsAutoCString sourceHost;
++  nsAutoCString collectorHost;
++  if (NS_FAILED(aSourceUri->GetAsciiHost(sourceHost)) ||
++      NS_FAILED(aCollectorUri->GetAsciiHost(collectorHost))) {
++    return false;
++  }
++  return !sourceHost.IsEmpty() && sourceHost.EqualsIgnoreCase(collectorHost);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -204,7 +233,16 @@ nsresult NetworkErrorLoggingService::EnqueueNelReport(
+     nsIURI* aSourceUri, nsIURI* aCollectorUri,
+     const OriginAttributes& aOriginAttrs) {
+   if (!aSourceUri || !aCollectorUri) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (ShouldSuppressCrossOriginNel(aOriginAttrs)) {
++    if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++        aOriginAttrs.mPartitionKey.IsEmpty()) {
++      return NS_OK;
++    }
++    if (!IsSameHostNelTarget(aSourceUri, aCollectorUri)) {
++      return NS_OK;
++    }
++  }
+   return EnqueueNelReportInternal(aSourceUri, aCollectorUri, aOriginAttrs);
+ }

@@ -1,0 +1,110 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 788/790] gfx/thebes: anchor font-synthesis-small-caps scaling and OpenType smcp/c2sc fallback gating to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxFont.cpp b/gfx/thebes/gfxFont.cpp
+index 3000788..4000788
+--- a/gfx/thebes/gfxFont.cpp
++++ b/gfx/thebes/gfxFont.cpp
+@@ -40,4 +40,38 @@
+ #include "gfxFont.h"
+ #include "gfxFontEntry.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismSyntheticSmallCapsScale = 0.8f;
++constexpr float kPrismSyntheticSmallCapsMinPx = 4.0f;
++constexpr float kPrismSyntheticSmallCapsMaxPx = 256.0f;
++constexpr float kPrismSyntheticSmallCapsGrid = 16.0f;
++
++[[nodiscard]] bool IsPrismSmallCapsSynthesisAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float ComputePrismAnchoredSmallCapsSize(
++    float aBaseSizePx) noexcept {
++  if (!std::isfinite(aBaseSizePx) || aBaseSizePx <= 0.0f) {
++    return kPrismSyntheticSmallCapsMinPx;
++  }
++  const float scaled = aBaseSizePx * kPrismSyntheticSmallCapsScale;
++  const float clamped = std::clamp(scaled, kPrismSyntheticSmallCapsMinPx,
++                                   kPrismSyntheticSmallCapsMaxPx);
++  const float snapped =
++      std::nearbyintf(clamped * kPrismSyntheticSmallCapsGrid) /
++      kPrismSyntheticSmallCapsGrid;
++  return std::clamp(snapped, kPrismSyntheticSmallCapsMinPx,
++                    kPrismSyntheticSmallCapsMaxPx);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1482,6 +1516,14 @@ gfxFont* gfxFont::GetSmallCapsFont() {
+   if (!mSmallCapsFont) {
+     gfxFontStyle smallCapsStyle = mStyle;
+-    smallCapsStyle.size *= SMALL_CAPS_SCALE_FACTOR;
++    if (IsPrismSmallCapsSynthesisAnchorActive()) {
++      if (!smallCapsStyle.allowSyntheticSmallCaps) {
++        return this;
++      }
++      smallCapsStyle.size =
++          ComputePrismAnchoredSmallCapsSize(smallCapsStyle.size);
++    } else {
++      smallCapsStyle.size *= SMALL_CAPS_SCALE_FACTOR;
++    }
+     smallCapsStyle.variantCaps = NS_FONT_VARIANT_CAPS_NORMAL;
+     mSmallCapsFont = mFontEntry->FindOrMakeFont(&smallCapsStyle);
+   }
+diff --git a/gfx/thebes/gfxFontGroup.cpp b/gfx/thebes/gfxFontGroup.cpp
+index 3000888..4000888
+--- a/gfx/thebes/gfxFontGroup.cpp
++++ b/gfx/thebes/gfxFontGroup.cpp
+@@ -32,4 +32,26 @@
+ #include "gfxFontGroup.h"
+ #include "gfxFont.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismFontGroupSmallCapsAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool CanUseNativeOpenTypeSmallCaps(
++    const gfxFontEntry* aEntry) noexcept {
++  if (!aEntry) {
++    return false;
++  }
++  // Restrict native smcp/c2sc probing to web fonts and bundled Prism fonts
++  // so host-installed font OpenType tables cannot diverge across OS builds.
++  return aEntry->IsUserFont() || aEntry->IsBundledPrismFont();
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -2860,6 +2882,14 @@ bool gfxFontGroup::ShouldSynthesizeSmallCaps(
+     const gfxFont* aFont, bool aVariantCapsSmallCaps) const {
+   if (!aVariantCapsSmallCaps || !aFont) {
+     return false;
+   }
++  if (IsPrismFontGroupSmallCapsAnchorActive()) {
++    if (!mStyle.allowSyntheticSmallCaps) {
++      return false;
++    }
++    if (!CanUseNativeOpenTypeSmallCaps(aFont->GetFontEntry())) {
++      return true;
++    }
++  }
+   return mStyle.allowSyntheticSmallCaps && !aFont->SupportsSmallCapsFeature();
+ }

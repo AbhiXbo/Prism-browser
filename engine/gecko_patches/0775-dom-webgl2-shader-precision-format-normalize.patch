@@ -1,0 +1,133 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 775/775] dom/canvas: normalize core WebGL2 shader precision format table and ANGLE ShaderValidator built-in precision resources under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLContextGL.cpp b/dom/canvas/WebGLContextGL.cpp
+index 3000775..4000775
+--- a/dom/canvas/WebGLContextGL.cpp
++++ b/dom/canvas/WebGLContextGL.cpp
+@@ -36,4 +36,70 @@
+ #include "WebGLContext.h"
+ #include "GLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++struct PrismShaderPrecisionSpec {
++  int32_t range_min;
++  int32_t range_max;
++  int32_t precision;
++};
++
++[[nodiscard]] bool ResolvePrismShaderPrecisionTier(
++    bool& aOutIsMobileTier) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutIsMobileTier =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS);
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] bool LookupPrismNormalizedShaderPrecision(
++    GLenum aShaderType,
++    GLenum aPrecisionType,
++    bool aIsMobileTier,
++    PrismShaderPrecisionSpec& aOutSpec) noexcept {
++  if (aShaderType != LOCAL_GL_VERTEX_SHADER &&
++      aShaderType != LOCAL_GL_FRAGMENT_SHADER) {
++    return false;
++  }
++  switch (aPrecisionType) {
++    case LOCAL_GL_HIGH_FLOAT:
++      aOutSpec = PrismShaderPrecisionSpec{127, 127, 23};
++      return true;
++    case LOCAL_GL_MEDIUM_FLOAT:
++      aOutSpec = aIsMobileTier
++                     ? PrismShaderPrecisionSpec{15, 15, 10}
++                     : PrismShaderPrecisionSpec{127, 127, 23};
++      return true;
++    case LOCAL_GL_LOW_FLOAT:
++      aOutSpec = aIsMobileTier
++                     ? PrismShaderPrecisionSpec{15, 15, 10}
++                     : PrismShaderPrecisionSpec{127, 127, 23};
++      return true;
++    case LOCAL_GL_HIGH_INT:
++      aOutSpec = PrismShaderPrecisionSpec{31, 30, 0};
++      return true;
++    case LOCAL_GL_MEDIUM_INT:
++      aOutSpec = aIsMobileTier
++                     ? PrismShaderPrecisionSpec{15, 15, 0}
++                     : PrismShaderPrecisionSpec{31, 30, 0};
++      return true;
++    case LOCAL_GL_LOW_INT:
++      aOutSpec = aIsMobileTier
++                     ? PrismShaderPrecisionSpec{15, 15, 0}
++                     : PrismShaderPrecisionSpec{31, 30, 0};
++      return true;
++    default:
++      return false;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1620,5 +1686,16 @@ webgl::ShaderPrecisionFormat WebGLContext::GetShaderPrecisionFormat(
+   if (IsContextLost()) {
+     return {};
+   }
++  bool isMobileTier = false;
++  if (ResolvePrismShaderPrecisionTier(isMobileTier)) {
++    PrismShaderPrecisionSpec spec{};
++    if (LookupPrismNormalizedShaderPrecision(
++            aShaderType, aPrecisionType, isMobileTier, spec)) {
++      return webgl::ShaderPrecisionFormat{
++          spec.range_min, spec.range_max, spec.precision};
++    }
++    ErrorInvalidEnum("getShaderPrecisionFormat: invalid shader or precision enum");
++    return {};
++  }
+   return QueryDriverShaderPrecisionFormat(aShaderType, aPrecisionType);
+ }
+diff --git a/dom/canvas/WebGLShaderValidator.cpp b/dom/canvas/WebGLShaderValidator.cpp
+index 3000875..4000875
+--- a/dom/canvas/WebGLShaderValidator.cpp
++++ b/dom/canvas/WebGLShaderValidator.cpp
+@@ -26,4 +26,22 @@
+ #include "WebGLShaderValidator.h"
+ #include "angle/ShaderLang.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismShaderValidatorPrecisionNormalizeActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void NormalizePrismShaderPrecisionResources(
++    ShBuiltInResources& aResources) noexcept {
++  aResources.FragmentPrecisionHigh = 1;
++  aResources.EXT_shader_texture_lod = 1;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgl {
+@@ -148,5 +166,8 @@ UniquePtr<ShaderValidator> ShaderValidator::Create(
+     const ShBuiltInResources& aResources,
+     ShShaderSpec aSpec) {
+   ShBuiltInResources effectiveResources = aResources;
++  if (IsPrismShaderValidatorPrecisionNormalizeActive()) {
++    NormalizePrismShaderPrecisionResources(effectiveResources);
++  }
+   return CreateValidatorInternal(aShaderType, effectiveResources, aSpec);
+ }

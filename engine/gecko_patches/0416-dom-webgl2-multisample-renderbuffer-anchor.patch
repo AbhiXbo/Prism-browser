@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 416/420] dom/canvas: anchor WebGL2 multisample renderbuffer sample counts and storage validation to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLRenderbuffer.cpp b/dom/canvas/WebGLRenderbuffer.cpp
+index 3000416..4000416
+--- a/dom/canvas/WebGLRenderbuffer.cpp
++++ b/dom/canvas/WebGLRenderbuffer.cpp
+@@ -22,4 +22,46 @@
+ #include "WebGLRenderbuffer.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismMsaaRenderbufferAnchor {
++  std::uint32_t max_samples;
++  std::uint32_t default_samples;
++};
++
++PrismMsaaRenderbufferAnchor ResolvePrismMsaaAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kAndroid:
++      return {4u, 4u};
++    case prism::OsFamily::kMacOS:
++      return {4u, 4u};
++    case prism::OsFamily::kLinux:
++      return {8u, 4u};
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {8u, 4u};
++  }
++}
++
++GLsizei ClampAnchoredSampleCount(
++    GLsizei aRequestedSamples,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (aRequestedSamples <= 0) {
++    return 0;
++  }
++  const auto anchor = ResolvePrismMsaaAnchor(aProfile);
++  const auto bounded =
++      std::min<std::uint32_t>(static_cast<std::uint32_t>(aRequestedSamples),
++                              anchor.max_samples);
++  return static_cast<GLsizei>(bounded);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -118,9 +160,13 @@ void WebGLRenderbuffer::RenderbufferStorage(
+     GLsizei aSamples, GLenum aInternalFormat, GLsizei aWidth, GLsizei aHeight) {
+   const auto& gl = mContext->gl;
+   gl->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, mGLName);
+-  gl->fRenderbufferStorageMultisample(LOCAL_GL_RENDERBUFFER, aSamples,
++  GLsizei effectiveSamples = aSamples;
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    effectiveSamples = ClampAnchoredSampleCount(aSamples, *profile);
++  }
++  gl->fRenderbufferStorageMultisample(LOCAL_GL_RENDERBUFFER, effectiveSamples,
+                                       aInternalFormat, aWidth, aHeight);
+-  mSamples = aSamples;
++  mSamples = effectiveSamples;
+   mWidth = aWidth;
+   mHeight = aHeight;
+ }
+@@ -164,7 +210,11 @@ GLint WebGLRenderbuffer::GetRenderbufferParameter(GLenum aPname) const {
+   switch (aPname) {
+     case LOCAL_GL_RENDERBUFFER_SAMPLES:
++      if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++        return static_cast<GLint>(
++            ClampAnchoredSampleCount(mSamples, *profile));
++      }
+       return static_cast<GLint>(mSamples);
+     default:
+       break;
+   }
+ }
+diff --git a/dom/canvas/WebGLContextValidate.cpp b/dom/canvas/WebGLContextValidate.cpp
+index 3000516..4000516
+--- a/dom/canvas/WebGLContextValidate.cpp
++++ b/dom/canvas/WebGLContextValidate.cpp
+@@ -26,4 +26,6 @@
+ #include "WebGLContext.h"
+ #include "WebGLFormats.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -412,7 +414,19 @@ bool WebGLContext::ValidateRenderbufferStorage(
+     GLsizei aSamples, GLenum aInternalFormat, GLsizei aWidth, GLsizei aHeight) {
+   if (aSamples < 0) {
+     ErrorInvalidValue("samples must be non-negative.");
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const GLsizei maxSamples =
++        (profile->os_family_enum == prism::OsFamily::kMacOS ||
++         profile->os_family_enum == prism::OsFamily::kIOS ||
++         profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? 4
++            : 8;
++    if (aSamples > maxSamples) {
++      ErrorInvalidOperation("samples exceeds anchored profile MAX_SAMPLES.");
++      return false;
++    }
++  }
+   return ValidateRenderbufferDimensions(aWidth, aHeight);
+ }

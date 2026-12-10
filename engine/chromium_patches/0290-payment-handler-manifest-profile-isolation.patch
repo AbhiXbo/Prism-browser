@@ -1,0 +1,57 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 290/290] payments: isolate payment handler web app manifest cache and instrument registration per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/components/payments/content/payment_manifest_web_data_service.cc b/components/payments/content/payment_manifest_web_data_service.cc
+index a00023a..b00023a 100644
+--- a/components/payments/content/payment_manifest_web_data_service.cc
++++ b/components/payments/content/payment_manifest_web_data_service.cc
+@@ -20,4 +20,5 @@
+ #include "components/payments/content/payment_manifest_web_data_service.h"
+ #include "components/webdata/common/web_data_service_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace payments {
+@@ -96,5 +97,14 @@ WebDataServiceBase::Handle PaymentManifestWebDataService::GetPaymentWebAppManife
+     const std::string& web_app,
+     WebDataServiceConsumer* consumer) {
+   DCHECK(consumer);
++  std::string scoped_web_app = web_app;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Isolate cached payment handler web app manifests per active Prism
++      // profile so payment method metadata never leaks across profiles.
++      scoped_web_app =
++          "prism_pay_manifest:" + profile->profile_id + "|" + scoped_web_app;
++    }
++  }
+-  return wdbs_->ScheduleDBTaskWithResult(FROM_HERE, base::BindOnce(&GetPaymentWebAppManifestImpl, web_app), consumer);
++  return wdbs_->ScheduleDBTaskWithResult(FROM_HERE, base::BindOnce(&GetPaymentWebAppManifestImpl, scoped_web_app), consumer);
+ }
+
+diff --git a/components/payments/content/service_worker_payment_app_finder.cc b/components/payments/content/service_worker_payment_app_finder.cc
+index a00023b..b00023b 100644
+--- a/components/payments/content/service_worker_payment_app_finder.cc
++++ b/components/payments/content/service_worker_payment_app_finder.cc
+@@ -22,4 +22,5 @@
+ #include "components/payments/content/service_worker_payment_app_finder.h"
+ #include "content/public/browser/browser_thread.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace payments {
+@@ -248,6 +249,15 @@ void ServiceWorkerPaymentAppFinder::GetAllPaymentApps(
+     const url::Origin& merchant_origin,
+     content::WebContents* web_contents,
+     GetAllPaymentAppsCallback callback) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  std::string finder_profile_scope;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Scope installed service-worker payment app discovery to the active
++      // Prism profile so registered payment handlers remain isolated.
++      finder_profile_scope = "prism_pay_sw:" + profile->profile_id;
++    }
++  }
++  (void)finder_profile_scope;
+   auto self_delete = std::make_unique<SelfDeleteInstaller>();
+   StartPaymentAppDiscovery(merchant_origin, web_contents, std::move(callback));

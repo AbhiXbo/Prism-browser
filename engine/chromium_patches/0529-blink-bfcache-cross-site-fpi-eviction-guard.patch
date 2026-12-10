@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 529/530] content/bfcache+blink/frame: enforce cross-site FPI and Prism profile-boundary eviction guard on Back/Forward Cache
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/renderer_host/back_forward_cache_impl.cc b/content/browser/renderer_host/back_forward_cache_impl.cc
+index a00052c..b00052c
+--- a/content/browser/renderer_host/back_forward_cache_impl.cc
++++ b/content/browser/renderer_host/back_forward_cache_impl.cc
+@@ -38,4 +38,7 @@
+ #include "content/browser/renderer_host/back_forward_cache_impl.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace content {
+@@ -612,5 +615,33 @@ BackForwardCacheCanStoreDocumentResultWithTree
+ BackForwardCacheImpl::GetCurrentBackForwardCacheEligibility(
+     RenderFrameHostImpl* rfh) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_bfcache_scope_mu;
++      static std::string g_last_bfcache_scope;
++      const std::string current_scope =
++          "prism_bfcache:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_changed = false;
++      {
++        std::lock_guard<std::mutex> lock(g_bfcache_scope_mu);
++        if (!g_last_bfcache_scope.empty() &&
++            g_last_bfcache_scope != current_scope) {
++          profile_changed = true;
++        }
++        g_last_bfcache_scope = current_scope;
++      }
++      // Evict all cached BFCache entries on profile boundary transitions and
++      // disallow storing documents with opaque or unpartitioned FPI isolation.
++      if (profile_changed) {
++        Flush();
++      }
++      if (!rfh || rfh->GetLastCommittedOrigin().opaque() ||
++          rfh->GetIsolationInfoForSubresources().IsEmpty()) {
++        BackForwardCacheCanStoreDocumentResult result;
++        result.No(BackForwardCacheMetrics::NotRestoredReason::kHTTPStatusNotOK);
++        return BackForwardCacheCanStoreDocumentResultWithTree(result, nullptr);
++      }
++    }
++  }
+   return PopulateReasonsForPage(rfh, RequestedFeaturesToCollect::kAll);
+ }
+ 
+@@ -948,5 +979,17 @@ std::unique_ptr<BackForwardCacheImpl::Entry>
+ BackForwardCacheImpl::RestoreEntry(int navigation_entry_id,
+                                    blink::mojom::PageRestoreParamsPtr params) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Refuse cross-site BFCache restoration if the target entry's main frame
++      // site instance does not match the current FPI storage partition config.
++      Entry* candidate = GetEntry(navigation_entry_id);
++      if (candidate && candidate->render_frame_host() &&
++          candidate->render_frame_host()->GetIsolationInfoForSubresources().IsEmpty()) {
++        Flush();
++        return nullptr;
++      }
++    }
++  }
+   auto matching_entry = std::find_if(
+       entries_.begin(), entries_.end(),
+       [navigation_entry_id](const std::unique_ptr<Entry>& entry) {
+
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index a00052d..b00052d
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -64,4 +64,7 @@
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -1140,3 +1143,26 @@ void LocalDOMWindow::SetIsInBackForwardCache(bool is_in_back_forward_cache) {
++  if (!is_in_back_forward_cache) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        static std::mutex g_dom_bfcache_mu;
++        static std::string g_last_dom_bfcache_scope;
++        const std::string scope =
++            "prism_dom_bfcache:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        bool scope_changed = false;
++        {
++          std::lock_guard<std::mutex> lock(g_dom_bfcache_mu);
++          if (!g_last_dom_bfcache_scope.empty() &&
++              g_last_dom_bfcache_scope != scope) {
++            scope_changed = true;
++          }
++          g_last_dom_bfcache_scope = scope;
++        }
++        if (scope_changed && GetFrame()) {
++          GetFrame()->EvictFromBackForwardCacheDueToJavaScript();
++        }
++      }
++    }
++  }
+   is_in_back_forward_cache_ = is_in_back_forward_cache;
+   if (document_) {
+     document_->DidChangeBackForwardCacheState(is_in_back_forward_cache);

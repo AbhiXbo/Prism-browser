@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 619/620] blink/fedcm: enforce strict First-Party Isolation and cross-site mediation guard on FedCM navigator.credentials.get
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc b/third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc
+index a00061c..b00061c
+--- a/third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc
++++ b/third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc
+@@ -42,4 +42,6 @@
+ #include "third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -1610,4 +1612,28 @@ ScriptPromise<IDLNullable<Credential>> AuthenticationCredentialsContainer::get(
+   if (options->hasIdentity()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        const std::string fpi_scope =
++            "prism_fedcm_get_fpi:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        (void)fpi_scope;
++        // Enforce strict First-Party Isolation on FedCM navigator.credentials.get:
++        // block opaque origins, cross-site subframes, and silent mediation.
++        LocalDOMWindow* window = LocalDOMWindow::From(script_state);
++        const bool is_cross_site_frame =
++            !window || !window->GetFrame() ||
++            !window->GetFrame()->IsOutermostMainFrame() ||
++            !window->GetSecurityOrigin() ||
++            window->GetSecurityOrigin()->IsOpaque();
++        const bool is_silent_mediation =
++            options->mediation() == V8CredentialMediationRequirement::Enum::kSilent;
++        if (is_cross_site_frame || is_silent_mediation) {
++          exception_state.ThrowSecurityError(
++              "FedCM identity mediation blocked under active Prism First-Party "
++              "Isolation.");
++          return EmptyPromise();
++        }
++      }
++    }
+     return GetIdentityCredential(script_state, options, exception_state);
+   }
+   return CredentialsContainer::get(script_state, options, exception_state);
+
+diff --git a/content/browser/webid/federated_auth_request_impl.cc b/content/browser/webid/federated_auth_request_impl.cc
+index a00061d..b00061d
+--- a/content/browser/webid/federated_auth_request_impl.cc
++++ b/content/browser/webid/federated_auth_request_impl.cc
+@@ -52,4 +52,6 @@
+ #include "content/browser/webid/federated_auth_request_impl.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -684,5 +686,25 @@ void FederatedAuthRequestImpl::RequestToken(
+     blink::mojom::MediationRequirement mediation_requirement,
+     RequestTokenCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fedcm_browser_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Reject cross-site embedded FedCM token requests and silent mediation
++      // in the browser process to uphold First-Party Isolation boundaries.
++      const bool is_subframe =
++          render_frame_host().GetOutermostMainFrame() != &render_frame_host();
++      const bool is_silent =
++          mediation_requirement == blink::mojom::MediationRequirement::kSilent;
++      if (is_subframe || is_silent || origin().opaque()) {
++        std::move(callback).Run(
++            blink::mojom::RequestTokenStatus::kError, std::nullopt, "",
++            /*error=*/nullptr, /*is_auto_selected=*/false);
++        return;
++      }
++    }
++  }
+   if (HasPendingRequest()) {
+     std::move(callback).Run(
+         blink::mojom::RequestTokenStatus::kErrorTooManyRequests, std::nullopt,

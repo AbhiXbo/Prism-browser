@@ -1,0 +1,71 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 146/150] dom/base: enforce Navigator::PdfViewerEnabled profile-anchored PDF viewer capability coherence
+License: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000146..4000146
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,24 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++bool ResolvePrismPdfViewerEnabled(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++      return true;
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++    default:
++      return false;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -2160,5 +2180,8 @@ bool Navigator::PdfViewerEnabled() const {
+   if (!mWindow || !mWindow->GetExtantDoc()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismPdfViewerEnabled(*profile);
++  }
+   return StaticPrefs::pdfjs_disabled() ? false : true;
+ }
+diff --git a/dom/base/nsPluginArray.cpp b/dom/base/nsPluginArray.cpp
+index 3000246..4000246
+--- a/dom/base/nsPluginArray.cpp
++++ b/dom/base/nsPluginArray.cpp
+@@ -24,4 +24,6 @@
+ #include "nsPluginArray.h"
+ #include "mozilla/dom/Navigator.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -312,5 +314,17 @@ void nsPluginArray::EnsurePlugins() {
+   if (!mPlugins.IsEmpty()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool pdfEnabled =
++        (profile->os_family_enum == prism::OsFamily::kWindows ||
++         profile->os_family_enum == prism::OsFamily::kMacOS ||
++         profile->os_family_enum == prism::OsFamily::kLinux);
++    if (!pdfEnabled) {
++      mPlugins.Clear();
++      return;
++    }
++    PopulateStandardPdfPlugins();
++    return;
++  }
+   EnsurePluginsInternal();
+ }

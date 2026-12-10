@@ -1,0 +1,77 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 618/620] blink/payments: gate Payment Handler canMakePayment cross-site probes under active Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/payments/can_make_payment_respond_with_observer.cc b/third_party/blink/renderer/modules/payments/can_make_payment_respond_with_observer.cc
+index a00061a..b00061a
+--- a/third_party/blink/renderer/modules/payments/can_make_payment_respond_with_observer.cc
++++ b/third_party/blink/renderer/modules/payments/can_make_payment_respond_with_observer.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/payments/can_make_payment_respond_with_observer.h"
+ #include "third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -64,5 +66,23 @@ void CanMakePaymentRespondWithObserver::OnResponseFulfilled(
+     ScriptState* script_state,
+     const ScriptValue& value,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_payment_handler_cmp_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Gate service-worker CanMakePaymentEvent responses under active Prism
++      // FPI so payment handlers cannot act as cross-site readiness oracles.
++      To<ServiceWorkerGlobalScope>(GetExecutionContext())
++          ->RespondToCanMakePaymentEvent(
++              event_id_,
++              payments::mojom::blink::CanMakePaymentResponse::New(
++                  payments::mojom::blink::CanMakePaymentEventResponseType::
++                      BOOLEAN_CONVERSION_ERROR,
++                  /*can_make_payment=*/false));
++      return;
++    }
++  }
+   bool can_make_payment = value.V8Value()->BooleanValue(script_state->GetIsolate());
+   To<ServiceWorkerGlobalScope>(GetExecutionContext())
+
+diff --git a/components/payments/content/payment_request.cc b/components/payments/content/payment_request.cc
+index a00061b..b00061b
+--- a/components/payments/content/payment_request.cc
++++ b/components/payments/content/payment_request.cc
+@@ -32,4 +32,6 @@
+ #include "components/payments/content/payment_request.h"
+ #include "components/payments/core/can_make_payment_query.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace payments {
+@@ -618,6 +620,24 @@ void PaymentRequest::CanMakePayment() {
+   if (!IsInitialized()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_payment_request_cmp_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Block cross-site PaymentRequest::CanMakePayment probes under active
++      // Prism FPI when frame_origin differs from top_level_origin or is opaque.
++      const bool is_cross_site =
++          frame_origin_.opaque() || top_level_origin_.opaque() ||
++          !frame_origin_.IsSameOriginWith(top_level_origin_);
++      if (is_cross_site) {
++        client_->OnCanMakePayment(
++            mojom::CanMakePaymentQueryResult::CANNOT_MAKE_PAYMENT);
++        return;
++      }
++    }
++  }
+   if (!spec_->IsInitialized()) {
+     return;
+   }

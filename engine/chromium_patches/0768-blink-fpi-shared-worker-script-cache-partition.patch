@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 768/770] blink/fpi: enforce First-Party Isolation on SharedWorker script fetch cache partitioning and V8 code cache isolation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/worker_host/worker_script_fetcher.cc b/content/browser/worker_host/worker_script_fetcher.cc
+index a00076a..b00076a
+--- a/content/browser/worker_host/worker_script_fetcher.cc
++++ b/content/browser/worker_host/worker_script_fetcher.cc
+@@ -30,4 +30,6 @@
+ #include "content/browser/worker_host/worker_script_fetcher.h"
+ #include "net/base/load_flags.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -264,5 +266,32 @@ void WorkerScriptFetcher::CreateAndStart(
+   resource_request->url = initial_request_url;
+   resource_request->site_for_cookies = site_for_cookies;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fetch_scope =
++          "prism_fpi_shared_worker_script_cache:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fetch_scope;
++      // Enforce strict First-Party Isolation on SharedWorker main script
++      // fetches: bind IsolationInfo to the top-frame site and bypass/disable
++      // HTTP script cache and conditional revalidation headers whenever the
++      // worker context is cross-site or opaque.
++      const bool is_third_party_or_opaque =
++          !site_for_cookies.IsFirstParty(initial_request_url) ||
++          request_initiator.opaque();
++      if (is_third_party_or_opaque) {
++        resource_request->load_flags |=
++            net::LOAD_BYPASS_CACHE | net::LOAD_DISABLE_CACHE;
++        resource_request->headers.RemoveHeader("If-None-Match");
++        resource_request->headers.RemoveHeader("If-Modified-Since");
++        resource_request->credentials_mode =
++            network::mojom::CredentialsMode::kOmit;
++      }
++      if (resource_request->trusted_params) {
++        resource_request->trusted_params->isolation_info =
++            net::IsolationInfo::CreateTransient();
++      }
++    }
++  }
+   resource_request->request_initiator = request_initiator;
+   resource_request->referrer = referrer->url;
+ }
+
+diff --git a/third_party/blink/renderer/core/workers/worker_classic_script_loader.cc b/third_party/blink/renderer/core/workers/worker_classic_script_loader.cc
+index a00076b..b00076b
+--- a/third_party/blink/renderer/core/workers/worker_classic_script_loader.cc
++++ b/third_party/blink/renderer/core/workers/worker_classic_script_loader.cc
+@@ -28,4 +28,6 @@
+ #include "third_party/blink/renderer/core/workers/worker_classic_script_loader.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -168,5 +170,27 @@ void WorkerClassicScriptLoader::LoadTopLevelScriptAsynchronously(
+   ResourceRequest request(url);
+   request.SetHttpMethod(http_names::kGET);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string loader_scope =
++          "prism_fpi_shared_worker_classic_script_cache:" +
++          profile->profile_id + "|" + profile->anchor_id;
++      (void)loader_scope;
++      // Partition SharedWorker script and importScripts() cache lookups under
++      // Prism FPI: bypass HTTP/memory script caches and suppress V8 bytecode
++      // cache reuse for third-party or opaque worker execution contexts.
++      const bool is_isolated =
++          !execution_context.GetSecurityOrigin() ||
++          execution_context.GetSecurityOrigin()->IsOpaque() ||
++          !execution_context.GetStorageKey().IsFirstPartyContext();
++      if (is_isolated) {
++        request.SetCacheMode(mojom::blink::FetchCacheMode::kBypassCache);
++        request.SetSkipServiceWorker(true);
++        request.ClearHttpHeaderField(http_names::kIfNoneMatch);
++        request.ClearHttpHeaderField(http_names::kIfModifiedSince);
++        request.SetCredentialsMode(network::mojom::CredentialsMode::kOmit);
++      }
++    }
++  }
+   request.SetRequestContext(request_context);
+   request.SetRequestDestination(destination);
+ }

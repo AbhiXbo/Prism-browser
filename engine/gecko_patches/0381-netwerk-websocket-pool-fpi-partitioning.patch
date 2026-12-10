@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 381/385] netwerk/protocol/websocket: partition WebSocket connection pool and admission keys by FPI and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/websocket/WebSocketChannel.cpp b/netwerk/protocol/websocket/WebSocketChannel.cpp
+index 3000381..4000381
+--- a/netwerk/protocol/websocket/WebSocketChannel.cpp
++++ b/netwerk/protocol/websocket/WebSocketChannel.cpp
+@@ -46,4 +46,38 @@
+ #include "WebSocketChannel.h"
+ #include "nsHttpConnectionInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsCString BuildPrismWebSocketPoolKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aHost, int32_t aPort) {
++  nsCString key;
++  key.AssignLiteral("prism_ws_fpi:");
++  key.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.Append(aHost);
++  key.Append(':');
++  key.AppendInt(aPort);
++  return key;
++}
++
++bool ShouldBlockUnpartitionedWebSocket(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++           aOriginAttributes.mPartitionKey.IsEmpty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -2640,5 +2674,20 @@ nsresult WebSocketChannel::ApplyForAdmission() {
+   MOZ_ASSERT(OnSocketThread());
+   nsCString hostName;
+   mURI->GetAsciiHost(hostName);
++  OriginAttributes oa;
++  if (mLoadInfo) {
++    oa = mLoadInfo->GetOriginAttributes();
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (ShouldBlockUnpartitionedWebSocket(*profile, oa)) {
++        return NS_ERROR_CONNECTION_REFUSED;
++      }
++      nsCString partitionedKey =
++          BuildPrismWebSocketPoolKey(*profile, oa, hostName, mPort);
++      return gWebSocketAdmissionManager->ConditionallyConnect(
++          this, partitionedKey);
++    }
++  }
+   return gWebSocketAdmissionManager->ConditionallyConnect(this, hostName);
+ }
+diff --git a/netwerk/protocol/websocket/WebSocketChannelParent.cpp b/netwerk/protocol/websocket/WebSocketChannelParent.cpp
+index 3000481..4000481
+--- a/netwerk/protocol/websocket/WebSocketChannelParent.cpp
++++ b/netwerk/protocol/websocket/WebSocketChannelParent.cpp
+@@ -28,4 +28,28 @@
+ #include "WebSocketChannelParent.h"
+ #include "mozilla/net/NeckoParent.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoString BuildPrismWebSocketPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoString tag;
++  tag.AssignLiteral(u"prism_ws_fpi:");
++  tag.Append(NS_ConvertUTF8toUTF16(nsDependentCSubstring(
++      aProfile.profile_id.data(), aProfile.profile_id.size())));
++  if (!aOriginAttributes.mFirstPartyDomain.IsEmpty()) {
++    tag.Append(u'|');
++    tag.Append(aOriginAttributes.mFirstPartyDomain);
++  }
++  if (!aOriginAttributes.mPartitionKey.IsEmpty()) {
++    tag.Append(u'|');
++    tag.Append(aOriginAttributes.mPartitionKey);
++  }
++  return tag;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -162,6 +186,15 @@ mozilla::ipc::IPCResult WebSocketChannelParent::RecvAsyncOpen(
+   nsCOMPtr<nsILoadInfo> loadInfo;
+   nsresult rv =
+       mozilla::ipc::LoadInfoArgsToLoadInfo(aLoadInfoArgs, getter_AddRefs(loadInfo));
++  if (NS_SUCCEEDED(rv) && loadInfo) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        OriginAttributes oa = loadInfo->GetOriginAttributes();
++        oa.mPartitionKey = BuildPrismWebSocketPartitionKey(*profile, oa);
++        loadInfo->SetOriginAttributes(oa);
++      }
++    }
++  }
+   if (NS_FAILED(rv)) {
+     return IPC_FAIL_NO_REASON(this);
+   }

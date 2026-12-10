@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 20/24] blink/speech: synthesize OS- and locale-coherent SpeechSynthesis voice catalog from profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+index 1000028..2000028 100644
+--- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
++++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+@@ -28,6 +28,9 @@
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis.h"
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis_voice.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/speech/prism_speech_voices_synth.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++prism::speech::OsPlatform MapPrismOsToSpeechPlatform(
++    prism::OsFamily family) noexcept {
++  switch (family) {
++    case prism::OsFamily::kMacOS:
++      return prism::speech::OsPlatform::kMacOS;
++    case prism::OsFamily::kLinux:
++      return prism::speech::OsPlatform::kLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::speech::OsPlatform::kAndroid;
++    case prism::OsFamily::kIOS:
++      return prism::speech::OsPlatform::kIOS;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return prism::speech::OsPlatform::kWindows;
++  }
++}
++
++}  // namespace
++
+ const HeapVector<Member<SpeechSynthesisVoice>>& SpeechSynthesis::getVoices() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (voice_list_.empty()) {
++      prism::speech::SpeechProfileConfig cfg;
++      cfg.platform = MapPrismOsToSpeechPlatform(profile->os_family_enum);
++      cfg.profile_seed = profile->audio_seed;
++      cfg.primary_locale =
++          profile->locale.empty() ? "en-US" : profile->locale;
++      cfg.accepted_locales = {cfg.primary_locale};
++      cfg.catalog_policy =
++          prism::speech::VoiceCatalogPolicy::kStandardWithRemote;
++      cfg.locale_filter_mode =
++          prism::speech::LocaleFilterMode::kAcceptedLanguages;
++
++      const auto synthesized = prism::speech::SynthesizeVoiceCatalog(cfg);
++      voice_list_.ReserveInitialCapacity(
++          static_cast<wtf_size_t>(synthesized.size()));
++      for (const auto& v : synthesized) {
++        auto mojom_voice = mojom::blink::SpeechSynthesisVoice::New();
++        mojom_voice->voice_uri = String::FromUTF8(v.voice_uri);
++        mojom_voice->name = String::FromUTF8(v.name);
++        mojom_voice->lang = String::FromUTF8(v.lang);
++        mojom_voice->is_local_service = v.local_service;
++        mojom_voice->is_default = v.is_default;
++        voice_list_.push_back(MakeGarbageCollected<SpeechSynthesisVoice>(
++            std::move(mojom_voice)));
++      }
++    }
++    return voice_list_;
++  }
+   if (voice_list_.empty()) {
+     InitializeControllerIfNecessary();
+   }
+   return voice_list_;
+ }

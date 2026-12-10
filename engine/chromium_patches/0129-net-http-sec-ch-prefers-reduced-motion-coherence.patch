@@ -1,0 +1,42 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 129/130] net/http: enforce Sec-CH-Prefers-Reduced-Motion and Sec-CH-Prefers-Reduced-Transparency wire coherence with active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
+index a0000f5..b0000f5 100644
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -840,6 +840,13 @@ void UpdateNavigationRequestClientUaHeadersImpl(
+       headers->SetHeader(
+           "Sec-CH-UA-Form-Factors",
+           is_mobile_form_factor ? "\"Mobile\"" : "\"Desktop\"");
+     }
++    if (headers->HasHeader("Sec-CH-Prefers-Reduced-Motion")) {
++      headers->SetHeader("Sec-CH-Prefers-Reduced-Motion", "no-preference");
++    }
++    if (headers->HasHeader("Sec-CH-Prefers-Reduced-Transparency")) {
++      headers->SetHeader("Sec-CH-Prefers-Reduced-Transparency",
++                         "no-preference");
++    }
+     return;
+   }
+diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transaction.cc
+index a0000f6..b0000f6 100644
+--- a/net/http/http_network_transaction.cc
++++ b/net/http/http_network_transaction.cc
+@@ -1394,7 +1394,15 @@ int HttpNetworkTransaction::BuildRequestHeaders(
+       request_headers_.SetHeader(
+           "Sec-CH-UA-Form-Factors",
+           is_mobile_form_factor ? "\"Mobile\"" : "\"Desktop\"");
+     }
++    if (request_headers_.HasHeader("Sec-CH-Prefers-Reduced-Motion")) {
++      request_headers_.SetHeader("Sec-CH-Prefers-Reduced-Motion",
++                                 "no-preference");
++    }
++    if (request_headers_.HasHeader("Sec-CH-Prefers-Reduced-Transparency")) {
++      request_headers_.SetHeader("Sec-CH-Prefers-Reduced-Transparency",
++                                 "no-preference");
++    }
+   }
+   return OK;
+ }

@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 622/625] dom/canvas: enforce Canvas 2D textRendering geometricPrecision and optimizeLegibility bundled OS font shaping coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000622..4000622
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -78,4 +78,46 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "gfxTextRun.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++[[nodiscard]] bool IsPrismCanvasTextRenderingCoherenceActive(
++    prism::OsFamily& aOutOsFamily) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutOsFamily = profile->os_family_enum;
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] mozilla::gfx::ShapedTextFlags CanonicalizePrismTextRenderingFlags(
++    mozilla::dom::CanvasTextRendering aMode,
++    mozilla::gfx::ShapedTextFlags aRawFlags,
++    prism::OsFamily aOsFamily) noexcept {
++  using mozilla::dom::CanvasTextRendering;
++  using mozilla::gfx::ShapedTextFlags;
++  (void)aOsFamily;
++  ShapedTextFlags flags = aRawFlags;
++  switch (aMode) {
++    case CanvasTextRendering::GeometricPrecision:
++      flags |= ShapedTextFlags::TEXT_ENABLE_HYPHEN_BREAKS;
++      flags &= ~ShapedTextFlags::TEXT_OPTIMIZE_SPEED;
++      flags |= ShapedTextFlags::TEXT_DISABLE_OPTIONAL_LIGATURES;
++      return flags;
++    case CanvasTextRendering::OptimizeLegibility:
++      flags &= ~ShapedTextFlags::TEXT_OPTIMIZE_SPEED;
++      flags &= ~ShapedTextFlags::TEXT_DISABLE_OPTIONAL_LIGATURES;
++      return flags;
++    case CanvasTextRendering::OptimizeSpeed:
++    case CanvasTextRendering::Auto:
++    default:
++      return flags;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -4210,4 +4252,10 @@ gfx::ShapedTextFlags CanvasRenderingContext2D::ResolveTextShapingFlags() const {
+   const CanvasTextRendering mode = CurrentState().textRendering;
+   gfx::ShapedTextFlags flags = ComputeDefaultTextShapingFlags(mode);
++  prism::OsFamily osFamily = prism::OsFamily::kUnknown;
++  if (IsPrismCanvasTextRenderingCoherenceActive(osFamily) &&
++      (mode == CanvasTextRendering::GeometricPrecision ||
++       mode == CanvasTextRendering::OptimizeLegibility)) {
++    flags = CanonicalizePrismTextRenderingFlags(mode, flags, osFamily);
++  }
+   return flags;
+ }
+diff --git a/dom/canvas/OffscreenCanvasRenderingContext2D.cpp b/dom/canvas/OffscreenCanvasRenderingContext2D.cpp
+index 3000722..4000722
+--- a/dom/canvas/OffscreenCanvasRenderingContext2D.cpp
++++ b/dom/canvas/OffscreenCanvasRenderingContext2D.cpp
+@@ -22,4 +22,32 @@
+ #include "mozilla/dom/OffscreenCanvasRenderingContext2D.h"
+ #include "gfxTextRun.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismOffscreenTextRenderingActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] mozilla::gfx::ShapedTextFlags NormalizeOffscreenTextFlags(
++    mozilla::dom::CanvasTextRendering aMode,
++    mozilla::gfx::ShapedTextFlags aFlags) noexcept {
++  using mozilla::dom::CanvasTextRendering;
++  using mozilla::gfx::ShapedTextFlags;
++  if (aMode == CanvasTextRendering::GeometricPrecision) {
++    return (aFlags & ~ShapedTextFlags::TEXT_OPTIMIZE_SPEED) |
++           ShapedTextFlags::TEXT_DISABLE_OPTIONAL_LIGATURES;
++  }
++  if (aMode == CanvasTextRendering::OptimizeLegibility) {
++    return aFlags & ~(ShapedTextFlags::TEXT_OPTIMIZE_SPEED |
++                      ShapedTextFlags::TEXT_DISABLE_OPTIONAL_LIGATURES);
++  }
++  return aFlags;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -318,5 +346,10 @@ gfx::ShapedTextFlags OffscreenCanvasRenderingContext2D::ResolveTextShapingFlags()
+     const {
+   const CanvasTextRendering mode = CurrentState().textRendering;
+   gfx::ShapedTextFlags flags = ComputeWorkerTextShapingFlags(mode);
++  if (IsPrismOffscreenTextRenderingActive() &&
++      (mode == CanvasTextRendering::GeometricPrecision ||
++       mode == CanvasTextRendering::OptimizeLegibility)) {
++    flags = NormalizeOffscreenTextFlags(mode, flags);
++  }
+   return flags;
+ }

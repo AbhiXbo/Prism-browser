@@ -1,0 +1,129 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 24/28] dom/canvas: enforce OffscreenCanvas and Worker readback parity with main-thread Canvas2D
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/OffscreenCanvas.cpp b/dom/canvas/OffscreenCanvas.cpp
+index 3000024..4000024 100644
+--- a/dom/canvas/OffscreenCanvas.cpp
++++ b/dom/canvas/OffscreenCanvas.cpp
+@@ -24,9 +24,49 @@
+ #include "mozilla/dom/OffscreenCanvas.h"
+ #include "mozilla/dom/ImageBitmap.h"
+ #include "mozilla/dom/WorkerPrivate.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+ 
++namespace {
++
++void ApplyPrismOffscreenReadbackNoise(uint8_t* aRgbaData, uint32_t aWidth,
++                                      uint32_t aHeight, size_t aStrideBytes,
++                                      nsIPrincipal* aPrincipal) noexcept {
++  if (!aRgbaData || aWidth == 0 || aHeight == 0) {
++    return;
++  }
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile || profile->canvas_seed == 0) {
++    return;
++  }
++  const uint64_t canvasSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      profile->canvas_seed, prism::seed_domain::kCanvas2D);
++  nsAutoCString originUtf8;
++  if (aPrincipal) {
++    aPrincipal->GetOrigin(originUtf8);
++  }
++  const size_t effectiveStride =
++      aStrideBytes != 0 ? aStrideBytes : static_cast<size_t>(aWidth) * 4u;
++  prism::canvas::MutablePixelBufferView view{
++      std::span<uint8_t>(aRgbaData,
++                         effectiveStride * static_cast<size_t>(aHeight)),
++      aWidth,
++      aHeight,
++      effectiveStride,
++  };
++  const auto surface = NS_IsMainThread()
++                           ? prism::canvas::CanvasSurface::kOffscreenCanvas
++                           : prism::canvas::CanvasSurface::kWebWorker;
++  prism::canvas::CanvasFarbler farbler;
++  (void)farbler.FarbleInPlace(
++      view, canvasSeed,
++      std::string_view(originUtf8.BeginReading(), originUtf8.Length()),
++      surface);
++}
++
++}  // namespace
++
+ already_AddRefed<Promise> OffscreenCanvas::ConvertToBlob(
+@@ -342,6 +382,16 @@ already_AddRefed<Promise> OffscreenCanvas::ConvertToBlob(
+   RefPtr<gfx::DataSourceSurface> dataSurface = GetSurfaceSnapshot();
+   if (!dataSurface) {
+     aRv.Throw(NS_ERROR_FAILURE);
+     return nullptr;
+   }
++  if (!HasDirectPutImageDataOnly()) {
++    gfx::DataSourceSurface::ScopedMap map(dataSurface,
++                                          gfx::DataSourceSurface::READ_WRITE);
++    if (map.IsMapped()) {
++      const gfx::IntSize size = dataSurface->GetSize();
++      ApplyPrismOffscreenReadbackNoise(
++          map.GetData(), static_cast<uint32_t>(size.width),
++          static_cast<uint32_t>(size.height),
++          static_cast<size_t>(map.GetStride()), GetPrincipal());
++    }
++  }
+   return EncodeSurfaceToBlob(dataSurface, aOptions, aRv);
+ }
+diff --git a/dom/canvas/ImageBitmap.cpp b/dom/canvas/ImageBitmap.cpp
+index 3000034..4000034 100644
+--- a/dom/canvas/ImageBitmap.cpp
++++ b/dom/canvas/ImageBitmap.cpp
+@@ -30,6 +30,8 @@
+ #include "mozilla/dom/ImageBitmap.h"
+ #include "mozilla/dom/OffscreenCanvas.h"
+ #include "mozilla/gfx/2D.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+ 
+@@ -612,6 +614,32 @@ already_AddRefed<ImageBitmap> ImageBitmap::CreateFromOffscreenCanvas(
+   RefPtr<gfx::DataSourceSurface> dataSurface =
+       aOffscreenCanvas.GetSurfaceSnapshot();
+   if (!dataSurface) {
+     return nullptr;
+   }
++  if (!aOffscreenCanvas.HasDirectPutImageDataOnly()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive();
++        profile && profile->canvas_seed != 0) {
++      gfx::DataSourceSurface::ScopedMap map(
++          dataSurface, gfx::DataSourceSurface::READ_WRITE);
++      if (map.IsMapped()) {
++        const gfx::IntSize size = dataSurface->GetSize();
++        if (size.width > 0 && size.height > 0) {
++          const uint64_t canvasSeed =
++              prism::PrismProfileLoader::DeriveSubsystemSeed(
++                  profile->canvas_seed, prism::seed_domain::kCanvas2D);
++          nsAutoCString originUtf8;
++          if (nsIPrincipal* principal = aOffscreenCanvas.GetPrincipal()) {
++            principal->GetOrigin(originUtf8);
++          }
++          prism::canvas::MutablePixelBufferView view{
++              std::span<uint8_t>(map.GetData(),
++                                 static_cast<size_t>(map.GetStride()) *
++                                     static_cast<size_t>(size.height)),
++              static_cast<uint32_t>(size.width),
++              static_cast<uint32_t>(size.height),
++              static_cast<size_t>(map.GetStride()),
++          };
++          prism::canvas::CanvasFarbler farbler;
++          (void)farbler.FarbleInPlace(
++              view, canvasSeed,
++              std::string_view(originUtf8.BeginReading(), originUtf8.Length()),
++              prism::canvas::CanvasSurface::kOffscreenCanvas);
++        }
++      }
++    }
++  }
+   return CreateInternal(aGlobal, dataSurface, aError);
+ }

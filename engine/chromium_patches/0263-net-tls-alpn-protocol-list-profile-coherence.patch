@@ -1,0 +1,68 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 263/265] net/ssl: enforce TLS ALPN protocol list wire order and profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index a000204..b000204 100644
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -30,4 +30,6 @@
+ #include "net/socket/ssl_client_socket_impl.h"
+ #include "third_party/boringssl/src/include/openssl/ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace net {
+@@ -784,6 +786,28 @@ int SSLClientSocketImpl::Init() {
+   if (!ssl_config_.alpn_protos.empty()) {
+     std::vector<uint8_t> wire_protos =
+         SerializeNextProtos(ssl_config_.alpn_protos);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      prism::tls::ProfileSynthesisOptions opts;
++      opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++      if (profile->canvas_seed != 0) {
++        opts.seed = profile->canvas_seed;
++      }
++      const auto tls_h2 = prism::tls::SynthesizeChromiumProfile(opts);
++      if (!tls_h2.tls.alpn_protocols.empty()) {
++        std::vector<uint8_t> coherent_wire;
++        for (const auto& proto : tls_h2.tls.alpn_protocols) {
++          if (!proto.empty() && proto.size() <= 255u) {
++            coherent_wire.push_back(static_cast<uint8_t>(proto.size()));
++            coherent_wire.insert(coherent_wire.end(), proto.begin(),
++                                 proto.end());
++          }
++        }
++        if (!coherent_wire.empty()) {
++          wire_protos = std::move(coherent_wire);
++        }
++      }
++    }
+     SSL_set_alpn_protos(ssl_.get(), wire_protos.data(), wire_protos.size());
+   }
+
+diff --git a/net/ssl/ssl_config_service.cc b/net/ssl/ssl_config_service.cc
+index a000205..b000205 100644
+--- a/net/ssl/ssl_config_service.cc
++++ b/net/ssl/ssl_config_service.cc
+@@ -16,4 +16,6 @@
+ #include "net/ssl/ssl_config_service.h"
+ #include "base/observer_list.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace net {
+@@ -44,6 +46,16 @@ SSLContextConfig SSLConfigService::GetSSLContextConfig() const {
+   SSLContextConfig config;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::tls::ProfileSynthesisOptions opts;
++    opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++    if (profile->canvas_seed != 0) {
++      opts.seed = profile->canvas_seed;
++    }
++    const auto tls_h2 = prism::tls::SynthesizeChromiumProfile(opts);
++    config.ech_enabled = tls_h2.tls.grease_enabled;
++    config.post_quantum_enabled = true;
++  }
+   return config;
+ }

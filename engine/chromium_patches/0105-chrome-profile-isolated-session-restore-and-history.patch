@@ -1,0 +1,66 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 105/105] chrome/profile: isolate session restore storage and navigation history database paths per active Prism profile ID
+License: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/sessions/session_service_base.cc b/chrome/browser/sessions/session_service_base.cc
+index a0000c4..b0000c4 100644
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -18,4 +18,7 @@
+ #include "chrome/browser/sessions/session_service_base.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
+ 
+ namespace {
+@@ -64,3 +67,18 @@ base::FilePath ResolveSessionStorageRoot(const base::FilePath& profile_path) {
+   base::FilePath session_root = profile_path.AppendASCII("Sessions");
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    std::string safe_id;
++    safe_id.reserve(active->profile_id.size());
++    for (const unsigned char ch : active->profile_id) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    session_root = session_root.AppendASCII("prism_sessions")
++                       .AppendASCII(safe_id);
++    base::CreateDirectory(session_root);
++  }
+   return session_root;
+ }
+diff --git a/components/history/core/browser/history_backend.cc b/components/history/core/browser/history_backend.cc
+index a0000c5..b0000c5 100644
+--- a/components/history/core/browser/history_backend.cc
++++ b/components/history/core/browser/history_backend.cc
+@@ -42,4 +42,7 @@
+ #include "components/history/core/browser/history_backend.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
+ 
+ namespace history {
+@@ -892,3 +895,18 @@ base::FilePath HistoryBackend::GetHistoryDatabasePath() const {
+   base::FilePath history_dir = history_dir_;
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    std::string safe_id;
++    safe_id.reserve(active->profile_id.size());
++    for (const unsigned char ch : active->profile_id) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    history_dir = history_dir.AppendASCII("prism_history")
++                      .AppendASCII(safe_id);
++    base::CreateDirectory(history_dir);
++  }
+   return history_dir.Append(kHistoryFilename);
+ }

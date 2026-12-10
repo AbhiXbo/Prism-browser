@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 13/16] blink/fonts: enforce OS-consistent font allowlist and normalized fallback text metrics
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index 1000016..2000016 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -36,5 +36,7 @@
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -162,6 +164,21 @@ const FontPlatformData* FontCache::GetFontPlatformData(
+     const FontDescription& font_description,
+     const FontFaceCreationParams& creation_params,
+     AlternateFontName alternate_font_name) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (creation_params.CreationType() == kCreateFontByFamily) {
++      const auto target_os =
++          (profile->os_family_enum == prism::OsFamily::kMacOS)
++              ? prism::fonts::TargetOS::kMacOS15Sequoia
++          : (profile->os_family_enum == prism::OsFamily::kLinux)
++              ? prism::fonts::TargetOS::kUbuntuLinux
++          : (profile->os_family_enum == prism::OsFamily::kAndroid)
++              ? prism::fonts::TargetOS::kAndroid15
++              : prism::fonts::TargetOS::kWindows11;
++      if (!prism::fonts::IsFontAllowed(target_os, creation_params.Family().Utf8())) {
++        return nullptr;
++      }
++    }
++  }
+   return GetFontPlatformDataInternal(font_description, creation_params,
+                                      alternate_font_name);
+ }
+diff --git a/third_party/blink/renderer/core/html/canvas/text_metrics.cc b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
+index 1000017..2000017 100644
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.cc
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
+@@ -16,5 +16,7 @@
+ #include "third_party/blink/renderer/core/html/canvas/text_metrics.h"
+ #include "third_party/blink/renderer/platform/fonts/font.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -198,5 +200,28 @@ void TextMetrics::Update(const Font& font,
+   font_bounding_box_ascent_ = ascent;
+   font_bounding_box_descent_ = descent;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string family_utf8 = font.GetFontDescription().Family().FamilyName().Utf8();
++    const std::string text_utf8 = text.Utf8();
++    prism::fonts::TextMetrics raw{
++        .width = width_,
++        .actual_bounding_box_ascent = actual_bounding_box_ascent_,
++        .actual_bounding_box_descent = actual_bounding_box_descent_,
++        .font_bounding_box_ascent = font_bounding_box_ascent_,
++        .font_bounding_box_descent = font_bounding_box_descent_,
++    };
++    prism::fonts::MetricsPerturbationKey key{
++        .profile_seed = profile->rects_seed,
++        .origin = profile->profile_id,
++        .font_family = family_utf8,
++        .text = text_utf8,
++    };
++    const auto norm = prism::fonts::NormalizeTextMetrics(raw, key);
++    width_ = norm.width;
++    actual_bounding_box_ascent_ = norm.actual_bounding_box_ascent;
++    actual_bounding_box_descent_ = norm.actual_bounding_box_descent;
++    font_bounding_box_ascent_ = norm.font_bounding_box_ascent;
++    font_bounding_box_descent_ = norm.font_bounding_box_descent;
++  }
+ }
+ 
+ }  // namespace blink

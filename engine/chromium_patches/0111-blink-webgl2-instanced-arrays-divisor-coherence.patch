@@ -1,0 +1,69 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 111/115] blink/webgl2: enforce coherent instanced array vertexAttribDivisor bounds and drawArraysInstanced validation per active Prism GPU profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a0000d0..b0000d0 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -1780,6 +1780,14 @@ void WebGL2RenderingContextBase::vertexAttribDivisor(GLuint index,
+   if (isContextLost()) {
+     return;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    constexpr GLuint kProfileMaxVertexAttribs = 16u;
++    if (index >= kProfileMaxVertexAttribs) {
++      SynthesizeGLError(GL_INVALID_VALUE, "vertexAttribDivisor",
++                        "index out of range for active Prism GPU profile");
++      return;
++    }
++  }
+   if (!ValidateVertexAttribIndex("vertexAttribDivisor", index)) {
+     return;
+   }
+@@ -1812,6 +1820,20 @@ void WebGL2RenderingContextBase::drawArraysInstanced(
+   if (isContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile_or_macos =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const GLsizei kMaxProfileInstances =
++        is_mobile_or_macos ? 1048576 : 16777216;
++    if (instance_count < 0 || instance_count > kMaxProfileInstances) {
++      SynthesizeGLError(
++          GL_INVALID_VALUE, "drawArraysInstanced",
++          "instance_count out of bounds for active Prism GPU profile");
++      return;
++    }
++  }
+   if (!ValidateDrawArrays("drawArraysInstanced", mode, first, count)) {
+     return;
+   }
+diff --git a/third_party/blink/renderer/modules/webgl/angle_instanced_arrays.cc b/third_party/blink/renderer/modules/webgl/angle_instanced_arrays.cc
+index a0000d1..b0000d1 100644
+--- a/third_party/blink/renderer/modules/webgl/angle_instanced_arrays.cc
++++ b/third_party/blink/renderer/modules/webgl/angle_instanced_arrays.cc
+@@ -12,4 +12,5 @@
+ #include "third_party/blink/renderer/modules/webgl/angle_instanced_arrays.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -84,6 +85,14 @@ void ANGLEInstancedArrays::vertexAttribDivisorANGLE(GLuint index,
+   WebGLRenderingContextBase* context = scoped.Context();
+   if (scoped.IsLost()) {
+     return;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    constexpr GLuint kProfileMaxVertexAttribs = 16u;
++    if (index >= kProfileMaxVertexAttribs) {
++      context->SynthesizeGLError(GL_INVALID_VALUE, "vertexAttribDivisorANGLE",
++                                 "index out of range for active Prism profile");
++      return;
++    }
++  }
+   context->VertexAttribDivisorANGLE(index, divisor);
+ }

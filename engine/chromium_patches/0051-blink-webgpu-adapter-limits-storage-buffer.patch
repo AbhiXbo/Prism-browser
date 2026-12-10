@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 51/56] blink/webgpu: enforce adapter storage buffer limits and alignment from active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+index 8000051..9000051 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+@@ -16,6 +16,9 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h"
+ #include "third_party/blink/renderer/modules/webgpu/dawn_conversions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgpu_wgsl/prism_webgpu_wgsl_limits.h"
++#include <algorithm>
+ 
+ namespace blink {
+ 
+@@ -42,6 +45,39 @@ GPUSupportedLimits::GPUSupportedLimits(const WGPULimits& limits)
+     : limits_(limits) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::webgpu_wgsl::ProfileConfig wgsl_cfg;
++    wgsl_cfg.session_seed = profile->canvas_seed;
++    wgsl_cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                      ? prism::webgpu_wgsl::OsPlatform::kMacOS
++                  : (profile->os_family_enum == prism::OsFamily::kLinux)
++                      ? prism::webgpu_wgsl::OsPlatform::kLinux
++                      : prism::webgpu_wgsl::OsPlatform::kWindows11;
++    wgsl_cfg.tier = prism::webgpu_wgsl::SelectDeterministicTierForOs(
++        wgsl_cfg.os, wgsl_cfg.session_seed);
++    wgsl_cfg.privacy = prism::webgpu_wgsl::PrivacyPolicy::kStrictPrivacy;
++    const auto normalized = prism::webgpu_wgsl::SynthesizeProfile(wgsl_cfg);
++    if (prism::webgpu_wgsl::ValidateProfile(normalized).ok) {
++      const auto& plim = normalized.limits;
++      limits_.maxStorageBuffersPerShaderStage =
++          plim.max_storage_buffers_per_shader_stage;
++      limits_.maxDynamicStorageBuffersPerPipelineLayout =
++          plim.max_dynamic_storage_buffers_per_pipeline_layout;
++      limits_.maxStorageBufferBindingSize =
++          plim.max_storage_buffer_binding_size;
++      limits_.minStorageBufferOffsetAlignment =
++          std::max(limits_.minStorageBufferOffsetAlignment,
++                   plim.min_storage_buffer_offset_alignment);
++      limits_.minUniformBufferOffsetAlignment =
++          std::max(limits_.minUniformBufferOffsetAlignment,
++                   plim.min_uniform_buffer_offset_alignment);
++      limits_.maxBufferSize = plim.max_buffer_size;
++      limits_.maxStorageBuffersInVertexStage =
++          plim.max_storage_buffers_in_vertex_stage;
++      limits_.maxStorageBuffersInFragmentStage =
++          plim.max_storage_buffers_in_fragment_stage;
++    }
++  }
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_buffer.cc b/third_party/blink/renderer/modules/webgpu/gpu_buffer.cc
+index 8000052..9000052 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_buffer.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_buffer.cc
+@@ -24,6 +24,8 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_buffer.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgpu_wgsl/prism_webgpu_wgsl_limits.h"
+ 
+ namespace blink {
+ 
+@@ -118,6 +120,31 @@ GPUBuffer* GPUBuffer::Create(GPUDevice* device,
+   if (!device || !webgpu_desc) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::webgpu_wgsl::ProfileConfig wgsl_cfg;
++    wgsl_cfg.session_seed = profile->canvas_seed;
++    wgsl_cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                      ? prism::webgpu_wgsl::OsPlatform::kMacOS
++                  : (profile->os_family_enum == prism::OsFamily::kLinux)
++                      ? prism::webgpu_wgsl::OsPlatform::kLinux
++                      : prism::webgpu_wgsl::OsPlatform::kWindows11;
++    wgsl_cfg.tier = prism::webgpu_wgsl::SelectDeterministicTierForOs(
++        wgsl_cfg.os, wgsl_cfg.session_seed);
++    const auto normalized = prism::webgpu_wgsl::SynthesizeProfile(wgsl_cfg);
++    if (webgpu_desc->size() > normalized.limits.max_buffer_size) {
++      exception_state.ThrowRangeError(
++          "GPUBuffer size exceeds active profile maxBufferSize");
++      return nullptr;
++    }
++    if ((webgpu_desc->usage() & WGPUBufferUsage_Storage) != 0 &&
++        webgpu_desc->size() >
++            normalized.limits.max_storage_buffer_binding_size) {
++      exception_state.ThrowRangeError(
++          "Storage GPUBuffer size exceeds profile maxStorageBufferBindingSize");
++      return nullptr;
++    }
++  }
+   WGPUBufferDescriptor dawn_desc = {};
+   dawn_desc.size = webgpu_desc->size();
+   dawn_desc.usage = static_cast<WGPUBufferUsage>(webgpu_desc->usage());

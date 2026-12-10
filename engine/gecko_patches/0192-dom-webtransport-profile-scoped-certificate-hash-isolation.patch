@@ -1,0 +1,130 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 192/195] dom/webtransport + netwerk/protocol/webtransport: enforce WebTransport profile-scoped certificate hash isolation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webtransport/api/WebTransport.cpp b/dom/webtransport/api/WebTransport.cpp
+index 3000192..4000192
+--- a/dom/webtransport/api/WebTransport.cpp
++++ b/dom/webtransport/api/WebTransport.cpp
+@@ -28,4 +28,51 @@
+ #include "mozilla/dom/WebTransport.h"
+ #include "mozilla/dom/WebTransportBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++#include <string>
++
++namespace {
++
++constexpr size_t kPrismMaxServerCertHashes = 8;
++constexpr size_t kPrismSha256DigestBytes = 32;
++
++nsAutoCString BuildPrismWebTransportCertScope(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& rawScope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : rawScope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString scope("prism_wt_cert_");
++  scope.Append(sanitized);
++  return scope;
++}
++
++bool ValidatePrismServerCertificateHashes(
++    const mozilla::dom::Sequence<mozilla::dom::WebTransportHash>& aHashes) {
++  if (aHashes.Length() > kPrismMaxServerCertHashes) {
++    return false;
++  }
++  for (const auto& entry : aHashes) {
++    if (!entry.mAlgorithm.WasPassed() ||
++        !entry.mAlgorithm.Value().LowerCaseEqualsLiteral("sha-256")) {
++      return false;
++    }
++    if (!entry.mValue.WasPassed() ||
++        entry.mValue.Value().Length() != kPrismSha256DigestBytes) {
++      return false;
++    }
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -220,5 +267,18 @@ void WebTransport::Init(const GlobalObject& aGlobal, const nsAString& aURL,
+                         const WebTransportOptions& aOptions, ErrorResult& aRv) {
+   if (aOptions.mServerCertificateHashes.WasPassed()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!ValidatePrismServerCertificateHashes(
++              aOptions.mServerCertificateHashes.Value())) {
++        aRv.ThrowNotSupportedError(
++            "Invalid WebTransport serverCertificateHashes for active Prism profile");
++        return;
++      }
++      const nsAutoCString certScope =
++          BuildPrismWebTransportCertScope(*profile);
++      InitWithProfileCertHashScopeInternal(aGlobal, aURL, aOptions, certScope,
++                                           aRv);
++      return;
++    }
+   }
+   InitInternal(aGlobal, aURL, aOptions, aRv);
+ }
+diff --git a/netwerk/protocol/webtransport/WebTransportSessionProxy.cpp b/netwerk/protocol/webtransport/WebTransportSessionProxy.cpp
+index 3000292..4000292
+--- a/netwerk/protocol/webtransport/WebTransportSessionProxy.cpp
++++ b/netwerk/protocol/webtransport/WebTransportSessionProxy.cpp
+@@ -22,4 +22,29 @@
+ #include "WebTransportSessionProxy.h"
+ #include "nsIHttpChannel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismWebTransportSessionScope(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& rawScope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : rawScope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString scope("prism_wt_cert_");
++  scope.Append(sanitized);
++  return scope;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -292,6 +317,15 @@ nsresult WebTransportSessionProxy::BindServerCertificateHashes(
+     const nsTArray<nsCString>& aHashes, const nsACString& aPartitionScope) {
+   if (aHashes.IsEmpty()) {
+     return NS_OK;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const nsAutoCString expectedScope =
++        BuildPrismWebTransportSessionScope(*profile);
++    if (!aPartitionScope.IsEmpty() && !aPartitionScope.Equals(expectedScope)) {
++      return NS_ERROR_DOM_SECURITY_ERR;
++    }
++    mPrismCertHashPartitionScope = expectedScope;
++    return BindProfileScopedCertificateHashesInternal(aHashes, expectedScope);
++  }
+   return BindServerCertificateHashesInternal(aHashes);
+ }

@@ -1,0 +1,124 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 356/360] dom/canvas: enforce Canvas2D measureText subpixel anchor coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000356..4000356
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -70,4 +70,47 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/TextMetrics.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr std::uint64_t kMeasureTextSubpixelSalt = 0x4D45415354455854ULL;
++
++double SnapToPrismDprSubpixelGrid(double aValue, double aDpr) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0;
++  }
++  const double effectiveDpr =
++      (aDpr > 0.0 && std::isfinite(aDpr)) ? aDpr : 1.0;
++  const double grid = effectiveDpr * 64.0;
++  return std::round(aValue * grid) / grid;
++}
++
++prism::fonts::TextMetrics ApplyPrismMeasureTextAnchor(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aOrigin,
++    std::string_view aFontFamily,
++    std::string_view aText,
++    const prism::fonts::TextMetrics& aRaw) noexcept {
++  const std::uint64_t subpixelSeed =
++      prism::PrismProfileLoader::DeriveSubsystemSeed(
++          aProfile.canvas_seed, kMeasureTextSubpixelSalt,
++          prism::seed_domain::kCanvas2D);
++  const prism::fonts::MetricsPerturbationKey key{
++      .profile_seed = subpixelSeed,
++      .origin = aOrigin,
++      .font_family = aFontFamily,
++      .text = aText,
++  };
++  prism::fonts::TextMetrics normalized = prism::fonts::NormalizeTextMetrics(
++      aRaw, key, prism::fonts::kDefaultMaxPerturbationPx);
++  normalized.width = SnapToPrismDprSubpixelGrid(normalized.width, aProfile.dpr);
++  return normalized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -4382,6 +4425,30 @@ already_AddRefed<TextMetrics> CanvasRenderingContext2D::MeasureText(
+   RefPtr<TextMetrics> metrics = new TextMetrics(
+       width, actualBoundingBoxLeft, actualBoundingBoxRight,
+       fontBoundingBoxAscent, fontBoundingBoxDescent,
+       actualBoundingBoxAscent, actualBoundingBoxDescent);
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    NS_ConvertUTF16toUTF8 utf8Text(aRawText);
++    NS_ConvertUTF16toUTF8 utf8Font(CurrentState().font);
++    const std::string_view originView =
++        profile->anchor_id.empty() ? std::string_view("prism-default")
++                                   : std::string_view(profile->anchor_id);
++    const prism::fonts::TextMetrics rawMetrics{
++        .width = metrics->Width(),
++        .actual_bounding_box_ascent = metrics->ActualBoundingBoxAscent(),
++        .actual_bounding_box_descent = metrics->ActualBoundingBoxDescent(),
++        .font_bounding_box_ascent = metrics->FontBoundingBoxAscent(),
++        .font_bounding_box_descent = metrics->FontBoundingBoxDescent(),
++    };
++    const prism::fonts::TextMetrics anchored = ApplyPrismMeasureTextAnchor(
++        *profile, originView,
++        std::string_view(utf8Font.BeginReading(), utf8Font.Length()),
++        std::string_view(utf8Text.BeginReading(), utf8Text.Length()),
++        rawMetrics);
++    metrics->SetPrismAnchoredMetrics(anchored.width,
++                                     anchored.actual_bounding_box_ascent,
++                                     anchored.actual_bounding_box_descent,
++                                     anchored.font_bounding_box_ascent,
++                                     anchored.font_bounding_box_descent);
++  }
+   return metrics.forget();
+ }
+diff --git a/dom/canvas/TextMetrics.cpp b/dom/canvas/TextMetrics.cpp
+index 3000456..4000456
+--- a/dom/canvas/TextMetrics.cpp
++++ b/dom/canvas/TextMetrics.cpp
+@@ -18,4 +18,6 @@
+ #include "mozilla/dom/TextMetrics.h"
+ #include "mozilla/dom/CanvasRenderingContext2DBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace mozilla::dom {
+@@ -44,5 +46,24 @@ double TextMetrics::Width() const {
+   return mWidth;
+ }
++
++void TextMetrics::SetPrismAnchoredMetrics(double aWidth,
++                                          double aActualAscent,
++                                          double aActualDescent,
++                                          double aFontAscent,
++                                          double aFontDescent) noexcept {
++  const auto sanitize = [](double aValue) noexcept -> double {
++    return std::isfinite(aValue) ? aValue : 0.0;
++  };
++  mWidth = sanitize(aWidth);
++  mActualBoundingBoxAscent = sanitize(aActualAscent);
++  mActualBoundingBoxDescent = sanitize(aActualDescent);
++  mFontBoundingBoxAscent = sanitize(aFontAscent);
++  mFontBoundingBoxDescent = sanitize(aFontDescent);
++}
++
++double TextMetrics::ActualBoundingBoxAscent() const {
++  return mActualBoundingBoxAscent;
++}
+ 
+ double TextMetrics::ActualBoundingBoxDescent() const {
+   return mActualBoundingBoxDescent;

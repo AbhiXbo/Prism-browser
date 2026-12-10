@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 475/475] blink/screen_orientation: isolate ScreenOrientationController lock/unlock IPC and LockOrientationCallback errors per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc b/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
+index a000479..b000479
+--- a/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
++++ b/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
+@@ -24,4 +24,5 @@
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.h"
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -214,6 +215,28 @@ void ScreenOrientationController::lock(
+     device::mojom::blink::ScreenOrientationLockType orientation,
+     std::unique_ptr<WebLockOrientationCallback> callback) {
+   CancelPendingLocks();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool is_desktop_profile =
++          profile->os_family_enum == prism::OsFamily::kWindows ||
++          profile->os_family_enum == prism::OsFamily::kMacOS ||
++          profile->os_family_enum == prism::OsFamily::kLinux;
++      if (is_desktop_profile) {
++        // Prevent host tablet/convertible display rotation hardware from
++        // leaking through orientation lock IPC under desktop Prism profiles.
++        if (callback) {
++          callback->OnError(WebLockOrientationError::kErrorNotAvailable);
++        }
++        return;
++      }
++      // For mobile profiles, keep orientation lock isolated to the virtual
++      // profile viewport without mutating host OS display orientation.
++      if (callback) {
++        callback->OnSuccess();
++      }
++      return;
++    }
++  }
+   if (!EnsureScreenOrientationService()) {
+     return;
+   }
+@@ -254,6 +277,14 @@ void ScreenOrientationController::unlock() {
+   if (!EnsureScreenOrientationService()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Keep unlock state local to the isolated Prism profile without
++      // dispatching a host display orientation reset over Mojo.
++      CancelPendingLocks();
++      return;
++    }
++  }
+   screen_orientation_service_->UnlockOrientation();
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/screen_orientation/lock_orientation_callback.cc b/third_party/blink/renderer/modules/screen_orientation/lock_orientation_callback.cc
+index a000480..b000480
+--- a/third_party/blink/renderer/modules/screen_orientation/lock_orientation_callback.cc
++++ b/third_party/blink/renderer/modules/screen_orientation/lock_orientation_callback.cc
+@@ -14,4 +14,5 @@
+ #include "third_party/blink/renderer/modules/screen_orientation/lock_orientation_callback.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -36,6 +37,17 @@ void LockOrientationCallback::OnError(WebLockOrientationError error) {
+   if (!resolver_->GetExecutionContext()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        error == WebLockOrientationError::kErrorNotAvailable) {
++      // Emit a uniform NotSupportedError message across all host platforms
++      // so desktop/mobile profile emulation cannot be distinguished by OS.
++      resolver_->RejectWithDOMException(
++          DOMExceptionCode::kNotSupportedError,
++          "screen.orientation.lock() is not available on this device.");
++      return;
++    }
++  }
+   switch (error) {
+     case WebLockOrientationError::kErrorNotAvailable:
+       resolver_->RejectWithDOMException(

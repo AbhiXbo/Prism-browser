@@ -1,0 +1,108 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 153/155] dom/canvas: enforce WebGL2Context::GetSupportedExtensions profile-anchored extension list
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGL2Context.cpp b/dom/canvas/WebGL2Context.cpp
+index 3000153..4000153
+--- a/dom/canvas/WebGL2Context.cpp
++++ b/dom/canvas/WebGL2Context.cpp
+@@ -28,4 +28,46 @@
+ #include "WebGL2Context.h"
+ #include "ClientWebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string_view>
++
++namespace {
++
++bool IsPrismWebGL2ExtensionAnchored(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aExtensionName) noexcept {
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  const bool isAppleGpu =
++      (aProfile.os_family_enum == prism::OsFamily::kMacOS ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS ||
++       aProfile.webgl_vendor.find("Apple") != std::string::npos);
++
++  if (aExtensionName == "WEBGL_debug_shaders" ||
++      aExtensionName == "MOZ_debug") {
++    return false;
++  }
++  if (isMobile &&
++      (aExtensionName == "WEBGL_compressed_texture_s3tc" ||
++       aExtensionName == "WEBGL_compressed_texture_s3tc_srgb" ||
++       aExtensionName == "EXT_texture_compression_bptc" ||
++       aExtensionName == "EXT_texture_compression_rgtc")) {
++    return false;
++  }
++  if (!isMobile && !isAppleGpu &&
++      (aExtensionName == "WEBGL_compressed_texture_pvrtc" ||
++       aExtensionName == "WEBGL_compressed_texture_etc" ||
++       aExtensionName == "WEBGL_compressed_texture_etc1")) {
++    return false;
++  }
++  if (aProfile.os_family_enum == prism::OsFamily::kWindows &&
++      aExtensionName == "WEBGL_compressed_texture_astc") {
++    return false;
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -410,7 +452,19 @@ void WebGL2Context::GetSupportedExtensions(
+     dom::CallerType aCallerType,
+     dom::Nullable<nsTArray<nsString>>& aRetval) {
+   GetSupportedExtensionsInternal(aCallerType, aRetval);
+   if (aRetval.IsNull()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsTArray<nsString>& exts = aRetval.Value();
++    exts.RemoveElementsBy([&](const nsString& aExt) {
++      NS_ConvertUTF16toUTF8 utf8Ext(aExt);
++      return !IsPrismWebGL2ExtensionAnchored(
++          *profile, std::string_view(utf8Ext.get(), utf8Ext.Length()));
++    });
++    std::sort(exts.begin(), exts.end(),
++              [](const nsString& aLhs, const nsString& aRhs) {
++                return aLhs < aRhs;
++              });
++  }
+ }
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000253..4000253
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -38,4 +38,6 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLContextExtensions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace mozilla {
+@@ -1840,9 +1842,20 @@ void ClientWebGLContext::GetExtension(JSContext* aCx, const nsAString& aName,
+                                       JS::MutableHandle<JSObject*> aRetval,
+                                       dom::CallerType aCallerType,
+                                       ErrorResult& aRv) {
+   aRetval.set(nullptr);
+   if (IsContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    NS_ConvertUTF16toUTF8 utf8Name(aName);
++    const std::string_view extName(utf8Name.get(), utf8Name.Length());
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    if (extName == "WEBGL_debug_shaders" ||
++        (isMobile && extName == "WEBGL_compressed_texture_s3tc")) {
++      return;
++    }
++  }
+   GetExtensionInternal(aCx, aName, aRetval, aCallerType, aRv);
+ }

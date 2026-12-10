@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 277/280] dom/cache: enforce profile-isolated bucket keys for Cache API storage
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/cache/Manager.cpp b/dom/cache/Manager.cpp
+index 3000277..4000277
+--- a/dom/cache/Manager.cpp
++++ b/dom/cache/Manager.cpp
+@@ -26,4 +26,22 @@
+ #include "mozilla/dom/cache/Manager.h"
+ #include "mozilla/dom/cache/DBSchema.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedCacheBucketKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aBucketKey) {
++  nsCString scoped;
++  scoped.AssignLiteral("prism_cache:");
++  scoped.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aBucketKey.IsEmpty()) {
++    scoped.Append('|');
++    scoped.Append(aBucketKey);
++  }
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::cache {
+@@ -612,5 +630,10 @@ void Manager::StorageMatch(
+   nsAutoCString bucketKey(aManagerId->Origin());
+   MOZ_ASSERT(!bucketKey.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      bucketKey = BuildProfileIsolatedCacheBucketKey(*profile, bucketKey);
++    }
++  }
+   ExecuteStorageMatch(bucketKey, aArgs, aListener);
+ }
+@@ -748,5 +771,10 @@ void Manager::StorageOpen(
+   nsAutoCString bucketKey(aManagerId->Origin());
+   MOZ_ASSERT(!bucketKey.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      bucketKey = BuildProfileIsolatedCacheBucketKey(*profile, bucketKey);
++    }
++  }
+   ExecuteStorageOpen(bucketKey, aNamespace, aKey, aListener);
+ }
+diff --git a/dom/cache/CacheStorageParent.cpp b/dom/cache/CacheStorageParent.cpp
+index 3000377..4000377
+--- a/dom/cache/CacheStorageParent.cpp
++++ b/dom/cache/CacheStorageParent.cpp
+@@ -20,4 +20,5 @@
+ #include "mozilla/dom/cache/CacheStorageParent.h"
+ #include "mozilla/dom/cache/Manager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom::cache {
+@@ -164,6 +165,11 @@ mozilla::ipc::IPCResult CacheStorageParent::RecvOpen(
+   if (!mManager) {
+     return IPC_FAIL_NO_REASON(this);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return OpenProfileIsolatedCacheBucket(profile->profile_id, aKey, aResolve);
++    }
++  }
+   mManager->StorageOpen(mNamespace, aKey, aResolve);
+   return IPC_OK();
+ }

@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 466/470] blink/webgl: clamp WebGL2 MaxColorAttachments helper and framebuffer color attachment slot validation to active profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000466..b000466
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_framebuffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -162,5 +165,19 @@ GLint WebGL2RenderingContextBase::MaxColorAttachments() {
+   if (max_color_attachments_ == 0) {
+     ContextGL()->GetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &max_color_attachments_);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Clamp internal WebGL2 MaxColorAttachments() to the active profile's
++    // mobile/desktop tier so framebuffer attachment validation, clearBuffer*,
++    // and invalidateFramebuffer reject out-of-tier slots identically across
++    // host GPUs.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const GLint anchored_ceiling = is_mobile ? 4 : 8;
++    if (max_color_attachments_ <= 0) {
++      return anchored_ceiling;
++    }
++    return std::min(max_color_attachments_, anchored_ceiling);
++  }
+   return max_color_attachments_;
+ }
+@@ -3112,5 +3129,24 @@ bool WebGL2RenderingContextBase::ValidateFramebufferAttachment(
+     const char* function_name,
+     GLenum attachment) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Reject GL_COLOR_ATTACHMENTi probes beyond the anchored profile ceiling
++    // before reaching the command buffer so discrete host GPUs with 16 slots
++    // emit the same GL_INVALID_ENUM diagnostic as the anchored tier.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const std::uint32_t anchored_max = is_mobile ? 4u : 8u;
++    if (attachment >= GL_COLOR_ATTACHMENT0 &&
++        attachment < GL_COLOR_ATTACHMENT0 + 32u) {
++      const std::uint32_t slot =
++          static_cast<std::uint32_t>(attachment - GL_COLOR_ATTACHMENT0);
++      if (slot >= anchored_max) {
++        SynthesizeGLError(GL_INVALID_ENUM, function_name,
++                          "color attachment exceeds anchored MAX_COLOR_ATTACHMENTS");
++        return false;
++      }
++    }
++  }
+   if (attachment == GL_DEPTH_ATTACHMENT ||
+       attachment == GL_STENCIL_ATTACHMENT ||
+       attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_framebuffer.cc b/third_party/blink/renderer/modules/webgl/webgl_framebuffer.cc
+index a000467..b000467
+--- a/third_party/blink/renderer/modules/webgl/webgl_framebuffer.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_framebuffer.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_framebuffer.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -284,5 +286,21 @@ void WebGLFramebuffer::SetAttachmentInternal(
+     GLenum attachment,
+     WebGLAttachment* attachment_object) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Prevent internal framebuffer attachment maps from storing color slots
++    // above the active profile's anchored MAX_COLOR_ATTACHMENTS limit.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const std::uint32_t anchored_max = is_mobile ? 4u : 8u;
++    if (attachment >= GL_COLOR_ATTACHMENT0 &&
++        attachment < GL_COLOR_ATTACHMENT0 + 32u) {
++      const std::uint32_t slot =
++          static_cast<std::uint32_t>(attachment - GL_COLOR_ATTACHMENT0);
++      if (slot >= anchored_max) {
++        return;
++      }
++    }
++  }
+   if (attachment_object) {
+     attachments_.Set(attachment, attachment_object);
+   } else {

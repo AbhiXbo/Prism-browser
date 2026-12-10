@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 304/305] battery: synthesize profile-coherent BatteryStatusManager telemetry by OS form factor
+License: MIT OR Apache-2.0
+
+diff --git a/services/device/battery/battery_status_service.cc b/services/device/battery/battery_status_service.cc
+index a000256..b000256 100644
+--- a/services/device/battery/battery_status_service.cc
++++ b/services/device/battery/battery_status_service.cc
+@@ -16,4 +16,6 @@
+ #include "services/device/battery/battery_status_service.h"
+ #include "services/device/public/mojom/battery_status.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/secondary/prism_battery_gamepad_speech.h"
+ 
+ namespace device {
+@@ -92,6 +94,22 @@ void BatteryStatusService::UpdateBatteryStatus(
+     const mojom::BatteryStatus& status) {
+   DCHECK(main_thread_task_runner_->BelongsToCurrentThread());
++  mojom::BatteryStatus effective_status = status;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto form_factor =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::fingerprint::DeviceFormFactor::kMobile
++            : prism::fingerprint::DeviceFormFactor::kDesktop;
++    const std::uint64_t seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D424154ULL;
++    prism::fingerprint::BatterySpoofer spoofer(seed, form_factor);
++    const auto spoofed = spoofer.QueryNow();
++    effective_status.charging = spoofed.charging;
++    effective_status.charging_time = spoofed.charging_time;
++    effective_status.discharging_time = spoofed.discharging_time;
++    effective_status.level = spoofed.level;
++  }
+-  status_ = status;
++  status_ = effective_status;
+   status_updated_ = true;
+   callback_list_.Notify(status_);
+ }
+
+diff --git a/third_party/blink/renderer/modules/battery/battery_manager.cc b/third_party/blink/renderer/modules/battery/battery_manager.cc
+index a000257..b000257 100644
+--- a/third_party/blink/renderer/modules/battery/battery_manager.cc
++++ b/third_party/blink/renderer/modules/battery/battery_manager.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/modules/battery/battery_manager.h"
+ #include "third_party/blink/renderer/modules/battery/battery_status.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/secondary/prism_battery_gamepad_speech.h"
+ 
+ namespace blink {
+@@ -118,6 +120,21 @@ void BatteryManager::DidUpdateData() {
+   BatteryStatus old_status = battery_status_;
+   battery_status_ = *battery_dispatcher_->LatestData();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto form_factor =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::fingerprint::DeviceFormFactor::kMobile
++            : prism::fingerprint::DeviceFormFactor::kDesktop;
++    const std::uint64_t seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D424154ULL;
++    prism::fingerprint::BatterySpoofer spoofer(seed, form_factor);
++    const auto spoofed = spoofer.QueryNow();
++    battery_status_ = BatteryStatus(spoofed.charging, spoofed.charging_time,
++                                    spoofed.discharging_time, spoofed.level);
++  }
+   if (battery_status_.Charging() != old_status.Charging()) {
+     DispatchEvent(*Event::Create(event_type_names::kChargingchange));
+   }

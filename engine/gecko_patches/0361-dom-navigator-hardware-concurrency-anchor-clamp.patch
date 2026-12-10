@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 361/365] dom/base + dom/workers: clamp Navigator::HardwareConcurrency to hardware-anchor bounds with cross-realm parity
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000361..4000361
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,33 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "nsGlobalWindowInner.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++uint64_t ClampPrismHardwareConcurrencyAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  const uint32_t minCores = 2u;
++  const uint32_t maxCores = isMobile ? 8u : 16u;
++  uint32_t rawCores = aProfile.cpu_cores;
++  if (rawCores == 0u) {
++    rawCores = isMobile ? 4u : 8u;
++  }
++  const uint32_t clamped = std::clamp(rawCores, minCores, maxCores);
++  static constexpr uint32_t kAnchorBuckets[] = {2u, 4u, 6u, 8u, 12u, 16u};
++  uint32_t selected = kAnchorBuckets[0];
++  for (const uint32_t bucket : kAnchorBuckets) {
++    if (bucket <= maxCores && clamped >= bucket) {
++      selected = bucket;
++    }
++  }
++  return static_cast<uint64_t>(selected);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1648,5 +1677,10 @@ uint64_t Navigator::HardwareConcurrencyInternal() const {
+   if (!mWindow) {
+     return 2;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      return ClampPrismHardwareConcurrencyAnchor(*profile);
++    }
++  }
+   return static_cast<uint64_t>(PR_GetNumberOfProcessors());
+ }
+diff --git a/dom/workers/WorkerPrivate.cpp b/dom/workers/WorkerPrivate.cpp
+index 3000461..4000461
+--- a/dom/workers/WorkerPrivate.cpp
++++ b/dom/workers/WorkerPrivate.cpp
+@@ -32,4 +32,7 @@
+ #include "mozilla/dom/WorkerPrivate.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -4210,6 +4213,25 @@ uint64_t WorkerPrivate::HardwareConcurrency() const {
+   AssertIsOnWorkerThread();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      const bool isMobile =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS);
++      const uint32_t maxCores = isMobile ? 8u : 16u;
++      const uint32_t rawCores =
++          profile->cpu_cores == 0u ? (isMobile ? 4u : 8u) : profile->cpu_cores;
++      const uint32_t clamped = std::clamp(rawCores, 2u, maxCores);
++      static constexpr uint32_t kAnchorBuckets[] = {2u, 4u, 6u, 8u, 12u, 16u};
++      uint32_t selected = kAnchorBuckets[0];
++      for (const uint32_t bucket : kAnchorBuckets) {
++        if (bucket <= maxCores && clamped >= bucket) {
++          selected = bucket;
++        }
++      }
++      return static_cast<uint64_t>(selected);
++    }
++  }
+   if (ShouldResistFingerprinting(RFPTarget::HardwareConcurrency)) {
+     return 2;
+   }
+   return mHardwareConcurrency;
+ }

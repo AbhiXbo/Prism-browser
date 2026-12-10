@@ -1,0 +1,76 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 140/140] layout/style + widget: enforce CSS MediaFeatures color-gamut and prefers-reduced-motion profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/layout/style/MediaFeatures.cpp b/layout/style/MediaFeatures.cpp
+index 3000140..4000140
+--- a/layout/style/MediaFeatures.cpp
++++ b/layout/style/MediaFeatures.cpp
+@@ -32,4 +32,24 @@
+ #include "mozilla/MediaFeatures.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++mozilla::StyleColorGamut ResolvePrismColorGamut(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isAppleRetina =
++      (aProfile.os_family_enum == prism::OsFamily::kMacOS ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS) &&
++      aProfile.dpr >= 2.0;
++  return isAppleRetina ? mozilla::StyleColorGamut::P3
++                       : mozilla::StyleColorGamut::Srgb;
++}
++
++mozilla::StylePrefersReducedMotion ResolvePrismPrefersReducedMotion(
++    const prism::PrismRuntimeProfile& /*aProfile*/) noexcept {
++  return mozilla::StylePrefersReducedMotion::NoPreference;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -426,3 +446,15 @@ StyleColorGamut Gecko_MediaFeatures_GetColorGamut(const Document* aDocument) {
+   MOZ_ASSERT(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismColorGamut(*profile);
++  }
+   return GetColorGamutInternal(aDocument);
+ }
++
++StylePrefersReducedMotion Gecko_MediaFeatures_GetPrefersReducedMotion(
++    const Document* aDocument) {
++  MOZ_ASSERT(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismPrefersReducedMotion(*profile);
++  }
++  return GetPrefersReducedMotionInternal(aDocument);
++}
+diff --git a/widget/nsXPLookAndFeel.cpp b/widget/nsXPLookAndFeel.cpp
+index 3000240..4000240
+--- a/widget/nsXPLookAndFeel.cpp
++++ b/widget/nsXPLookAndFeel.cpp
+@@ -26,4 +26,5 @@
+ #include "nsXPLookAndFeel.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+@@ -688,2 +689,16 @@ nsresult nsXPLookAndFeel::GetIntImpl(IntID aID, int32_t& aResult) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (aID == IntID::PrefersReducedMotion) {
++      aResult = 0;
++      return NS_OK;
++    }
++    if (aID == IntID::ColorGamut) {
++      const bool isAppleRetina =
++          (profile->os_family_enum == prism::OsFamily::kMacOS ||
++           profile->os_family_enum == prism::OsFamily::kIOS) &&
++          profile->dpr >= 2.0;
++      aResult = isAppleRetina ? 2 : 1;
++      return NS_OK;
++    }
++  }
+   return NativeGetInt(aID, aResult);
+ }

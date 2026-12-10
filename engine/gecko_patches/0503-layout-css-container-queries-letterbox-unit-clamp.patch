@@ -1,0 +1,108 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 503/505] layout/style + layout/generic: quantize CSS Container Queries cqw/cqh viewport-backed units to letterbox grid
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/GeckoBindings.cpp b/layout/style/GeckoBindings.cpp
+index 3000503..4000503
+--- a/layout/style/GeckoBindings.cpp
++++ b/layout/style/GeckoBindings.cpp
+@@ -42,4 +42,36 @@
+ #include "mozilla/GeckoBindings.h"
+ #include "nsIFrame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismContainerLetterboxStepW = 200.0;
++constexpr double kPrismContainerLetterboxStepH = 100.0;
++
++[[nodiscard]] double QuantizePrismContainerAxisPx(double aExtentPx,
++                                                  double aStepPx,
++                                                  double aMaxPx) noexcept {
++  if (!std::isfinite(aExtentPx) || aExtentPx <= 0.0) {
++    return 0.0;
++  }
++  const double clamped =
++      aMaxPx > 0.0 ? std::min(aExtentPx, aMaxPx) : aExtentPx;
++  if (aStepPx <= 0.0 || clamped < aStepPx) {
++    return std::floor(clamped);
++  }
++  return std::floor(clamped / aStepPx) * aStepPx;
++}
++
++[[nodiscard]] bool IsPrismContainerQueryLetterboxActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -2640,4 +2672,16 @@ CSSSize Gecko_GetContainerQuerySize(const nsIFrame* aContainerFrame,
+                                     bool aIsViewportBacked) {
+   CSSSize size = ComputeRawContainerQuerySize(aContainerFrame);
++  if (aIsViewportBacked && IsPrismContainerQueryLetterboxActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++      const double maxW = static_cast<double>(profile->screen_width);
++      const double maxH = static_cast<double>(profile->screen_height);
++      size.width = static_cast<float>(QuantizePrismContainerAxisPx(
++          static_cast<double>(size.width), kPrismContainerLetterboxStepW,
++          maxW));
++      size.height = static_cast<float>(QuantizePrismContainerAxisPx(
++          static_cast<double>(size.height), kPrismContainerLetterboxStepH,
++          maxH));
++    }
++  }
+   return size;
+ }
+diff --git a/layout/generic/nsContainerFrame.cpp b/layout/generic/nsContainerFrame.cpp
+index 3000603..4000603
+--- a/layout/generic/nsContainerFrame.cpp
++++ b/layout/generic/nsContainerFrame.cpp
+@@ -36,4 +36,25 @@
+ #include "nsContainerFrame.h"
+ #include "nsPresContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++[[nodiscard]] nscoord QuantizeContainerAppUnits(nscoord aAppUnits,
++                                                double aStepPx,
++                                                double aMaxPx) noexcept {
++  const double px = mozilla::CSSPixel::FromAppUnits(aAppUnits);
++  if (!std::isfinite(px) || px <= 0.0) {
++    return 0;
++  }
++  const double clamped = aMaxPx > 0.0 ? std::min(px, aMaxPx) : px;
++  const double quantized = clamped >= aStepPx
++                               ? std::floor(clamped / aStepPx) * aStepPx
++                               : std::floor(clamped);
++  return mozilla::CSSPixel::ToAppUnits(quantized);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1890,4 +1911,14 @@ nsSize nsContainerFrame::GetContainerQueryUnitBasis(
+     bool aTracksRootViewport) const {
+   nsSize basis = GetContentRectRelativeToSelf().Size();
++  if (aTracksRootViewport) {
++    if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        const double maxW = static_cast<double>(profile->screen_width);
++        const double maxH = static_cast<double>(profile->screen_height);
++        basis.width = QuantizeContainerAppUnits(basis.width, 200.0, maxW);
++        basis.height = QuantizeContainerAppUnits(basis.height, 100.0, maxH);
++      }
++    }
++  }
+   return basis;
+ }

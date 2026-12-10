@@ -1,0 +1,67 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 807/810] blink/webgpu: clamp vertex buffer arrayStride in GPURenderPipeline state conversion and GPUSupportedLimits
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_render_pipeline.cc b/third_party/blink/renderer/modules/webgpu/gpu_render_pipeline.cc
+index a00080d..b00080d
+--- a/third_party/blink/renderer/modules/webgpu/gpu_render_pipeline.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_render_pipeline.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_render_pipeline.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -162,7 +164,25 @@ void GPUVertexBufferLayoutConvertToDawn(
+     const GPUVertexBufferLayout* webgpu_desc,
+     wgpu::VertexBufferLayout* dawn_desc,
+     ExceptionState& exception_state) {
+   DCHECK(webgpu_desc);
+   DCHECK(dawn_desc);
+-  dawn_desc->arrayStride = webgpu_desc->arrayStride();
++  uint64_t effective_stride = webgpu_desc->arrayStride();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce WebGPU baseline maxVertexBufferArrayStride (2048 bytes) and
++      // 4-byte alignment so pipeline compilation cannot probe extended GPU
++      // vertex fetch stride ceilings across hardware adapters.
++      constexpr uint64_t kBaselineMaxVertexBufferArrayStride = 2048ULL;
++      if (effective_stride > kBaselineMaxVertexBufferArrayStride) {
++        exception_state.ThrowTypeError(
++            "vertex buffer arrayStride exceeds active device limit.");
++        return;
++      }
++      effective_stride = (effective_stride / 4ULL) * 4ULL;
++    }
++  }
++  dawn_desc->arrayStride = effective_stride;
+   dawn_desc->stepMode = AsDawnEnum(webgpu_desc->stepMode());
+ }
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+index a00080e..b00080e
+--- a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+@@ -14,4 +14,6 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -118,5 +120,15 @@ uint32_t GPUSupportedLimits::maxVertexBufferArrayStride() const {
+-  return limits_.maxVertexBufferArrayStride;
++  uint32_t stride_limit = limits_.maxVertexBufferArrayStride;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor reported GPUSupportedLimits.maxVertexBufferArrayStride to the
++      // WebGPU spec baseline (2048 bytes) to prevent adapter-tier disclosure.
++      constexpr uint32_t kBaselineMaxVertexBufferArrayStride = 2048U;
++      stride_limit =
++          std::min<uint32_t>(stride_limit, kBaselineMaxVertexBufferArrayStride);
++    }
++  }
++  return stride_limit;
+ }

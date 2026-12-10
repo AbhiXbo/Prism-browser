@@ -1,0 +1,52 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 73/74] netwerk/protocol/http: align HTTP/3 QUIC initial transport parameters with active Prism TLS profile
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000073..4000073 100644
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -30,4 +30,6 @@
+ #include "Http3Session.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace mozilla::net {
+@@ -278,6 +280,36 @@ nsresult Http3Session::Init(const nsHttpConnectionInfo* aConnInfo,
+   uint64_t idleTimeoutMs = gHttpHandler->Http3IdleTimeout();
+   uint32_t maxTableSize = gHttpHandler->Http3QpackTableSize();
+   uint16_t maxBlockedStreams = gHttpHandler->Http3QpackMaxBlockedStreams();
++  uint64_t initialMaxData = 15728640ULL;
++  uint64_t initialMaxStreamDataBidi = 6291456ULL;
++  uint64_t initialMaxStreamDataUni = 1048576ULL;
++  uint64_t initialMaxStreamsBidi = 100ULL;
++  uint64_t initialMaxStreamsUni = 103ULL;
++  uint16_t maxUdpPayloadSize = 1472u;
++  bool enableGreaseTransportParams = true;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::tls::ProfileSynthesisOptions opts;
++    opts.seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534d3733ULL;
++    opts.enable_grease = true;
++    const auto synthesized = prism::tls::SynthesizeChromiumProfile(opts);
++    if (synthesized.http2.connection_window_update > 0) {
++      initialMaxData =
++          static_cast<uint64_t>(synthesized.http2.connection_window_update) +
++          65535ULL;
++    }
++    if (synthesized.http2.initial_window_size > 0) {
++      initialMaxStreamDataBidi = synthesized.http2.initial_window_size;
++    }
++    idleTimeoutMs = 30000ULL;
++    maxTableSize = prism::tls::kChromiumH2HeaderTableSize;
++    maxBlockedStreams = 100u;
++    enableGreaseTransportParams = synthesized.tls.grease_enabled;
++  }
++  mHttp3Connection->SetInitialTransportParams(
++      initialMaxData, initialMaxStreamDataBidi, initialMaxStreamDataBidi,
++      initialMaxStreamDataUni, initialMaxStreamsBidi, initialMaxStreamsUni,
++      idleTimeoutMs, maxUdpPayloadSize, enableGreaseTransportParams);
+   nsresult rv = mHttp3Connection->Init(
+       aConnInfo->Origin(), alpn, aSelfAddr, aPeerAddr, maxTableSize,
+       maxBlockedStreams);

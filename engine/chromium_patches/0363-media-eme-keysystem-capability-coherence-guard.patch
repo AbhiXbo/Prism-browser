@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 363/365] media/eme+blink: enforce open ClearKey key-system capability coherence guard
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc b/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
+index a0002d4..b0002d4
+--- a/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
++++ b/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
+@@ -22,4 +22,9 @@
+ #include "third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.h"
+ #include "third_party/blink/renderer/modules/encryptedmedia/media_key_system_access.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/socks5_media_caps/prism_socks5_rfc1929_media_caps.h"
++#include <string>
++#include <string_view>
++#include <vector>
+ 
+ namespace blink {
+@@ -164,9 +169,40 @@ ScriptPromise<MediaKeySystemAccess>
+ NavigatorRequestMediaKeySystemAccess::requestMediaKeySystemAccess(
+     ScriptState* script_state,
+     Navigator& navigator,
+     const String& key_system,
+     const HeapVector<Member<MediaKeySystemConfiguration>>& supported_configurations,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Clean-room EME guard: permit only the W3C open ClearKey key system and
++    // reject opaque host-dependent key-system capability probes.
++    const std::string key_system_utf8 = key_system.Utf8();
++    if (key_system_utf8 != "org.w3.clearkey") {
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kNotSupportedError,
++          "Unsupported keySystem or supportedConfigurations.");
++      return EmptyPromise();
++    }
++    prism::socks5_media_caps::HardwareDecodeProfile decode_profile;
++    switch (profile->os_family_enum) {
++      case prism::OsFamily::kMacOS:
++        decode_profile.os = prism::socks5_media_caps::DeclaredOs::kMacOS;
++        break;
++      case prism::OsFamily::kLinux:
++        decode_profile.os = prism::socks5_media_caps::DeclaredOs::kLinux;
++        break;
++      case prism::OsFamily::kAndroid:
++        decode_profile.os = prism::socks5_media_caps::DeclaredOs::kAndroid;
++        break;
++      case prism::OsFamily::kWindows:
++      case prism::OsFamily::kIOS:
++      case prism::OsFamily::kUnknown:
++        decode_profile.os = prism::socks5_media_caps::DeclaredOs::kWindows;
++        break;
++    }
++    decode_profile.renderer_string = profile->webgl_renderer;
++    decode_profile.gpu_tier =
++        prism::socks5_media_caps::ResolveEffectiveGpuTier(decode_profile);
++  }
+   if (key_system.empty()) {
+     exception_state.ThrowTypeError("The keySystem parameter is empty.");
+     return EmptyPromise();
+diff --git a/media/base/key_systems_impl.cc b/media/base/key_systems_impl.cc
+index a0002d5..b0002d5
+--- a/media/base/key_systems_impl.cc
++++ b/media/base/key_systems_impl.cc
+@@ -24,4 +24,8 @@
+ #include "media/base/key_systems_impl.h"
+ #include "media/base/media_switches.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/socks5_media_caps/prism_socks5_rfc1929_media_caps.h"
++#include <string>
++#include <string_view>
+ 
+ namespace media {
+@@ -418,4 +422,42 @@ bool KeySystemsImpl::IsSupportedKeySystem(
+     const std::string& key_system) const {
+   DCHECK(thread_checker_.CalledOnValidThread());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Restrict EME key-system capability reporting to W3C ClearKey so host
++    // CDM availability cannot be used as a cross-profile fingerprint vector.
++    if (key_system != "org.w3.clearkey") {
++      return false;
++    }
++  }
+   return key_system_info_map_.contains(key_system);
+ }
++
++EmeConfig::Rule KeySystemsImpl::GetContentTypeConfigRule(
++    const std::string& key_system,
++    EmeMediaType media_type,
++    const std::string& container_mime_type,
++    const std::vector<std::string>& codecs) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (key_system != "org.w3.clearkey") {
++      return EmeConfig::UnsupportedRule();
++    }
++    if (media_type == EmeMediaType::VIDEO && !codecs.empty()) {
++      prism::socks5_media_caps::HardwareDecodeProfile hw_profile;
++      hw_profile.renderer_string = profile->webgl_renderer;
++      hw_profile.gpu_tier =
++          prism::socks5_media_caps::ResolveEffectiveGpuTier(hw_profile);
++      prism::socks5_media_caps::VideoDecodingConfig cfg;
++      cfg.codec =
++          prism::socks5_media_caps::ParseVideoCodecFromMime(codecs.front());
++      cfg.width = 1920u;
++      cfg.height = 1080u;
++      cfg.framerate = 30.0;
++      const auto info =
++          prism::socks5_media_caps::EvaluateDecodingInfo(hw_profile, cfg);
++      if (!info.supported) {
++        return EmeConfig::UnsupportedRule();
++      }
++    }
++  }
++  return GetContentTypeConfigRuleInternal(
++      key_system, media_type, container_mime_type, codecs);
++}

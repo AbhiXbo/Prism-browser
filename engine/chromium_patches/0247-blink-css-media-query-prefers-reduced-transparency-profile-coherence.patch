@@ -1,0 +1,69 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 247/250] blink/css: enforce CSS prefers-reduced-transparency media query and MediaValues profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_query_evaluator.cc b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+index a0001e3..b0001e3 100644
+--- a/third_party/blink/renderer/core/css/media_query_evaluator.cc
++++ b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+@@ -34,4 +34,5 @@
+ #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
+ #include "third_party/blink/renderer/core/css/media_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -1324,6 +1325,15 @@ static bool PrefersReducedTransparencyMediaFeatureEval(
+     const MediaQueryExpValue& value,
+     MediaQueryOperator,
+     const MediaValues& media_values) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Prevent host OS reduced-transparency accessibility preferences from
++    // leaking into CSS media queries by anchoring to no-preference.
++    (void)profile;
++    if (!value.IsValid()) {
++      return false;
++    }
++    return value.IsId() && value.Id() == CSSValueID::kNoPreference;
++  }
+   if (!value.IsValid()) {
+     return media_values.PrefersReducedTransparency();
+   }
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a0001e4..b0001e4 100644
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -328,3 +329,8 @@ bool MediaValuesDynamic::PrefersReducedTransparency() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor dynamic matchMedia prefers-reduced-transparency to no-preference.
++    (void)profile;
++    return false;
++  }
+   return CalculatePrefersReducedTransparency(frame_);
+ }
+
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a0001e5..b0001e5 100644
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -16,4 +16,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -126,3 +127,8 @@ MediaValuesCached::MediaValuesCachedData::MediaValuesCachedData(
+     prefers_reduced_transparency =
+         MediaValues::CalculatePrefersReducedTransparency(frame);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      (void)profile;
++      prefers_reduced_transparency = false;
++    }
+   }
+ }

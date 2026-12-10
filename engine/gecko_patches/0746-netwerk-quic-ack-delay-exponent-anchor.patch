@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 746/750] netwerk/protocol/http + netwerk/socket/neqo_glue: anchor QUIC RFC 9000 ack_delay_exponent transport parameter to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000746..4000746
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -74,4 +74,42 @@
+ #include "Http3Session.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++// RFC 9000 Section 18.2 transport parameter 0x0a (ack_delay_exponent):
++// Default is 3 (2^3 = 8 microsecond units); values > 20 are protocol errors
++// (TRANSPORT_PARAMETER_ERROR). Anchor to canonical Gecko/neqo profile bounds
++// so host clock resolution or local pref overrides cannot leak in handshake.
++constexpr uint8_t kPrismQuicDefaultAckDelayExponent = 3u;
++constexpr uint8_t kPrismQuicMinAckDelayExponent = 0u;
++constexpr uint8_t kPrismQuicRfc9000MaxAckDelayExponent = 20u;
++constexpr uint64_t kPrismQuicAckDelayExponentSalt = 0x5155494341444530ULL;
++
++[[nodiscard]] bool IsPrismQuicAckDelayExponentAnchorActive(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++[[nodiscard]] uint8_t ResolveAnchoredQuicAckDelayExponent(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  // Derive deterministic subsystem seed for profile telemetry coherence while
++  // pinning wire exponent to RFC 9000 canonical default (3) across OS families
++  // so ClientHello transport parameters match stock Gecko/neqo behavior.
++  (void)prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, kPrismQuicAckDelayExponentSalt,
++      static_cast<uint64_t>(aProfile.os_family_enum));
++  const uint8_t exponent =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS)
++          ? kPrismQuicDefaultAckDelayExponent
++          : kPrismQuicDefaultAckDelayExponent;
++  return std::clamp(exponent, kPrismQuicMinAckDelayExponent,
++                    kPrismQuicRfc9000MaxAckDelayExponent);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1348,5 +1386,12 @@ nsresult Http3Session::ConfigureAckDelayExponentTransportParam(
+     uint8_t aRequestedAckDelayExponent) {
+   uint8_t effectiveExponent = std::min(aRequestedAckDelayExponent,
+                                        kPrismQuicRfc9000MaxAckDelayExponent);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (IsPrismQuicAckDelayExponentAnchorActive(*profile)) {
++      effectiveExponent = ResolveAnchoredQuicAckDelayExponent(*profile);
++      mAnchoredAckDelayExponent = effectiveExponent;
++      return ApplyNeqoAckDelayExponentTransportParam(effectiveExponent);
++    }
++  }
+   return ApplyNeqoAckDelayExponentTransportParam(effectiveExponent);
+ }
+diff --git a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+index 3000846..4000846
+--- a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
++++ b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+@@ -40,4 +40,26 @@
+ #include "NeqoHttp3Conn.h"
+ #include "mozilla/net/neqo_glue_ffi_generated.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint8_t kPrismNeqoCanonicalAckDelayExponent = 3u;
++constexpr uint8_t kPrismNeqoMinAckDelayExponent = 0u;
++constexpr uint8_t kPrismNeqoRfc9000MaxAckDelayExponent = 20u;
++
++void ResolveNeqoAckDelayExponentAnchor(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint8_t& aOutAckDelayExponent) noexcept {
++  if (aProfile.profile_id.empty() && aProfile.anchor_id.empty()) {
++    return;
++  }
++  aOutAckDelayExponent = std::clamp(kPrismNeqoCanonicalAckDelayExponent,
++                                    kPrismNeqoMinAckDelayExponent,
++                                    kPrismNeqoRfc9000MaxAckDelayExponent);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -460,5 +482,8 @@ nsresult NeqoHttp3Conn::SetAckDelayExponentTransportParam(
+     uint8_t aAckDelayExponent) {
+   uint8_t ackDelayExponent = std::min(aAckDelayExponent,
+                                       kPrismNeqoRfc9000MaxAckDelayExponent);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    ResolveNeqoAckDelayExponentAnchor(*profile, ackDelayExponent);
++  }
+   return neqo_http3conn_set_ack_delay_exponent(mConn, ackDelayExponent);
+ }

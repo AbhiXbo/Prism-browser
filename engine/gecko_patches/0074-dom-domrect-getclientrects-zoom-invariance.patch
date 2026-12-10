@@ -1,0 +1,61 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 74/74] dom/base: enforce zoom-invariant deterministic subpixel farbling on Element::GetClientRects
+License: MIT OR Apache-2.0
+
+diff --git a/dom/base/Element.cpp b/dom/base/Element.cpp
+index 3000074..4000074 100644
+--- a/dom/base/Element.cpp
++++ b/dom/base/Element.cpp
+@@ -54,4 +54,6 @@
+ #include "mozilla/dom/DOMRect.h"
+ #include "nsPresContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/rects/prism_client_rects.h"
+ 
+ namespace mozilla::dom {
+@@ -1192,6 +1194,45 @@ already_AddRefed<DOMRectList> Element::GetClientRects() {
+   if (!frame) {
+     return rectList.forget();
+   }
+   PopulateClientRects(frame, rectList);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t baseSeed =
++        profile->rects_seed != 0 ? profile->rects_seed : profile->canvas_seed;
++    if (baseSeed != 0 && rectList->Length() > 0) {
++      const nsPresContext* presContext = frame->PresContext();
++      const double fullZoom =
++          (presContext && presContext->GetFullZoom() > 0.0f)
++              ? static_cast<double>(presContext->GetFullZoom())
++              : 1.0;
++      nsAutoCString originUtf8;
++      if (nsIPrincipal* principal = NodePrincipal()) {
++        principal->GetOrigin(originUtf8);
++      }
++      std::vector<prism::privacy::DomRect> normalized;
++      normalized.reserve(rectList->Length());
++      for (uint32_t i = 0; i < rectList->Length(); ++i) {
++        if (DOMRect* item = rectList->Item(i)) {
++          normalized.push_back(prism::privacy::DomRect::FromXYWH(
++              item->X() * fullZoom, item->Y() * fullZoom,
++              item->Width() * fullZoom, item->Height() * fullZoom));
++        }
++      }
++      prism::privacy::FarbleKey key{
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              baseSeed, prism::seed_domain::kClientRects),
++          std::string_view(originUtf8.BeginReading(), originUtf8.Length()),
++          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this)),
++      };
++      const auto farbled = prism::privacy::FarbleClientRects(
++          key, normalized, prism::privacy::kDefaultMaxClientRectDeltaPx);
++      for (uint32_t i = 0; i < farbled.size() && i < rectList->Length(); ++i) {
++        if (DOMRect* item = rectList->Item(i)) {
++          item->SetRect(farbled[i].left / fullZoom, farbled[i].top / fullZoom,
++                        farbled[i].width / fullZoom,
++                        farbled[i].height / fullZoom);
++        }
++      }
++    }
++  }
+   return rectList.forget();
+ }

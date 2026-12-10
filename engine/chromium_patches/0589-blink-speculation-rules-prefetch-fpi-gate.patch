@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 589/590] blink/speculation_rules+content/preloading: enforce strict First-Party Isolation gate on cross-site prefetch and prerender
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/speculation_rules/speculation_candidate.cc b/third_party/blink/renderer/core/speculation_rules/speculation_candidate.cc
+index a00058c..b00058c
+--- a/third_party/blink/renderer/core/speculation_rules/speculation_candidate.cc
++++ b/third_party/blink/renderer/core/speculation_rules/speculation_candidate.cc
+@@ -14,4 +14,6 @@
+ #include "third_party/blink/renderer/core/speculation_rules/speculation_candidate.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/core/speculation_rules/speculation_rule_set.h"
+ 
+ namespace blink {
+@@ -42,6 +44,26 @@ mojom::blink::SpeculationCandidatePtr SpeculationCandidate::ToMojom() const {
+   auto candidate = mojom::blink::SpeculationCandidate::New(
+       url_, action_, referrer_->Clone(),
+       requires_anonymous_client_ip_when_cross_origin_, target_browsing_context_name_hint_,
+       eagerness_, no_vary_search_hint_.Clone(), injection_type_, tags_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Gate cross-site Speculation Rules prefetch/prerender candidates at
++      // Mojo serialization: require anonymous client IP isolation, clear
++      // No-Vary-Search cache probing hints, and clamp eagerness to conservative.
++      const bool is_speculative_nav =
++          action_ == mojom::blink::SpeculationAction::kPrefetch ||
++          action_ == mojom::blink::SpeculationAction::kPrerender;
++      if (is_speculative_nav) {
++        candidate->requires_anonymous_client_ip_when_cross_origin = true;
++        candidate->no_vary_search_hint.reset();
++        if (action_ == mojom::blink::SpeculationAction::kPrerender &&
++            candidate->eagerness !=
++                mojom::blink::SpeculationEagerness::kConservative) {
++          candidate->eagerness =
++              mojom::blink::SpeculationEagerness::kConservative;
++        }
++      }
++    }
++  }
+   return candidate;
+ }
+
+diff --git a/content/browser/preloading/preloading_decider.cc b/content/browser/preloading/preloading_decider.cc
+index a00058d..b00058d
+--- a/content/browser/preloading/preloading_decider.cc
++++ b/content/browser/preloading/preloading_decider.cc
+@@ -28,4 +28,7 @@
+ #include "content/browser/preloading/preloading_decider.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace content {
+@@ -264,5 +267,33 @@ void PreloadingDecider::UpdateSpeculationCandidates(
+     std::vector<blink::mojom::SpeculationCandidatePtr>& candidates) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce a strict browser-side First-Party Isolation gate on Speculation
++      // Rules candidates: drop cross-site prerenders outright and drop any
++      // cross-site prefetch that lacks anonymous client IP isolation.
++      const net::SchemefulSite top_site(
++          render_frame_host().GetMainFrame()->GetLastCommittedOrigin());
++      candidates.erase(
++          std::remove_if(
++              candidates.begin(), candidates.end(),
++              [&](const blink::mojom::SpeculationCandidatePtr& candidate) {
++                if (!candidate || !candidate->url.is_valid()) {
++                  return true;
++                }
++                const net::SchemefulSite target_site(candidate->url);
++                const bool is_cross_site = (target_site != top_site);
++                if (!is_cross_site) {
++                  return false;
++                }
++                if (candidate->action ==
++                    blink::mojom::SpeculationAction::kPrerender) {
++                  return true;
++                }
++                return !candidate->requires_anonymous_client_ip_when_cross_origin;
++              }),
++          candidates.end());
++    }
++  }
+   prefetcher_.ProcessCandidatesForPrefetch(candidates);
+   prerenderer_->ProcessCandidatesForPrerender(candidates);
+ }

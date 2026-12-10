@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 319/320] dom/canvas: enforce shader translation cache partitioning and canvas warmup coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLProgram.cpp b/dom/canvas/WebGLProgram.cpp
+index 3000319..4000319
+--- a/dom/canvas/WebGLProgram.cpp
++++ b/dom/canvas/WebGLProgram.cpp
+@@ -20,4 +20,28 @@
+ #include "WebGLProgram.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++namespace {
++
++std::string BuildPrismShaderTranslationCacheKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aProgramDigest) {
++  const uint64_t webglSalt = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, prism::seed_domain::kWebGL, 1);
++  std::string key("prism_shader_xlate:");
++  key.append(aProfile.profile_id);
++  key.push_back('|');
++  key.append(aProfile.webgl_renderer);
++  key.push_back('|');
++  key.append(std::to_string(webglSalt));
++  key.push_back('|');
++  key.append(aProgramDigest);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -340,3 +364,14 @@ void WebGLProgram::LinkProgram() {
+   nsAutoCString programDigest = ComputeShaderProgramDigest();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string_view digestView(programDigest.BeginReading(),
++                                        programDigest.Length());
++      const std::string partitionedKey =
++          BuildPrismShaderTranslationCacheKey(*profile, digestView);
++      SetShaderTranslationCachePartition(partitionedKey);
++      WarmupCoherentShaderPipeline(profile->webgl_vendor,
++                                   profile->webgl_renderer);
++    }
++  }
+   LinkAndUpdate();
+ }
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000419..4000419
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -26,4 +26,7 @@
+ #include "CanvasRenderingContext2D.h"
+ #include "mozilla/gfx/2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace mozilla::dom {
+@@ -1410,4 +1413,16 @@ bool CanvasRenderingContext2D::EnsureTarget(
+     const gfx::Rect* aCoveredRect, RenderingMode aRenderingMode) {
+   RenderingMode effectiveMode = aRenderingMode;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t warmupSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, prism::seed_domain::kCanvas2D, 0);
++    if (profile->webgl_renderer.empty() || profile->cpu_cores < 4U) {
++      effectiveMode = RenderingMode::SoftwareBackendMode;
++    }
++    if (!profile->profile_id.empty()) {
++      std::string warmupScope("prism_canvas_warmup:");
++      warmupScope.append(profile->profile_id);
++      SynchronizeCanvasWarmupState(warmupScope, warmupSeed);
++    }
++  }
+   return EnsureTargetInternal(aCoveredRect, effectiveMode);
+ }

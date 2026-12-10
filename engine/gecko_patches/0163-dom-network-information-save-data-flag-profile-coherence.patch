@@ -1,0 +1,67 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 163/165] dom/network + netwerk/protocol/http: enforce NetworkInformation data-saver flag profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/network/Connection.cpp b/dom/network/Connection.cpp
+index 3000163..4000163
+--- a/dom/network/Connection.cpp
++++ b/dom/network/Connection.cpp
+@@ -20,4 +20,25 @@
+ #include "mozilla/dom/Connection.h"
+ #include "mozilla/dom/NetworkInformationBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool ResolvePrismSaveDataFlag(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  if (!isMobile) {
++    return false;
++  }
++  // Keep mobile profiles deterministic and independent of host OS metered state.
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -168,4 +189,16 @@ bool Connection::SaveData() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismSaveDataFlag(*profile);
++  }
+   return mSaveData;
+ }
++
++void Connection::UpdateSaveDataFromHost(bool aHostSaveData) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    mSaveData = ResolvePrismSaveDataFlag(*profile);
++    return;
++  }
++  mSaveData = aHostSaveData;
++}
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000263..4000263
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -42,4 +42,6 @@
+ #include "nsHttpChannel.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "nsLiteralString.h"
+ 
+ namespace mozilla::net {
+@@ -712,6 +714,13 @@ nsresult nsHttpChannel::BeginConnect() {
+   if (NS_FAILED(rv)) {
+     return rv;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    // Synchronize HTTP Save-Data header with the profile-anchored DOM
++    // NetworkInformation::SaveData() state so host metered toggles never leak.
++    (void)mRequestHead.ClearHeader(nsHttp::ResolveAtom("Save-Data"));
++  }
+   return BeginConnectActual();
+ }

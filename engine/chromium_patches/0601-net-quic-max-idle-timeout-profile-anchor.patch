@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 601/605] net/quic: anchor QUIC max_idle_timeout transport parameter to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/quic_config.cc b/net/third_party/quiche/src/quiche/quic/core/quic_config.cc
+index a000601..b000601
+--- a/net/third_party/quiche/src/quiche/quic/core/quic_config.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/quic_config.cc
+@@ -20,4 +20,7 @@
+ #include "quiche/quic/core/quic_config.h"
+ #include "quiche/quic/core/quic_time.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace quic {
+@@ -564,5 +567,20 @@ void QuicConfig::SetIdleNetworkTimeout(
+     QuicTime::Delta idle_network_timeout) {
+-  max_idle_timeout_.SetSendValue(idle_network_timeout.ToMilliseconds());
++  QuicTime::Delta effective_timeout = idle_network_timeout;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor QUIC max_idle_timeout transport parameter to the active
++      // Prism OS/engine profile so host power-state or network-tier
++      // idle timeout variations do not fingerprint QUIC handshakes.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const int64_t anchored_ms = is_mobile ? 60000 : 30000;
++      const int64_t clamped_ms =
++          std::clamp<int64_t>(anchored_ms, 10000, 60000);
++      effective_timeout = QuicTime::Delta::FromMilliseconds(clamped_ms);
++    }
++  }
++  max_idle_timeout_.SetSendValue(effective_timeout.ToMilliseconds());
+   idle_network_timeout_set_ = true;
+ }
+ 
+diff --git a/net/quic/quic_context.cc b/net/quic/quic_context.cc
+index a000602..b000602
+--- a/net/quic/quic_context.cc
++++ b/net/quic/quic_context.cc
+@@ -14,4 +14,6 @@
+ #include "net/quic/quic_context.h"
+ #include "base/time/time.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace net {
+@@ -62,5 +64,19 @@ QuicParams::QuicParams() {
+   idle_connection_timeout = base::Seconds(kIdleConnectionTimeoutSeconds);
+   reduced_ping_timeout = base::Seconds(quic::kPingTimeoutSecs);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Align QuicParams idle_connection_timeout with the active Prism
++      // OS/engine profile anchor so ClientHello max_idle_timeout matches
++      // canonical desktop (30s) or mobile (60s) Chromium M159 defaults.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      idle_connection_timeout =
++          is_mobile ? base::Seconds(60) : base::Seconds(30);
++      reduced_ping_timeout =
++          std::min(reduced_ping_timeout, base::Seconds(15));
++    }
++  }
+   max_time_before_crypto_handshake =
+       base::Seconds(quic::kMaxTimeForCryptoHandshakeSecs);
+ }

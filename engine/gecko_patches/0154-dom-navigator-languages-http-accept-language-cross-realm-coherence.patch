@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 154/155] dom/base + dom/workers + netwerk/protocol/http: enforce Navigator::GetLanguages and HTTP Accept-Language cross-realm coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000154..4000154
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,31 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++void PopulatePrismLanguagesFromProfile(
++    const prism::PrismRuntimeProfile& aProfile,
++    nsTArray<nsString>& aLanguages) {
++  aLanguages.Clear();
++  std::string primary = aProfile.locale.empty() ? "en-US" : aProfile.locale;
++  for (char& ch : primary) {
++    if (ch == '_') {
++      ch = '-';
++    }
++  }
++  aLanguages.AppendElement(
++      NS_ConvertUTF8toUTF16(primary.data(), primary.size()));
++  const size_t dashPos = primary.find('-');
++  if (dashPos != std::string::npos && dashPos > 0) {
++    const std::string_view baseLang(primary.data(), dashPos);
++    aLanguages.AppendElement(
++        NS_ConvertUTF8toUTF16(baseLang.data(), baseLang.size()));
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -568,5 +595,9 @@ void Navigator::GetLanguages(nsTArray<nsString>& aLanguages) {
+   if (!mWindow || !mWindow->GetExtantDoc()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    PopulatePrismLanguagesFromProfile(*profile, aLanguages);
++    return;
++  }
+   GetAcceptLanguages(aLanguages);
+ }
+diff --git a/dom/workers/WorkerNavigator.cpp b/dom/workers/WorkerNavigator.cpp
+index 3000254..4000254
+--- a/dom/workers/WorkerNavigator.cpp
++++ b/dom/workers/WorkerNavigator.cpp
+@@ -24,4 +24,6 @@
+ #include "mozilla/dom/WorkerNavigator.h"
+ #include "mozilla/dom/WorkerPrivate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::dom {
+@@ -182,4 +184,20 @@ void WorkerNavigator::GetLanguages(nsTArray<nsString>& aLanguages) const {
+   WorkerPrivate* workerPrivate = GetCurrentThreadWorkerPrivate();
+   MOZ_ASSERT(workerPrivate);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    aLanguages.Clear();
++    std::string primary = profile->locale.empty() ? "en-US" : profile->locale;
++    for (char& ch : primary) {
++      if (ch == '_') {
++        ch = '-';
++      }
++    }
++    aLanguages.AppendElement(
++        NS_ConvertUTF8toUTF16(primary.data(), primary.size()));
++    const size_t dashPos = primary.find('-');
++    if (dashPos != std::string::npos && dashPos > 0) {
++      aLanguages.AppendElement(NS_ConvertUTF8toUTF16(primary.data(), dashPos));
++    }
++    return;
++  }
+   workerPrivate->GetAcceptLanguages(aLanguages);
+ }
+diff --git a/netwerk/protocol/http/nsHttpHandler.cpp b/netwerk/protocol/http/nsHttpHandler.cpp
+index 3000354..4000354
+--- a/netwerk/protocol/http/nsHttpHandler.cpp
++++ b/netwerk/protocol/http/nsHttpHandler.cpp
+@@ -42,4 +42,6 @@
+ #include "nsHttpHandler.h"
+ #include "nsHttpRequestHead.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::net {
+@@ -1490,3 +1492,20 @@ nsresult nsHttpHandler::SetAcceptLanguages() {
+   mAcceptLanguages.Truncate();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    std::string primary = profile->locale.empty() ? "en-US" : profile->locale;
++    for (char& ch : primary) {
++      if (ch == '_') {
++        ch = '-';
++      }
++    }
++    std::string header = primary;
++    const size_t dashPos = primary.find('-');
++    if (dashPos != std::string::npos && dashPos > 0) {
++      header.append(",");
++      header.append(primary.data(), dashPos);
++      header.append(";q=0.5");
++    }
++    mAcceptLanguages.Assign(header.data(), header.size());
++    return NS_OK;
++  }
+   return SetAcceptLanguagesInternal();
+ }

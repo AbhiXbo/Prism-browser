@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 428/430] blink/timing: coarsen EventTiming presentation latency and WindowPerformance event-timing duration under RFP
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/event_timing.cc b/third_party/blink/renderer/core/timing/event_timing.cc
+index a00042a..b00042a
+--- a/third_party/blink/renderer/core/timing/event_timing.cc
++++ b/third_party/blink/renderer/core/timing/event_timing.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/core/timing/event_timing.h"
+ #include "third_party/blink/renderer/core/timing/window_performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -74,6 +76,22 @@ EventTiming::EventTiming(base::TimeTicks processing_start,
+   if (!performance_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen event processing-start timestamp to an 8ms RFP quantum to
++      // prevent sub-millisecond input-latency hardware profiling.
++      constexpr double kRfpEventQuantumMs = 8.0;
++      const double origin_ms =
++          (processing_start - performance_->GetTimeOriginInternal())
++              .InMillisecondsF();
++      if (origin_ms > 0.0) {
++        const double quantized_ms =
++            std::floor(origin_ms / kRfpEventQuantumMs) * kRfpEventQuantumMs;
++        processing_start = performance_->GetTimeOriginInternal() +
++                           base::Milliseconds(quantized_ms);
++      }
++    }
++  }
+   processing_start_ = processing_start;
+   event_ = &event;
+ }
+diff --git a/third_party/blink/renderer/core/timing/window_performance.cc b/third_party/blink/renderer/core/timing/window_performance.cc
+index a00042b..b00042b
+--- a/third_party/blink/renderer/core/timing/window_performance.cc
++++ b/third_party/blink/renderer/core/timing/window_performance.cc
+@@ -24,4 +24,6 @@
+ #include "third_party/blink/renderer/core/timing/window_performance.h"
+ #include "third_party/blink/renderer/core/timing/performance_event_timing.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -612,9 +614,28 @@ void WindowPerformance::ReportEventTimings(
+     base::TimeTicks presentation_timestamp,
+     PerformanceEventTiming* entry) {
+   if (!entry) {
+     return;
+   }
++  base::TimeTicks effective_presentation = presentation_timestamp;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize EventTiming presentation timestamp to 16ms RFP display-frame
++      // boundaries so INP / event-timing deltas cannot resolve host refresh
++      // jitter or compositor scheduling cadence.
++      constexpr double kRfpPresentationQuantumMs = 16.0;
++      const double delta_ms =
++          (presentation_timestamp - GetTimeOriginInternal()).InMillisecondsF();
++      if (delta_ms > 0.0) {
++        const double coarsened_ms =
++            std::floor(delta_ms / kRfpPresentationQuantumMs) *
++            kRfpPresentationQuantumMs;
++        effective_presentation =
++            GetTimeOriginInternal() + base::Milliseconds(coarsened_ms);
++      }
++    }
++  }
+-  entry->SetDuration(
+-      MonotonicTimeToDOMHighResTimeStamp(presentation_timestamp) -
+-      entry->startTime());
++  const double raw_duration =
++      MonotonicTimeToDOMHighResTimeStamp(effective_presentation) -
++      entry->startTime();
++  entry->SetDuration(raw_duration > 0.0 ? raw_duration : 0.0);
+ }

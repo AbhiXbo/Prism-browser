@@ -1,0 +1,63 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 87/89] dom/canvas: enforce coherent ImageData colorSpace and Canvas2D readback color-space metadata per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ImageData.cpp b/dom/canvas/ImageData.cpp
+index 3000087..4000087 100644
+--- a/dom/canvas/ImageData.cpp
++++ b/dom/canvas/ImageData.cpp
+@@ -18,4 +18,20 @@
+ #include "mozilla/dom/ImageData.h"
+ #include "mozilla/dom/ImageDataBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++mozilla::dom::PredefinedColorSpace ResolvePrismImageDataColorSpace(
++    mozilla::dom::PredefinedColorSpace aRequested,
++    prism::OsFamily aOsFamily) {
++  if (aRequested == mozilla::dom::PredefinedColorSpace::Display_p3 &&
++      aOsFamily != prism::OsFamily::kMacOS &&
++      aOsFamily != prism::OsFamily::kIOS) {
++    return mozilla::dom::PredefinedColorSpace::Srgb;
++  }
++  return aRequested;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,6 +128,10 @@ already_AddRefed<ImageData> ImageData::Constructor(
+   PredefinedColorSpace colorSpace =
+       aSettings.mColorSpace.WasPassed() ? aSettings.mColorSpace.Value()
+                                         : PredefinedColorSpace::Srgb;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    colorSpace = ResolvePrismImageDataColorSpace(colorSpace,
++                                                 profile->os_family_enum);
++  }
+   RefPtr<ImageData> imageData = new ImageData(aSw, aSh, data, colorSpace);
+   return imageData.forget();
+ }
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000187..4000187 100644
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -66,4 +66,5 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/ImageData.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -5710,5 +5711,12 @@ already_AddRefed<ImageData> CanvasRenderingContext2D::GetImageData(
+   if (NS_WARN_IF(aError.Failed()) || !imageData) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (imageData->ColorSpace() == PredefinedColorSpace::Display_p3 &&
++        profile->os_family_enum != prism::OsFamily::kMacOS &&
++        profile->os_family_enum != prism::OsFamily::kIOS) {
++      imageData->SetColorSpace(PredefinedColorSpace::Srgb);
++    }
++  }
+   return imageData.forget();
+ }

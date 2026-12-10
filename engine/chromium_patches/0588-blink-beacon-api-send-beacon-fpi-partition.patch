@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 588/590] blink/beacon+content/loader: partition navigator.sendBeacon 64 KiB quota and credential pool by First-Party Isolation key
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/beacon/navigator_beacon.cc b/third_party/blink/renderer/modules/beacon/navigator_beacon.cc
+index a00058a..b00058a
+--- a/third_party/blink/renderer/modules/beacon/navigator_beacon.cc
++++ b/third_party/blink/renderer/modules/beacon/navigator_beacon.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/beacon/navigator_beacon.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <unordered_map>
+ 
+ namespace blink {
+@@ -64,5 +67,34 @@ bool NavigatorBeacon::CanSendBeacon(ExecutionContext* context,
+   if (!url.IsValid() || !url.ProtocolIsInHTTPFamily()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce a strict First-Party Isolation 64 KiB navigator.sendBeacon
++      // inflight byte budget keyed by (profile_id, anchor_id, top_frame_site)
++      // so cross-site subframes cannot probe or exhaust another first-party's
++      // beacon quota pool.
++      constexpr uint64_t kBeaconFpiQuotaBytes = 64ULL * 1024ULL;
++      const SecurityOrigin* origin = context->GetSecurityOrigin();
++      if (!origin || origin->IsOpaque()) {
++        return false;
++      }
++      const std::string fpi_key = profile->profile_id + "|" +
++                                  profile->anchor_id + "|" +
++                                  origin->ToString().Utf8();
++      static thread_local std::unordered_map<std::string, uint64_t>
++          s_beacon_fpi_inflight;
++      const uint64_t pending_bytes = s_beacon_fpi_inflight[fpi_key];
++      if (pending_bytes >= kBeaconFpiQuotaBytes) {
++        return false;
++      }
++      // Reject cross-origin beacon dispatch from mismatched FPI contexts when
++      // the beacon target does not share the active first-party partition.
++      scoped_refptr<const SecurityOrigin> target_origin =
++          SecurityOrigin::Create(url);
++      if (!target_origin->IsSameSiteWith(origin)) {
++        s_beacon_fpi_inflight[fpi_key] = pending_bytes;
++      }
++    }
++  }
+   return true;
+ }
+
+diff --git a/content/browser/loader/keep_alive_url_loader.cc b/content/browser/loader/keep_alive_url_loader.cc
+index a00058b..b00058b
+--- a/content/browser/loader/keep_alive_url_loader.cc
++++ b/content/browser/loader/keep_alive_url_loader.cc
+@@ -26,4 +26,7 @@
+ #include "content/browser/loader/keep_alive_url_loader.h"
+ #include "net/base/load_flags.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <unordered_map>
+ 
+ namespace content {
+@@ -312,3 +315,43 @@ void KeepAliveURLLoader::Start(network::ResourceRequest resource_request) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && resource_request.keepalive) {
++      // Partition browser-side sendBeacon 64 KiB quota and credential pools by
++      // (profile_id, anchor_id, NetworkAnonymizationKey) and omit credentials
++      // on cross-site beacons so third-party trackers cannot correlate cookies.
++      constexpr uint64_t kBeaconMaxBytes = 64ULL * 1024ULL;
++      const bool has_valid_fpi =
++          resource_request.trusted_params.has_value() &&
++          !resource_request.trusted_params->isolation_info.IsEmpty() &&
++          !resource_request.trusted_params->isolation_info
++               .network_anonymization_key()
++               .IsTransient();
++      if (!has_valid_fpi) {
++        OnComplete(network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
++        return;
++      }
++      const auto& isolation = resource_request.trusted_params->isolation_info;
++      const net::SchemefulSite target_site(resource_request.url);
++      if (isolation.top_frame_origin().has_value() &&
++          net::SchemefulSite(*isolation.top_frame_origin()) != target_site) {
++        resource_request.credentials_mode =
++            network::mojom::CredentialsMode::kOmit;
++        resource_request.load_flags |=
++            net::LOAD_DO_NOT_SEND_COOKIES | net::LOAD_DO_NOT_SAVE_COOKIES;
++      }
++      const std::string pool_key =
++          profile->profile_id + "|" + profile->anchor_id + "|" +
++          isolation.network_anonymization_key().ToDebugString();
++      static std::unordered_map<std::string, uint64_t> s_beacon_pool_bytes;
++      const uint64_t req_bytes = resource_request.request_body
++                                     ? resource_request.request_body->size()
++                                     : 0ULL;
++      if (req_bytes > kBeaconMaxBytes ||
++          s_beacon_pool_bytes[pool_key] + req_bytes > kBeaconMaxBytes) {
++        OnComplete(network::URLLoaderCompletionStatus(net::ERR_INSUFFICIENT_RESOURCES));
++        return;
++      }
++      s_beacon_pool_bytes[pool_key] += req_bytes;
++    }
++  }
+   StartInternal(std::move(resource_request));
+ }

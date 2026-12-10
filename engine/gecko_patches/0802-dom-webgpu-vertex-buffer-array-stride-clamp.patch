@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 802/805] dom/webgpu: clamp GPUAdapter required maxVertexBufferArrayStride and GPUDevice pipeline vertex buffer stride under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/Adapter.cpp b/dom/webgpu/Adapter.cpp
+index 3000802..4000802
+--- a/dom/webgpu/Adapter.cpp
++++ b/dom/webgpu/Adapter.cpp
+@@ -20,4 +20,35 @@
+ #include "Adapter.h"
+ #include "mozilla/dom/WebGPUBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismWebGpuVertexStrideAlign = 4u;
++constexpr uint32_t kPrismWebGpuMaxVertexBufferArrayStride = 2048u;
++
++[[nodiscard]] bool IsPrismWebGpuStrideClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ClampPrismVertexBufferArrayStrideLimit(
++    uint32_t aRequestedStride) noexcept {
++  if (aRequestedStride == 0u) {
++    return kPrismWebGpuMaxVertexBufferArrayStride;
++  }
++  const uint32_t bounded =
++      std::min(aRequestedStride, kPrismWebGpuMaxVertexBufferArrayStride);
++  const uint32_t aligned =
++      (bounded / kPrismWebGpuVertexStrideAlign) * kPrismWebGpuVertexStrideAlign;
++  return aligned < kPrismWebGpuVertexStrideAlign
++             ? kPrismWebGpuVertexStrideAlign
++             : aligned;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -188,5 +219,14 @@ already_AddRefed<dom::Promise> Adapter::RequestDevice(
+   if (!mValid) {
+     return nullptr;
+   }
++  if (IsPrismWebGpuStrideClampActive() &&
++      aDesc.mRequiredLimits.WasPassed()) {
++    for (auto& entry : aDesc.mRequiredLimits.Value().Entries()) {
++      if (entry.mKey.EqualsLiteral("maxVertexBufferArrayStride")) {
++        const uint32_t requested = static_cast<uint32_t>(entry.mValue);
++        entry.mValue = ClampPrismVertexBufferArrayStrideLimit(requested);
++      }
++    }
++  }
+   return RequestDeviceInternal(aDesc, aRv);
+ }
+diff --git a/dom/webgpu/Device.cpp b/dom/webgpu/Device.cpp
+index 3000802..4000802
+--- a/dom/webgpu/Device.cpp
++++ b/dom/webgpu/Device.cpp
+@@ -24,4 +24,28 @@
+ #include "Device.h"
+ #include "RenderPipeline.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismDeviceVertexStrideAlign = 4ull;
++constexpr uint64_t kPrismDeviceMaxVertexStride = 2048ull;
++
++[[nodiscard]] bool IsPrismDeviceVertexStrideGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsPrismVertexStrideWithinBounds(
++    uint64_t aArrayStride) noexcept {
++  if (aArrayStride > kPrismDeviceMaxVertexStride) {
++    return false;
++  }
++  return (aArrayStride % kPrismDeviceVertexStrideAlign) == 0ull;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -412,5 +436,15 @@ already_AddRefed<RenderPipeline> Device::CreateRenderPipeline(
+   if (!mValid) {
+     return nullptr;
+   }
++  if (IsPrismDeviceVertexStrideGuardActive()) {
++    for (const auto& bufferLayout : aDesc.mVertex.mBuffers) {
++      if (!bufferLayout.IsNull() &&
++          !IsPrismVertexStrideWithinBounds(bufferLayout.Value().mArrayStride)) {
++        InjectValidationError(
++            "Vertex buffer arrayStride exceeds Prism profile limit"_ns);
++        return nullptr;
++      }
++    }
++  }
+   return CreateRenderPipelineInternal(aDesc);
+ }

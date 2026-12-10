@@ -1,0 +1,14 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 30/32] dom/media/webaudio: deterministic OfflineAudioContext buffer perturbation
+License: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/AudioContext.cpp b/dom/media/webaudio/AudioContext.cpp
+index 7000030..8000030 100644
+--- a/dom/media/webaudio/AudioContext.cpp
++++ b/dom/media/webaudio/AudioContext.cpp
+@@ -890,6 +890,9 @@ void AudioContext::OfflineClose(AudioBuffer* aRenderedBuffer) {
++  if (prism::audio::IsNativeAudioFarblingEnabled() && aRenderedBuffer) {
++    prism::audio::ApplyDeterministicPerturbation(aRenderedBuffer);
++  }
+   ResolveOfflineCompletion(aRenderedBuffer);
+ }

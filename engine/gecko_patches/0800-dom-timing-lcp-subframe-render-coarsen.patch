@@ -1,0 +1,127 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 800/800] dom/performance + dom/base: coarsen LargestContentfulPaint subframe image/text render timestamps and Document subframe paint propagation under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/LargestContentfulPaint.cpp b/dom/performance/LargestContentfulPaint.cpp
+index 3000800..4000800
+--- a/dom/performance/LargestContentfulPaint.cpp
++++ b/dom/performance/LargestContentfulPaint.cpp
+@@ -22,4 +22,45 @@
+ #include "LargestContentfulPaint.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismLcpSubframeQuantumMs = 10.0;
++constexpr double kPrismLcpTopLevelQuantumMs = 2.0;
++
++[[nodiscard]] bool IsPrismLcpSubframeCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] DOMHighResTimeStamp CoarsenPrismLcpTimestamp(
++    DOMHighResTimeStamp aRawMs, bool aIsSubframe) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double quantum =
++      aIsSubframe ? kPrismLcpSubframeQuantumMs : kPrismLcpTopLevelQuantumMs;
++  const double bucketed = std::floor(aRawMs / quantum) * quantum;
++  return bucketed < 0.0 ? 0.0 : bucketed;
++}
++
++[[nodiscard]] DOMHighResTimeStamp ClampPrismSubframeRenderAfterLoad(
++    DOMHighResTimeStamp aRenderMs, DOMHighResTimeStamp aLoadMs,
++    bool aIsSubframe) noexcept {
++  const DOMHighResTimeStamp coarsenedRender =
++      CoarsenPrismLcpTimestamp(aRenderMs, aIsSubframe);
++  const DOMHighResTimeStamp coarsenedLoad =
++      CoarsenPrismLcpTimestamp(aLoadMs, aIsSubframe);
++  if (coarsenedRender == 0.0) {
++    return 0.0;
++  }
++  return std::max(coarsenedRender, coarsenedLoad);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -214,6 +255,15 @@ void LCPHelpers::FinalizeLCPEntryForImage(
+   if (!aDocument || !aRenderTime) {
+     return;
+   }
++  if (IsPrismLcpSubframeCoarsenActive()) {
++    const bool isSubframe = !aDocument->IsTopLevelContentDocument();
++    if (isSubframe) {
++      const DOMHighResTimeStamp loadMs = aLoadTime;
++      aLoadTime = CoarsenPrismLcpTimestamp(loadMs, true);
++      aRenderTime =
++          ClampPrismSubframeRenderAfterLoad(aRenderTime, aLoadTime, true);
++    }
++  }
+   aEntry->UpdateRenderTime(aRenderTime);
+   aEntry->UpdateLoadTime(aLoadTime);
+ }
+@@ -246,5 +296,11 @@ void LCPHelpers::FinalizeLCPEntryForText(
+   if (!aDocument || !aRenderTime) {
+     return;
+   }
++  if (IsPrismLcpSubframeCoarsenActive()) {
++    const bool isSubframe = !aDocument->IsTopLevelContentDocument();
++    if (isSubframe) {
++      aRenderTime = CoarsenPrismLcpTimestamp(aRenderTime, true);
++    }
++  }
+   aEntry->UpdateRenderTime(aRenderTime);
+ }
+diff --git a/dom/base/Document.cpp b/dom/base/Document.cpp
+index 3000800..4000800
+--- a/dom/base/Document.cpp
++++ b/dom/base/Document.cpp
+@@ -34,4 +34,30 @@
+ #include "mozilla/dom/Document.h"
+ #include "mozilla/dom/LargestContentfulPaint.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismDocSubframeLcpQuantumMs = 10.0;
++
++[[nodiscard]] bool IsPrismDocLcpSubframeGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] DOMHighResTimeStamp QuantizePrismDocSubframeRenderMs(
++    DOMHighResTimeStamp aRawMs) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double snapped =
++      std::floor(aRawMs / kPrismDocSubframeLcpQuantumMs) *
++      kPrismDocSubframeLcpQuantumMs;
++  return snapped < 0.0 ? 0.0 : snapped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -14820,5 +14846,8 @@ void Document::ProcessLargestContentfulPaint(
+   if (!mLargestContentfulPaint) {
+     return;
+   }
++  if (IsPrismDocLcpSubframeGuardActive() && !IsTopLevelContentDocument()) {
++    aRenderTimeMs = QuantizePrismDocSubframeRenderMs(aRenderTimeMs);
++  }
+   mLargestContentfulPaint->QueueEntryIfEligible(aRenderTimeMs);
+ }

@@ -1,0 +1,88 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 229/230] blink/webaudio: enforce deterministic profile coherence in AudioContext AnalyserNode getFloatFrequencyData
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webaudio/analyser_node.cc b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
+index a0001be..b0001be 100644
+--- a/third_party/blink/renderer/modules/webaudio/analyser_node.cc
++++ b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
+@@ -26,4 +26,9 @@
+ #include "third_party/blink/renderer/modules/webaudio/analyser_node.h"
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <span>
+ 
+ namespace blink {
+@@ -162,3 +167,31 @@ void AnalyserNode::getFloatFrequencyData(NotShared<DOMFloat32Array> array) {
+   GetAnalyserHandler().GetFloatFrequencyData(array.Get(),
+                                              context()->currentTime());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (array && array->length() > 0) {
++      std::string origin_str = profile->profile_id;
++      if (auto* ctx = GetExecutionContext(); ctx && ctx->GetSecurityOrigin()) {
++        origin_str = ctx->GetSecurityOrigin()->ToString().Utf8();
++      }
++      const std::uint64_t seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->audio_seed, prism::seed_domain::kWebAudio,
++              0x46465431ULL);
++      prism::audio::FarbleContext fctx{
++          .profile_seed = seed,
++          .origin = origin_str,
++          .sample_rate = static_cast<double>(context()->sampleRate()),
++          .channel_index = 0u,
++      };
++      const float min_db = static_cast<float>(minDecibels());
++      const float max_db = static_cast<float>(maxDecibels());
++      std::span<float> bins(array->Data(), array->length());
++      prism::audio::AudioFarbler farbler;
++      farbler.FarbleFloatFrequencyData(bins, fctx, min_db, max_db);
++      for (float& bin : bins) {
++        if (std::isfinite(bin)) {
++          bin = std::clamp(bin, min_db, max_db);
++        }
++      }
++    }
++  }
+ }
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+index a0001bf..b0001bf 100644
+--- a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+@@ -30,4 +30,8 @@
+ #include "third_party/blink/renderer/modules/webaudio/realtime_analyser.h"
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <span>
+ 
+ namespace blink {
+@@ -194,6 +198,24 @@ void RealtimeAnalyser::GetFloatFrequencyData(
+   for (unsigned i = 0; i < len; ++i) {
+     const float linear_value = source[i];
+     const double db_mag = audio_utilities::LinearToDecibels(linear_value);
+     destination[i] = static_cast<float>(db_mag);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (len > 0u) {
++      const std::uint64_t seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->audio_seed, prism::seed_domain::kWebAudio,
++              0x46465431ULL);
++      prism::audio::FarbleContext fctx{
++          .profile_seed = seed,
++          .origin = profile->profile_id,
++          .sample_rate = static_cast<double>(sample_rate_),
++          .channel_index = 0u,
++      };
++      prism::audio::AudioFarbler farbler;
++      farbler.FarbleFloatFrequencyData(
++          std::span<float>(destination, len), fctx,
++          static_cast<float>(min_decibels_), static_cast<float>(max_decibels_));
++    }
++  }
+ }

@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 608/610] v8/wasm: clamp WebAssembly tail-call stack depth and coarsen stack-overflow trap timing to Prism hardware anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/execution/stack-guard.cc b/v8/src/execution/stack-guard.cc
+index a00060a..b00060a
+--- a/v8/src/execution/stack-guard.cc
++++ b/v8/src/execution/stack-guard.cc
+@@ -16,4 +16,7 @@
+ #include "src/execution/stack-guard.h"
+ #include "src/execution/isolate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstddef>
+ 
+ namespace v8::internal {
+@@ -112,5 +115,24 @@ void StackGuard::InitThread(const ExecutionAccess& lock) {
+   uintptr_t limit =
+       base::Stack::GetStackStart() - v8_flags.stack_size * KB;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp the effective Wasm/JS stack depth budget to a deterministic
++      // anchor-aligned ceiling so WebAssembly return_call / return_call_indirect
++      // tail-call recursion probes cannot infer host OS default stack size or
++      // native frame-slot layout.
++      const bool is_mobile_anchor =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::size_t anchored_stack_kb = is_mobile_anchor ? 512 : 984;
++      const std::size_t clamped_kb =
++          std::min(static_cast<std::size_t>(v8_flags.stack_size),
++                   anchored_stack_kb);
++      const uintptr_t stack_start = base::Stack::GetStackStart();
++      if (stack_start > clamped_kb * KB) {
++        limit = stack_start - clamped_kb * KB;
++      }
++    }
++  }
+   thread_local_.set_jslimit(limit);
+   thread_local_.set_climit(limit);
+ }
+
+diff --git a/v8/src/runtime/runtime-wasm.cc b/v8/src/runtime/runtime-wasm.cc
+index a00060b..b00060b
+--- a/v8/src/runtime/runtime-wasm.cc
++++ b/v8/src/runtime/runtime-wasm.cc
+@@ -24,4 +24,8 @@
+ #include "src/runtime/runtime-utils.h"
+ #include "src/wasm/wasm-engine.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <chrono>
++#include <cstdint>
++#include <thread>
+ 
+ namespace v8::internal {
+@@ -318,5 +322,25 @@ RUNTIME_FUNCTION(Runtime_ThrowWasmStackOverflow) {
+   SealHandleScope shs(isolate);
+   DCHECK_EQ(0, args.length());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen WebAssembly stack-overflow trap delivery onto a deterministic
++      // 1 ms epoch boundary so high-resolution tail-call / call-stack depth
++      // timing side channels cannot distinguish host CPU speed or turbo state.
++      constexpr std::int64_t kTrapQuantumUs = 1000;
++      const auto now = std::chrono::steady_clock::now();
++      const auto elapsed_us =
++          std::chrono::duration_cast<std::chrono::microseconds>(
++              now.time_since_epoch())
++              .count();
++      const std::int64_t rem = elapsed_us % kTrapQuantumUs;
++      if (rem > 0) {
++        const std::int64_t wait_us = kTrapQuantumUs - rem;
++        if (wait_us > 0 && wait_us <= kTrapQuantumUs) {
++          std::this_thread::sleep_for(std::chrono::microseconds(wait_us));
++        }
++      }
++    }
++  }
+   return isolate->Throw(*isolate->factory()->NewRangeError(
+       MessageTemplate::kWasmTrapStackOverflow));
+ }

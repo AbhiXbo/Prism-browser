@@ -1,0 +1,113 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 358/360] dom/media/eme: enforce open ClearKey media key-system capability coherence guard
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/eme/MediaKeySystemAccessManager.cpp b/dom/media/eme/MediaKeySystemAccessManager.cpp
+index 3000358..4000358
+--- a/dom/media/eme/MediaKeySystemAccessManager.cpp
++++ b/dom/media/eme/MediaKeySystemAccessManager.cpp
+@@ -26,4 +26,26 @@
+ #include "mozilla/dom/MediaKeySystemAccessManager.h"
+ #include "mozilla/dom/MediaKeySystemAccess.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++constexpr std::string_view kW3cClearKeySystem = "org.w3.clearkey";
++
++bool IsPrismPermittedOpenKeySystem(std::string_view aKeySystem) noexcept {
++  return aKeySystem == kW3cClearKeySystem;
++}
++
++bool IsPrismAllowedClearKeyCodec(std::string_view aContentType) noexcept {
++  if (aContentType.empty()) {
++    return false;
++  }
++  return aContentType.starts_with("video/webm") ||
++         aContentType.starts_with("audio/webm") ||
++         aContentType.starts_with("video/mp4") ||
++         aContentType.starts_with("audio/mp4");
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -162,8 +184,40 @@ void MediaKeySystemAccessManager::Request(
+     Promise* aPromise,
+     const nsAString& aKeySystem,
+     const Sequence<MediaKeySystemConfiguration>& aConfigs) {
+   if (!aPromise) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    NS_ConvertUTF16toUTF8 utf8KeySystem(aKeySystem);
++    const std::string_view keySystemView(utf8KeySystem.BeginReading(),
++                                         utf8KeySystem.Length());
++    if (!IsPrismPermittedOpenKeySystem(keySystemView)) {
++      aPromise->MaybeRejectWithNotSupportedError(
++          "Requested key system is not available under active profile policy");
++      return;
++    }
++    bool hasOpenCapability = false;
++    for (const auto& cfg : aConfigs) {
++      for (const auto& cap : cfg.mVideoCapabilities) {
++        NS_ConvertUTF16toUTF8 mime(cap.mContentType);
++        if (IsPrismAllowedClearKeyCodec(
++                std::string_view(mime.BeginReading(), mime.Length()))) {
++          hasOpenCapability = true;
++        }
++      }
++      for (const auto& cap : cfg.mAudioCapabilities) {
++        NS_ConvertUTF16toUTF8 mime(cap.mContentType);
++        if (IsPrismAllowedClearKeyCodec(
++                std::string_view(mime.BeginReading(), mime.Length()))) {
++          hasOpenCapability = true;
++        }
++      }
++    }
++    if (!hasOpenCapability && !aConfigs.IsEmpty()) {
++      aPromise->MaybeRejectWithNotSupportedError(
++          "No open ClearKey media capability matched active profile");
++      return;
++    }
++  }
+   RequestInternal(aPromise, aKeySystem, aConfigs);
+ }
+diff --git a/dom/media/eme/KeySystemConfig.cpp b/dom/media/eme/KeySystemConfig.cpp
+index 3000458..4000458
+--- a/dom/media/eme/KeySystemConfig.cpp
++++ b/dom/media/eme/KeySystemConfig.cpp
+@@ -22,4 +22,6 @@
+ #include "KeySystemConfig.h"
+ #include "mozilla/EMEUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace mozilla {
+@@ -118,6 +120,24 @@ bool KeySystemConfig::CreateKeySystemConfig(
+     const nsAString& aKeySystem, KeySystemConfig& aOutConfig) {
+   if (aKeySystem.IsEmpty()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    NS_ConvertUTF16toUTF8 utf8KeySystem(aKeySystem);
++    const std::string_view keySystemView(utf8KeySystem.BeginReading(),
++                                         utf8KeySystem.Length());
++    if (keySystemView != "org.w3.clearkey") {
++      return false;
++    }
++    aOutConfig.mKeySystem = aKeySystem;
++    aOutConfig.mInitDataTypes.Clear();
++    aOutConfig.mInitDataTypes.AppendElement(u"keyids"_ns);
++    aOutConfig.mInitDataTypes.AppendElement(u"webm"_ns);
++    aOutConfig.mInitDataTypes.AppendElement(u"cenc"_ns);
++    aOutConfig.mPersistentState = Requirement::NotAllowed;
++    aOutConfig.mDistinctiveIdentifier = Requirement::NotAllowed;
++    aOutConfig.mSessionTypes.Clear();
++    aOutConfig.mSessionTypes.AppendElement(u"temporary"_ns);
++    return true;
++  }
+   return PopulateDefaultKeySystemConfig(aKeySystem, aOutConfig);
+ }

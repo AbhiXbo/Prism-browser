@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 220/220] blink/shapedetection+services: enforce BarcodeDetector getSupportedFormats profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/shapedetection/barcode_detector.cc b/third_party/blink/renderer/modules/shapedetection/barcode_detector.cc
+index a0001ac..b0001ac 100644
+--- a/third_party/blink/renderer/modules/shapedetection/barcode_detector.cc
++++ b/third_party/blink/renderer/modules/shapedetection/barcode_detector.cc
+@@ -14,4 +14,6 @@
+ #include "third_party/blink/renderer/modules/shapedetection/barcode_detector.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <vector>
+ 
+ namespace blink {
+@@ -82,5 +84,23 @@ ScriptPromise<IDLSequence<V8BarcodeFormat>> BarcodeDetector::getSupportedFormats
+     ScriptState* script_state) {
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<V8BarcodeFormat>>>(
+           script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    Vector<V8BarcodeFormat> formats;
++    const bool has_platform_vision_backend =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (has_platform_vision_backend) {
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kAztec));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kCode128));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kCode39));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kCode93));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kEan13));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kEan8));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kItf));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kPdf417));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kQrCode));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kUpcA));
++      formats.push_back(V8BarcodeFormat(V8BarcodeFormat::Enum::kUpcE));
++    }
++    resolver->Resolve(formats);
++    return resolver->Promise();
++  }
+   auto promise = resolver->Promise();
+diff --git a/services/shape_detection/barcode_detection_provider_impl.cc b/services/shape_detection/barcode_detection_provider_impl.cc
+index a0001ad..b0001ad 100644
+--- a/services/shape_detection/barcode_detection_provider_impl.cc
++++ b/services/shape_detection/barcode_detection_provider_impl.cc
+@@ -12,4 +12,6 @@
+ #include "services/shape_detection/barcode_detection_provider_impl.h"
+ #include "services/shape_detection/public/mojom/barcodedetection_provider.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <vector>
+ 
+ namespace shape_detection {
+@@ -44,5 +46,24 @@ void BarcodeDetectionProviderImpl::EnumerateSupportedFormats(
+     EnumerateSupportedFormatsCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    std::vector<mojom::BarcodeFormat> formats;
++    const bool has_platform_vision_backend =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (has_platform_vision_backend) {
++      formats = {
++          mojom::BarcodeFormat::AZTEC,
++          mojom::BarcodeFormat::CODE_128,
++          mojom::BarcodeFormat::CODE_39,
++          mojom::BarcodeFormat::CODE_93,
++          mojom::BarcodeFormat::EAN_13,
++          mojom::BarcodeFormat::EAN_8,
++          mojom::BarcodeFormat::ITF,
++          mojom::BarcodeFormat::PDF417,
++          mojom::BarcodeFormat::QR_CODE,
++          mojom::BarcodeFormat::UPC_A,
++          mojom::BarcodeFormat::UPC_E,
++      };
++    }
++    std::move(callback).Run(std::move(formats));
++    return;
++  }
+   std::move(callback).Run({});
+ }

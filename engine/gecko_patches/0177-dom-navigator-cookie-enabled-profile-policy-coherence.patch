@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 177/180] dom/base + netwerk/cookie: enforce Navigator::CookieEnabled profile-scoped cookie policy coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000177..4000177
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,29 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "nsICookieManager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismCookiePartitionScope(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& scope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : scope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString key("prism_cookie_");
++  key.Append(sanitized);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -718,5 +743,15 @@ bool Navigator::CookieEnabled() {
+   if (!mWindow || !mWindow->GetExtantDoc()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    Document* doc = mWindow->GetExtantDoc();
++    nsICookieJarSettings* jar = doc->CookieJarSettings();
++    if (!jar) {
++      return false;
++    }
++    const nsAutoCString partitionScope =
++        BuildPrismCookiePartitionScope(*profile);
++    return EvaluatePrismCookiePolicyForScope(jar, partitionScope);
++  }
+   return CookieEnabledInternal();
+ }
+diff --git a/netwerk/cookie/CookieServiceChild.cpp b/netwerk/cookie/CookieServiceChild.cpp
+index 3000277..4000277
+--- a/netwerk/cookie/CookieServiceChild.cpp
++++ b/netwerk/cookie/CookieServiceChild.cpp
+@@ -30,4 +30,6 @@
+ #include "CookieServiceChild.h"
+ #include "CookieCommons.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::net {
+@@ -392,6 +394,26 @@ nsresult CookieServiceChild::GetCookieStringFromDocument(
+     Document* aDocument, nsACString& aCookieString) {
+   if (!aDocument) {
+     return NS_ERROR_NULL_POINTER;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    nsAutoCString sanitized;
++    for (const char ch : scope) {
++      if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++          (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++        sanitized.Append(ch);
++      }
++    }
++    if (sanitized.IsEmpty()) {
++      sanitized.AssignLiteral("default");
++    }
++    nsAutoCString expectedScope("prism_cookie_");
++    expectedScope.Append(sanitized);
++    if (!IsCookiePolicyEnabledForPrismScope(aDocument, expectedScope)) {
++      aCookieString.Truncate();
++      return NS_OK;
++    }
++  }
+   return GetCookieStringFromDocumentInternal(aDocument, aCookieString);
+ }

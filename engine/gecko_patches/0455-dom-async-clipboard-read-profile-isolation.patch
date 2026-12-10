@@ -1,0 +1,125 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 455/455] dom/events + widget: isolate async ClipboardItem reads and nsClipboardProxy flavor probes per active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/events/ClipboardItem.cpp b/dom/events/ClipboardItem.cpp
+index 3000455..4000455
+--- a/dom/events/ClipboardItem.cpp
++++ b/dom/events/ClipboardItem.cpp
+@@ -22,4 +22,32 @@
+ #include "mozilla/dom/ClipboardItem.h"
+ #include "mozilla/dom/Promise.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
++
++namespace {
++
++constexpr uint64_t kPrismClipboardItemDomain = 0x505249534D434954ULL;
++
++[[nodiscard]] uint64_t ActivePrismClipboardProfileTag() noexcept {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile) {
++    return 0ULL;
++  }
++  const std::string& scopeId =
++      !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++  if (scopeId.empty()) {
++    return 0ULL;
++  }
++  uint64_t hash = 14695981039346656037ULL;
++  for (unsigned char ch : scopeId) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  return prism::PrismProfileLoader::DeriveSubsystemSeed(
++      hash, kPrismClipboardItemDomain, 455ULL);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -118,5 +146,10 @@ void ClipboardItem::GetTypes(nsTArray<nsString>& aTypes) const {
+   aTypes.Clear();
++  const uint64_t activeTag = ActivePrismClipboardProfileTag();
++  if (activeTag != 0ULL && mPrismProfileTag != 0ULL &&
++      mPrismProfileTag != activeTag) {
++    return;
++  }
+   for (const auto& entry : mItems) {
+     aTypes.AppendElement(entry->Type());
+   }
+ }
+@@ -154,7 +187,14 @@ already_AddRefed<Promise> ClipboardItem::GetType(const nsAString& aType,
+                                                  ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  const uint64_t activeTag = ActivePrismClipboardProfileTag();
++  if (activeTag != 0ULL && mPrismProfileTag != 0ULL &&
++      mPrismProfileTag != activeTag) {
++    p->MaybeRejectWithNotAllowedError(
++        "Clipboard item belongs to a different Prism profile partition.");
++    return p.forget();
++  }
+   return ResolveClipboardItemType(p.forget(), aType, aRv);
+ }
+diff --git a/widget/nsClipboardProxy.cpp b/widget/nsClipboardProxy.cpp
+index 3000555..4000555
+--- a/widget/nsClipboardProxy.cpp
++++ b/widget/nsClipboardProxy.cpp
+@@ -20,4 +20,26 @@
+ #include "nsClipboardProxy.h"
+ #include "mozilla/dom/ContentChild.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
++
++namespace {
++
++[[nodiscard]] uint64_t ComputeActiveClipboardProxyProfileHash() noexcept {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile) {
++    return 0ULL;
++  }
++  const std::string& scopeId =
++      !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++  uint64_t hash = 14695981039346656037ULL;
++  for (unsigned char ch : scopeId) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  return scopeId.empty() ? 0ULL : hash;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -142,7 +164,13 @@ NS_IMETHODIMP nsClipboardProxy::AsyncGetData(
+     const nsTArray<nsCString>& aFlavorList, int32_t aWhichClipboard,
+     nsIAsyncGetClipboardDataCallback* aCallback) {
+   if (!aCallback) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  const uint64_t activeHash = ComputeActiveClipboardProxyProfileHash();
++  if (activeHash != 0ULL && mLastOwnerProfileHash != 0ULL &&
++      mLastOwnerProfileHash != activeHash) {
++    aCallback->OnError(NS_ERROR_DOM_NOT_ALLOWED_ERR);
++    return NS_OK;
++  }
+   return DispatchAsyncGetDataIpc(aFlavorList, aWhichClipboard, aCallback);
+ }
+@@ -204,5 +232,11 @@ NS_IMETHODIMP nsClipboardProxy::HasDataMatchingFlavors(
+     const nsTArray<nsCString>& aFlavorList, int32_t aWhichClipboard,
+     bool* aHasData) {
+   NS_ENSURE_ARG_POINTER(aHasData);
++  const uint64_t activeHash = ComputeActiveClipboardProxyProfileHash();
++  if (activeHash != 0ULL && mLastOwnerProfileHash != 0ULL &&
++      mLastOwnerProfileHash != activeHash) {
++    *aHasData = false;
++    return NS_OK;
++  }
+   return QueryClipboardFlavorsIpc(aFlavorList, aWhichClipboard, aHasData);
+ }

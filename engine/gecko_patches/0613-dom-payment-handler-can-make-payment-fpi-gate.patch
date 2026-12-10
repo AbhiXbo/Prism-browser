@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 613/615] dom/payments: enforce strict First-Party Isolation gate on Payment Handler canMakePayment cross-site probes
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/payments/PaymentHandlerManager.cpp b/dom/payments/PaymentHandlerManager.cpp
+index 3000613..4000613
+--- a/dom/payments/PaymentHandlerManager.cpp
++++ b/dom/payments/PaymentHandlerManager.cpp
+@@ -20,4 +20,43 @@
+ #include "PaymentHandlerManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "nsIPrincipal.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismPaymentHandlerFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool HasStrictPaymentFpiPartition(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++[[nodiscard]] bool IsCrossSitePaymentHandlerProbe(
++    nsIPrincipal* aRequestPrincipal,
++    nsIPrincipal* aHandlerPrincipal) noexcept {
++  if (!aRequestPrincipal || !aHandlerPrincipal) {
++    return true;
++  }
++  nsAutoCString requestSite;
++  nsAutoCString handlerSite;
++  if (NS_FAILED(aRequestPrincipal->GetBaseDomain(requestSite)) ||
++      NS_FAILED(aHandlerPrincipal->GetBaseDomain(handlerSite))) {
++    return true;
++  }
++  if (requestSite.IsEmpty() || handlerSite.IsEmpty() ||
++      requestSite != handlerSite) {
++    return true;
++  }
++  return aRequestPrincipal->OriginAttributesRef() !=
++         aHandlerPrincipal->OriginAttributesRef();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -164,7 +203,13 @@ nsresult PaymentHandlerManager::DispatchCanMakePaymentEvent(
+     const nsAString& aRequestId,
+     const OriginAttributes& aOriginAttributes,
+     nsIPrincipal* aRequestPrincipal,
+     nsIPrincipal* aHandlerPrincipal) {
++  if (IsPrismPaymentHandlerFpiActive()) {
++    if (!HasStrictPaymentFpiPartition(aOriginAttributes) ||
++        IsCrossSitePaymentHandlerProbe(aRequestPrincipal, aHandlerPrincipal)) {
++      return ResolveCanMakePaymentFalse(aRequestId);
++    }
++  }
+   return DispatchCanMakePaymentEventInternal(
+       aRequestId, aOriginAttributes, aRequestPrincipal, aHandlerPrincipal);
+ }
+diff --git a/dom/payments/PaymentRequestUtils.cpp b/dom/payments/PaymentRequestUtils.cpp
+index 3000713..4000713
+--- a/dom/payments/PaymentRequestUtils.cpp
++++ b/dom/payments/PaymentRequestUtils.cpp
+@@ -18,4 +18,24 @@
+ #include "PaymentRequestUtils.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldEnforceStrictPaymentPartitionMatch(
++    const mozilla::OriginAttributes& aTopLevelOA,
++    const mozilla::OriginAttributes& aSubframeOA) noexcept {
++  const bool hasTopFpi = !aTopLevelOA.mFirstPartyDomain.IsEmpty() ||
++                         !aTopLevelOA.mPartitionKey.IsEmpty();
++  const bool hasSubFpi = !aSubframeOA.mFirstPartyDomain.IsEmpty() ||
++                         !aSubframeOA.mPartitionKey.IsEmpty();
++  if (!hasTopFpi || !hasSubFpi) {
++    return false;
++  }
++  return aTopLevelOA.mFirstPartyDomain == aSubframeOA.mFirstPartyDomain &&
++         aTopLevelOA.mPartitionKey == aSubframeOA.mPartitionKey &&
++         aTopLevelOA.mPrivateBrowsingId == aSubframeOA.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -142,4 +162,9 @@ bool PaymentRequestUtils::IsCanMakePaymentAllowedForPartition(
+     const OriginAttributes& aTopLevelOA,
+     const OriginAttributes& aSubframeOA) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return ShouldEnforceStrictPaymentPartitionMatch(aTopLevelOA, aSubframeOA);
++    }
++  }
+   return aTopLevelOA.mPrivateBrowsingId == aSubframeOA.mPrivateBrowsingId;
+ }

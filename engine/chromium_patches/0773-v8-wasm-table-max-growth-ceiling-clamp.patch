@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 773/775] v8/wasm: clamp WebAssembly.Table maximum growth ceiling and constructor descriptor bounds to profile-anchored caps
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/wasm/wasm-objects.cc b/v8/src/wasm/wasm-objects.cc
+index a000775..b000775
+--- a/v8/src/wasm/wasm-objects.cc
++++ b/v8/src/wasm/wasm-objects.cc
+@@ -28,4 +28,8 @@
+ #include "src/wasm/wasm-objects.h"
+ #include "src/wasm/wasm-limits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <limits>
+ 
+ namespace v8::internal {
+@@ -412,9 +416,24 @@ int WasmTableObject::Grow(Isolate* isolate,
+   uint32_t old_size = table->current_length();
+   uint32_t max_size = std::min(v8_flags.wasm_max_table_size.value(),
+                                wasm::kV8MaxWasmTableSize);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor the runtime WebAssembly.Table growth ceiling to the active
++      // Prism profile class (mobile vs desktop) so repeated table.grow calls
++      // cannot probe host physical memory limits or platform flag overrides.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint32_t profile_table_cap = is_mobile ? 65536u : 262144u;
++      max_size = std::min(max_size, profile_table_cap);
++      if (count > max_size || old_size > max_size - count) {
++        return -1;
++      }
++    }
++  }
+   if (table->maximum_length().has_value()) {
+     max_size = std::min(max_size, table->maximum_length().value());
+   }
+   if (count > max_size - old_size) {
+     return -1;
+   }
+
+diff --git a/v8/src/wasm/wasm-js.cc b/v8/src/wasm/wasm-js.cc
+index a000776..b000776
+--- a/v8/src/wasm/wasm-js.cc
++++ b/v8/src/wasm/wasm-js.cc
+@@ -30,4 +30,7 @@
+ #include "src/wasm/wasm-js.h"
+ #include "src/wasm/wasm-limits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace v8::internal::wasm {
+@@ -1614,5 +1617,22 @@ void WebAssemblyTableImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   uint64_t maximum = kV8MaxWasmTableSize;
+   bool has_maximum = false;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce the same profile-anchored table element ceiling during
++      // WebAssembly.Table construction so initial/maximum descriptor bounds
++      // agree with WasmTableObject::Grow across desktop and mobile profiles.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint64_t profile_table_cap = is_mobile ? 65536ULL : 262144ULL;
++      if (initial > profile_table_cap) {
++        thrower.RangeError(
++            "WebAssembly.Table(): initial size exceeds profile ceiling");
++        return;
++      }
++      maximum = std::min(maximum, profile_table_cap);
++    }
++  }
+   if (GetOptionalIndexProperty(isolate, &thrower, descriptor, "maximum",
+                                &maximum, &has_maximum, maximum)) {
+     return;

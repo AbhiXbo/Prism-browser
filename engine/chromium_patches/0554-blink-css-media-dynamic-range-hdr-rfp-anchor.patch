@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 554/555] blink/css: enforce RFP dynamic-range and video-dynamic-range HDR media query anchor coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a000557..b000557
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -184,2 +185,10 @@ display::mojom::blink::DynamicRange MediaValuesCached::GetDynamicRange() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor cached dynamic-range snapshots to SDR (standard) so HDR host
++      // displays cannot diverge from dynamic CSS media queries during preload
++      // scanning or off-main-thread stylesheet evaluation.
++      return display::mojom::blink::DynamicRange::kStandard;
++    }
++  }
+   return data_.dynamic_range;
+ }
+
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index a000558..b000558
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -22,4 +22,5 @@
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -264,4 +265,11 @@ display::mojom::blink::DynamicRange MediaValues::CalculateDynamicRange(
+     LocalFrame* frame) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Return SDR standard dynamic range before inspecting host ScreenInfo
++      // HDR luminance headroom so all frames share one coherent RFP anchor.
++      return display::mojom::blink::DynamicRange::kStandard;
++    }
++  }
+   if (!frame || !frame->GetPage()) {
+     return display::mojom::blink::DynamicRange::kStandard;
+   }
+
+diff --git a/third_party/blink/renderer/core/css/media_query_evaluator.cc b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+index a000559..b000559
+--- a/third_party/blink/renderer/core/css/media_query_evaluator.cc
++++ b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
+ #include "third_party/blink/renderer/core/css/media_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -862,5 +863,25 @@ bool DynamicRangeMediaFeatureEval(const MediaQueryExpValue& value,
+                                   MediaFeaturePrefix op,
+                                   const MediaValues& media_values) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor CSS dynamic-range queries to SDR standard under active RFP
++      // profiles so (dynamic-range: high) cannot fingerprint HDR panels.
++      if (!value.IsValid()) {
++        return true;
++      }
++      if (!value.IsId()) {
++        return false;
++      }
++      switch (value.Id()) {
++        case CSSValueID::kStandard:
++          return true;
++        case CSSValueID::kHigh:
++          return false;
++        default:
++          return false;
++      }
++    }
++  }
+   if (!value.IsValid()) {
+     return true;
+   }
+@@ -894,5 +915,25 @@ bool VideoDynamicRangeMediaFeatureEval(const MediaQueryExpValue& value,
+                                        MediaFeaturePrefix op,
+                                        const MediaValues& media_values) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Align video-dynamic-range queries with dynamic-range SDR anchoring so
++      // HDR video overlay pipelines do not contradict CSS dynamic-range.
++      if (!value.IsValid()) {
++        return true;
++      }
++      if (!value.IsId()) {
++        return false;
++      }
++      switch (value.Id()) {
++        case CSSValueID::kStandard:
++          return true;
++        case CSSValueID::kHigh:
++          return false;
++        default:
++          return false;
++      }
++    }
++  }
+   if (!value.IsValid()) {
+     return true;
+   }

@@ -1,0 +1,131 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 543/545] blink/background_sync+content: gate Periodic Background Sync registrations by active Prism profile and FPI partition
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/background_sync/periodic_sync_manager.cc b/third_party/blink/renderer/modules/background_sync/periodic_sync_manager.cc
+index a000545..b000545
+--- a/third_party/blink/renderer/modules/background_sync/periodic_sync_manager.cc
++++ b/third_party/blink/renderer/modules/background_sync/periodic_sync_manager.cc
+@@ -16,4 +16,8 @@
+ #include "third_party/blink/renderer/modules/background_sync/periodic_sync_manager.h"
+ #include "third_party/blink/renderer/modules/service_worker/service_worker_registration.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string>
+ 
+ namespace blink {
+@@ -46,11 +50,37 @@ ScriptPromise<IDLUndefined> PeriodicSyncManager::registerFunction(
+     const String& tag,
+     const BackgroundSyncOptions* options,
+     ExceptionState& exception_state) {
++  String scoped_tag = tag;
++  int64_t effective_min_interval =
++      options ? static_cast<int64_t>(options->minInterval()) : 0;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      ExecutionContext* context = ExecutionContext::From(script_state);
++      const SecurityOrigin* origin =
++          context ? context->GetSecurityOrigin() : nullptr;
++      if (!context || !origin || origin->IsOpaque() ||
++          !context->GetStorageKey().IsFirstPartyContext()) {
++        exception_state.ThrowDOMException(
++            DOMExceptionCode::kNotAllowedError,
++            "Periodic Background Sync is blocked outside first-party Prism FPI context.");
++        return EmptyPromise();
++      }
++      // Enforce deterministic 24-hour minimum interval floor and profile-scoped
++      // tag namespace to prevent periodic wakeup fingerprinting or tracking.
++      constexpr int64_t kPrismMinPeriodicIntervalMs = 24LL * 60 * 60 * 1000;
++      effective_min_interval =
++          std::max(effective_min_interval, kPrismMinPeriodicIntervalMs);
++      const std::string prefix =
++          "prism:" + profile->profile_id + ":" + profile->anchor_id + ":";
++      scoped_tag = String::FromUTF8(prefix) + tag;
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+   auto promise = resolver->Promise();
+-  GetBackgroundSyncServiceRemote()->Register(
+-      mojom::blink::SyncRegistrationOptions::New(tag, options->minInterval()),
++  GetBackgroundSyncServiceRemote()->Register(
++      mojom::blink::SyncRegistrationOptions::New(scoped_tag,
++                                                 effective_min_interval),
+       registration_->RegistrationId(),
+       WTF::BindOnce(&PeriodicSyncManager::RegisterCallback,
+                     WrapPersistent(this), WrapPersistent(resolver)));
+@@ -84,4 +114,20 @@ ScriptPromise<IDLSequence<IDLString>> PeriodicSyncManager::getTags(
+     ScriptState* script_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      ExecutionContext* context = ExecutionContext::From(script_state);
++      const SecurityOrigin* origin =
++          context ? context->GetSecurityOrigin() : nullptr;
++      if (!context || !origin || origin->IsOpaque() ||
++          !context->GetStorageKey().IsFirstPartyContext()) {
++        auto* resolver =
++            MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<IDLString>>>(
++                script_state);
++        auto promise = resolver->Promise();
++        resolver->Resolve(Vector<String>());
++        return promise;
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<IDLString>>>(
+           script_state);
+
+diff --git a/content/browser/background_sync/background_sync_manager.cc b/content/browser/background_sync/background_sync_manager.cc
+index a000546..b000546
+--- a/content/browser/background_sync/background_sync_manager.cc
++++ b/content/browser/background_sync/background_sync_manager.cc
+@@ -26,4 +26,8 @@
+ #include "content/browser/background_sync/background_sync_manager.h"
+ #include "content/browser/service_worker/service_worker_context_wrapper.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <mutex>
++#include <string>
+ 
+ namespace content {
+@@ -248,6 +252,37 @@ void BackgroundSyncManager::Register(
+     int64_t sw_registration_id,
+     blink::mojom::SyncRegistrationOptions options,
+     StatusAndRegistrationCallback callback) {
++  if (options.min_interval >= 0) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        static std::mutex g_periodic_sync_mu;
++        static std::string g_last_periodic_sync_scope;
++        const std::string scope =
++            "prism_periodic_sync:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        bool profile_switched = false;
++        {
++          std::lock_guard<std::mutex> lock(g_periodic_sync_mu);
++          if (!g_last_periodic_sync_scope.empty() &&
++              g_last_periodic_sync_scope != scope) {
++            profile_switched = true;
++          }
++          g_last_periodic_sync_scope = scope;
++        }
++        // Reject periodic sync registrations across profile switches or
++        // malformed negative/short intervals; enforce 24-hour FPI floor.
++        if (profile_switched) {
++          std::move(callback).Run(BACKGROUND_SYNC_STATUS_PERMISSION_DENIED,
++                                  nullptr);
++          return;
++        }
++        constexpr int64_t kPrismBrowserPeriodicFloorMs =
++            24LL * 60 * 60 * 1000;
++        options.min_interval =
++            std::max(options.min_interval, kPrismBrowserPeriodicFloorMs);
++      }
++    }
++  }
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   op_scheduler_.ScheduleOperation(
+       CacheStorageSchedulerMode::kExclusive,

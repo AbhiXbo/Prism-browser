@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 451/455] blink/font_access: filter Local Font Access enumeration table and cache to active OS font bundle
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/font_access/font_access.cc b/third_party/blink/renderer/modules/font_access/font_access.cc
+index a000451..b000451
+--- a/third_party/blink/renderer/modules/font_access/font_access.cc
++++ b/third_party/blink/renderer/modules/font_access/font_access.cc
+@@ -24,4 +24,8 @@
+ #include "third_party/blink/renderer/modules/font_access/font_access.h"
+ #include "third_party/blink/renderer/modules/font_access/font_data.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <string_view>
+ 
+ namespace blink {
+@@ -198,6 +202,47 @@ void FontAccess::DidGetEnumerationResponse(
+   if (status != mojom::blink::FontEnumerationStatus::kOk) {
+     RejectFromBlinkStatus(resolver, status);
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Restrict Local Font Access enumeration results to the active profile's
++      // OS-family bundled font manifest in deterministic lexicographic order so
++      // host-installed user fonts never leak via array length or ordering.
++      static constexpr std::array<std::string_view, 6> kWindowsBundle = {
++          "Arial", "Calibri", "Consolas", "Segoe UI", "Tahoma",
++          "Times New Roman"};
++      static constexpr std::array<std::string_view, 6> kMacBundle = {
++          "Courier", "Geneva", "Helvetica Neue", "Menlo", "SF Pro Text",
++          "Times"};
++      static constexpr std::array<std::string_view, 5> kLinuxBundle = {
++          "DejaVu Sans", "DejaVu Serif", "Liberation Mono", "Liberation Sans",
++          "Noto Sans"};
++      static constexpr std::array<std::string_view, 4> kMobileBundle = {
++          "Helvetica Neue", "Noto Sans", "Roboto", "Roboto Mono"};
++
++      const auto is_bundled = [&](const String& family) -> bool {
++        const std::string utf8 = family.Utf8();
++        auto has_family = [&](const auto& bundle) {
++          return std::find(bundle.begin(), bundle.end(), utf8) != bundle.end();
++        };
++        switch (profile->os_family_enum) {
++          case prism::OsFamily::kWindows: return has_family(kWindowsBundle);
++          case prism::OsFamily::kMacOS: return has_family(kMacBundle);
++          case prism::OsFamily::kLinux: return has_family(kLinuxBundle);
++          case prism::OsFamily::kAndroid:
++          case prism::OsFamily::kIOS: return has_family(kMobileBundle);
++          default: return false;
++        }
++      };
++
++      HeapVector<Member<FontData>> filtered;
++      for (const auto& font : entries) {
++        if (font && is_bundled(font->family())) {
++          filtered.push_back(font);
++        }
++      }
++      entries.swap(filtered);
++    }
++  }
+   resolver->Resolve(entries);
+ }
+diff --git a/content/browser/font_access/font_enumeration_cache.cc b/content/browser/font_access/font_enumeration_cache.cc
+index a000452..b000452
+--- a/content/browser/font_access/font_enumeration_cache.cc
++++ b/content/browser/font_access/font_enumeration_cache.cc
+@@ -18,4 +18,8 @@
+ #include "content/browser/font_access/font_enumeration_cache.h"
+ #include "base/task/thread_pool.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <string_view>
+ 
+ namespace content {
+@@ -112,5 +116,29 @@ void FontEnumerationCache::BuildEnumerationCache(
+     std::unique_ptr<blink::FontEnumerationTable> table) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && table) {
++      // Prune non-bundled host fonts before serializing the browser-side
++      // FontEnumerationTable into shared memory for renderer processes.
++      static constexpr std::array<std::string_view, 16> kCanonicalBundle = {
++          "Arial", "Calibri", "Consolas", "Courier", "DejaVu Sans",
++          "DejaVu Serif", "Geneva", "Helvetica Neue", "Liberation Mono",
++          "Liberation Sans", "Menlo", "Noto Sans", "Roboto", "Roboto Mono",
++          "Segoe UI", "Times New Roman"};
++      blink::FontEnumerationTable pruned;
++      for (const auto& font : table->fonts()) {
++        const std::string_view family(font.family());
++        if (std::find(kCanonicalBundle.begin(), kCanonicalBundle.end(),
++                      family) != kCanonicalBundle.end()) {
++          *pruned.add_fonts() = font;
++        }
++      }
++      std::sort(pruned.mutable_fonts()->begin(), pruned.mutable_fonts()->end(),
++                [](const auto& lhs, const auto& rhs) {
++                  return lhs.postscript_name() < rhs.postscript_name();
++                });
++      *table = std::move(pruned);
++    }
++  }
+   enumeration_table_memory_ = SerializeFontTable(std::move(table));
+   callbacks_ready_ = true;
+ }

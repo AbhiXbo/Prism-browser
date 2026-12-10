@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 357/360] services/network/cors: enforce first-party isolation partitioning on CORS preflight cache lookups and insertions
+License: MIT OR Apache-2.0
+
+diff --git a/services/network/cors/preflight_cache.cc b/services/network/cors/preflight_cache.cc
+index a000358..b000358 100644
+--- a/services/network/cors/preflight_cache.cc
++++ b/services/network/cors/preflight_cache.cc
+@@ -16,4 +16,6 @@
+ #include "services/network/cors/preflight_cache.h"
+ #include "net/base/network_isolation_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace network::cors {
+@@ -94,6 +96,20 @@ void PreflightCache::AppendEntry(
+     const GURL& url,
+     std::unique_ptr<PreflightResult> preflight_result) {
+   DCHECK(preflight_result);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string cors_store_scope =
++          "prism_cors_preflight_store:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)cors_store_scope;
++      // Never cache CORS preflight responses under empty or transient
++      // NetworkIsolationKeys so preflight state cannot bridge top-level sites.
++      if (network_isolation_key.IsEmpty() ||
++          network_isolation_key.IsTransient()) {
++        return;
++      }
++    }
++  }
+ 
+   // Do not cache `url` if it contains a username, password, or fragment.
+   if (url.has_username() || url.has_password() || url.has_ref())
+@@ -128,7 +144,21 @@ bool PreflightCache::CheckIfRequestCanSkipCORS(
+     bool is_revalidating,
+     const net::NetLogWithSource& net_log) {
+   // Check if the entry exists in the cache.
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string cors_lookup_scope =
++          "prism_cors_preflight_lookup:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)cors_lookup_scope;
++      // Enforce strict FPI partitioning: disallow cached preflight skips when
++      // the NetworkIsolationKey is unpartitioned or transient.
++      if (network_isolation_key.IsEmpty() ||
++          network_isolation_key.IsTransient()) {
++        return false;
++      }
++    }
++  }
+   auto key = std::make_tuple(network_isolation_key, origin,
+                              url.spec(), target_ip_address_space);
+   auto cache_entry = cache_.find(key);
+   if (cache_entry == cache_.end())
+diff --git a/services/network/cors/preflight_controller.cc b/services/network/cors/preflight_controller.cc
+index a000359..b000359 100644
+--- a/services/network/cors/preflight_controller.cc
++++ b/services/network/cors/preflight_controller.cc
+@@ -28,4 +28,6 @@
+ #include "services/network/cors/preflight_controller.h"
+ #include "services/network/cors/preflight_cache.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace network::cors {
+@@ -512,8 +514,21 @@ void PreflightController::PerformPreflightCheck(
+     const net::NetLogWithSource& net_log,
+     mojom::DevToolsObserver* devtools_observer) {
+   DCHECK(request.request_initiator);
++  bool prism_bypass_preflight_cache = false;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string preflight_ctrl_scope =
++          "prism_cors_preflight_controller:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)preflight_ctrl_scope;
++      if (network_isolation_key.IsEmpty() ||
++          network_isolation_key.IsTransient()) {
++        prism_bypass_preflight_cache = true;
++      }
++    }
++  }
+ 
+-  if (!tainted &&
++  if (!prism_bypass_preflight_cache && !tainted &&
+       cache_.CheckIfRequestCanSkipCORS(
+           network_isolation_key, *request.request_initiator, request.url,
+           request.target_ip_address_space, request.credentials_mode,

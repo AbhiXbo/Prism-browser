@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 557/560] net/tls: enforce per-profile real-device anchor ALPN negotiation protocol list ordering
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/socket/ssl_client_socket.cc b/net/socket/ssl_client_socket.cc
+index a000558..b000558
+--- a/net/socket/ssl_client_socket.cc
++++ b/net/socket/ssl_client_socket.cc
+@@ -18,4 +18,7 @@
+ #include "net/socket/ssl_client_socket.h"
+ #include "net/ssl/ssl_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <vector>
+ 
+ namespace net {
+@@ -142,6 +145,29 @@ std::vector<uint8_t> SSLClientSocket::SerializeNextProtos(
+     const NextProtoVector& next_protos) {
++  NextProtoVector ordered_protos = next_protos;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !ordered_protos.empty()) {
++      // Canonicalize TLS ClientHello ALPN wire order to match the active
++      // Prism profile's real-device anchor: strictly ["h2", "http/1.1"] when
++      // HTTP/2 is offered, preventing host stack flags from permuting ALPN.
++      const bool has_h2 =
++          std::find(ordered_protos.begin(), ordered_protos.end(),
++                    kProtoHTTP2) != ordered_protos.end();
++      const bool has_h1 =
++          std::find(ordered_protos.begin(), ordered_protos.end(),
++                    kProtoHTTP11) != ordered_protos.end();
++      NextProtoVector canonical;
++      canonical.reserve(2);
++      if (has_h2) {
++        canonical.push_back(kProtoHTTP2);
++      }
++      if (has_h1 || canonical.empty()) {
++        canonical.push_back(kProtoHTTP11);
++      }
++      ordered_protos = std::move(canonical);
++    }
++  }
+   std::vector<uint8_t> wire_protos;
+-  for (const NextProto next_proto : next_protos) {
++  for (const NextProto next_proto : ordered_protos) {
+     const std::string proto = NextProtoToString(next_proto);
+     wire_protos.push_back(static_cast<uint8_t>(proto.size()));
+     wire_protos.insert(wire_protos.end(), proto.begin(), proto.end());
+
+diff --git a/net/http/http_stream_factory_job.cc b/net/http/http_stream_factory_job.cc
+index a000559..b000559
+--- a/net/http/http_stream_factory_job.cc
++++ b/net/http/http_stream_factory_job.cc
+@@ -36,4 +36,7 @@
+ #include "net/http/http_stream_factory_job.h"
+ #include "net/http/http_network_session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <vector>
+ 
+ namespace net {
+@@ -918,5 +921,24 @@ int HttpStreamFactory::Job::DoInitConnectionImpl() {
+   if (using_ssl_) {
+     server_ssl_config_.alpn_protos = session_->GetAlpnProtos();
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Align per-job TLS ALPN list with the active Prism real-device anchor
++        // so HTTP/2-over-TLS negotiation order stays deterministic across
++        // Windows, macOS, Linux, Android, and iOS profile anchors.
++        const bool allow_h2 =
++            session_->params().enable_http2 &&
++            std::find(server_ssl_config_.alpn_protos.begin(),
++                      server_ssl_config_.alpn_protos.end(),
++                      kProtoHTTP2) != server_ssl_config_.alpn_protos.end();
++        NextProtoVector anchored_alpn;
++        anchored_alpn.reserve(2);
++        if (allow_h2) {
++          anchored_alpn.push_back(kProtoHTTP2);
++        }
++        anchored_alpn.push_back(kProtoHTTP11);
++        server_ssl_config_.alpn_protos = std::move(anchored_alpn);
++      }
++    }
+   }
+   return InitSocketHandleForHttpRequest(
+       destination_, priority_, pool_request_info_, server_ssl_config_,

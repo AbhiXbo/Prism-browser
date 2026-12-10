@@ -1,0 +1,155 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 183/185] blink/timing: quantize PerformanceNavigationTiming redirect and DNS timings aligned to profile clock policy
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/performance_navigation_timing.cc b/third_party/blink/renderer/core/timing/performance_navigation_timing.cc
+index a000162..b000162 100644
+--- a/third_party/blink/renderer/core/timing/performance_navigation_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_navigation_timing.cc
+@@ -24,5 +24,32 @@
+ #include "third_party/blink/renderer/core/timing/performance_navigation_timing.h"
+ #include "third_party/blink/renderer/core/timing/performance_resource_timing.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <algorithm>
+ 
+ namespace blink {
+ 
++namespace {
++
++DOMHighResTimeStamp QuantizeNavigationStampMs(
++    const prism::PrismRuntimeProfile& profile,
++    DOMHighResTimeStamp raw_ms,
++    DOMHighResTimeStamp monotonic_floor_ms) noexcept {
++  if (raw_ms <= 0.0) {
++    return 0.0;
++  }
++  prism::timing::TimingConfig cfg;
++  cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      profile.canvas_seed, 0x4E415654494D4530ULL);
++  cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      profile.audio_seed, 0x4E415654494D4531ULL);
++  cfg.perf_quantum_ms = 0.1;
++  cfg.perf_max_jitter_ms = 0.025;
++  cfg.preserve_zero_origin = true;
++  prism::timing::MonotonicTimingClamper clamper(cfg);
++  const double quantized = clamper.EvaluatePerformanceNowMs(raw_ms);
++  return std::max(monotonic_floor_ms, quantized);
++}
++
++}  // namespace
++
+@@ -208,6 +235,13 @@ DOMHighResTimeStamp PerformanceNavigationTiming::redirectStart() const {
+   if (!AllowRedirectDetails()) {
+     return 0.0;
+   }
++  const DOMHighResTimeStamp raw =
++      Performance::MonotonicTimeToDOMHighResTimeStamp(
++          TimeOrigin(), DocumentLoadTimingValues()->RedirectStart(),
++          AllowNegativeValues(), CrossOriginIsolatedCapability());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return QuantizeNavigationStampMs(*profile, raw, 0.0);
++  }
+   return Performance::MonotonicTimeToDOMHighResTimeStamp(
+       TimeOrigin(), DocumentLoadTimingValues()->RedirectStart(),
+       AllowNegativeValues(), CrossOriginIsolatedCapability());
+@@ -218,6 +252,13 @@ DOMHighResTimeStamp PerformanceNavigationTiming::redirectEnd() const {
+   if (!AllowRedirectDetails()) {
+     return 0.0;
+   }
++  const DOMHighResTimeStamp raw =
++      Performance::MonotonicTimeToDOMHighResTimeStamp(
++          TimeOrigin(), DocumentLoadTimingValues()->RedirectEnd(),
++          AllowNegativeValues(), CrossOriginIsolatedCapability());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return QuantizeNavigationStampMs(*profile, raw, redirectStart());
++  }
+   return Performance::MonotonicTimeToDOMHighResTimeStamp(
+       TimeOrigin(), DocumentLoadTimingValues()->RedirectEnd(),
+       AllowNegativeValues(), CrossOriginIsolatedCapability());
+@@ -256,4 +297,24 @@ DOMHighResTimeStamp PerformanceNavigationTiming::domInteractive() const {
+   return Performance::MonotonicTimeToDOMHighResTimeStamp(
+       TimeOrigin(), DocumentTimingValues()->DomInteractive(),
+       AllowNegativeValues(), CrossOriginIsolatedCapability());
+ }
++
++DOMHighResTimeStamp PerformanceNavigationTiming::domainLookupStart() const {
++  const DOMHighResTimeStamp raw =
++      PerformanceResourceTiming::domainLookupStart();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const DOMHighResTimeStamp floor_ms =
++        std::max(redirectEnd(), fetchStart());
++    return QuantizeNavigationStampMs(*profile, raw, floor_ms);
++  }
++  return raw;
++}
++
++DOMHighResTimeStamp PerformanceNavigationTiming::domainLookupEnd() const {
++  const DOMHighResTimeStamp raw =
++      PerformanceResourceTiming::domainLookupEnd();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return QuantizeNavigationStampMs(*profile, raw, domainLookupStart());
++  }
++  return raw;
++}
+diff --git a/third_party/blink/renderer/core/timing/performance_resource_timing.cc b/third_party/blink/renderer/core/timing/performance_resource_timing.cc
+index a000163..b000163 100644
+--- a/third_party/blink/renderer/core/timing/performance_resource_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_resource_timing.cc
+@@ -22,5 +22,8 @@
+ #include "third_party/blink/renderer/core/timing/performance_resource_timing.h"
+ #include "third_party/blink/renderer/core/timing/performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <algorithm>
+ 
+ namespace blink {
+ 
+@@ -214,6 +217,23 @@ DOMHighResTimeStamp PerformanceResourceTiming::domainLookupStart() const {
+   if (!AllowTimingDetails()) {
+     return 0.0;
+   }
++  const DOMHighResTimeStamp raw =
++      ToMonotonicTimeFromResourceTiming(DnsStart());
++  if (raw <= 0.0) {
++    return 0.0;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::timing::TimingConfig cfg;
++    cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x4E415654494D4530ULL);
++    cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->audio_seed, 0x4E415654494D4531ULL);
++    cfg.perf_quantum_ms = 0.1;
++    cfg.perf_max_jitter_ms = 0.025;
++    cfg.preserve_zero_origin = true;
++    prism::timing::MonotonicTimingClamper clamper(cfg);
++    return clamper.EvaluatePerformanceNowMs(raw);
++  }
+   return ToMonotonicTimeFromResourceTiming(DnsStart());
+ }
+ 
+@@ -224,5 +244,23 @@ DOMHighResTimeStamp PerformanceResourceTiming::domainLookupEnd() const {
+   if (!AllowTimingDetails()) {
+     return 0.0;
+   }
++  const DOMHighResTimeStamp raw =
++      ToMonotonicTimeFromResourceTiming(DnsEnd());
++  if (raw <= 0.0) {
++    return 0.0;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::timing::TimingConfig cfg;
++    cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x4E415654494D4530ULL);
++    cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->audio_seed, 0x4E415654494D4531ULL);
++    cfg.perf_quantum_ms = 0.1;
++    cfg.perf_max_jitter_ms = 0.025;
++    cfg.preserve_zero_origin = true;
++    prism::timing::MonotonicTimingClamper clamper(cfg);
++    return std::max(domainLookupStart(),
++                    clamper.EvaluatePerformanceNowMs(raw));
++  }
+   return ToMonotonicTimeFromResourceTiming(DnsEnd());
+ }

@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 745/745] dom/canvas: anchor WebGL2 MAX_COLOR_ATTACHMENTS and MAX_DRAW_BUFFERS capability queries and DrawBuffers slot bounds to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLContextState.cpp b/dom/canvas/WebGLContextState.cpp
+index 3000745..4000745
+--- a/dom/canvas/WebGLContextState.cpp
++++ b/dom/canvas/WebGLContextState.cpp
+@@ -26,4 +26,33 @@
+ #include "WebGLContext.h"
+ #include "GLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismWebGl2CanonicalMaxColorAttachments = 8u;
++constexpr uint32_t kPrismWebGl2CanonicalMaxDrawBuffers = 8u;
++constexpr uint32_t kPrismWebGl2MinSpecColorAttachments = 4u;
++
++[[nodiscard]] bool IsPrismWebGl2ColorAttachmentsAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t AnchorPrismWebGl2AttachmentLimit(
++    uint32_t aReportedLimit,
++    uint32_t aCanonicalCap) noexcept {
++  const uint32_t safeReported =
++      std::max(aReportedLimit, kPrismWebGl2MinSpecColorAttachments);
++  if (!IsPrismWebGl2ColorAttachmentsAnchorActive()) {
++    return safeReported;
++  }
++  return std::min(safeReported, aCanonicalCap);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -412,8 +441,11 @@ Maybe<double> WebGLContext::GetParameterInt(GLenum aPname) const {
+   switch (aPname) {
+     case LOCAL_GL_MAX_COLOR_ATTACHMENTS:
+-      return Some(static_cast<double>(mLimits->maxColorAttachments));
++      return Some(static_cast<double>(AnchorPrismWebGl2AttachmentLimit(
++          mLimits->maxColorAttachments,
++          kPrismWebGl2CanonicalMaxColorAttachments)));
+     case LOCAL_GL_MAX_DRAW_BUFFERS:
+-      return Some(static_cast<double>(mLimits->maxDrawBuffers));
++      return Some(static_cast<double>(AnchorPrismWebGl2AttachmentLimit(
++          mLimits->maxDrawBuffers, kPrismWebGl2CanonicalMaxDrawBuffers)));
+     default:
+       break;
+   }
+diff --git a/dom/canvas/WebGLFramebuffer.cpp b/dom/canvas/WebGLFramebuffer.cpp
+index 3000845..4000845
+--- a/dom/canvas/WebGLFramebuffer.cpp
++++ b/dom/canvas/WebGLFramebuffer.cpp
+@@ -22,4 +22,37 @@
+ #include "WebGLFramebuffer.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismFbMaxColorAttachmentsCap = 8u;
++constexpr uint32_t kPrismFbMaxDrawBuffersCap = 8u;
++
++[[nodiscard]] bool IsPrismFbAttachmentAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ResolvePrismEffectiveColorAttachmentLimit(
++    uint32_t aContextLimit) noexcept {
++  if (!IsPrismFbAttachmentAnchorActive()) {
++    return aContextLimit;
++  }
++  return std::min(aContextLimit, kPrismFbMaxColorAttachmentsCap);
++}
++
++[[nodiscard]] uint32_t ResolvePrismEffectiveDrawBufferLimit(
++    uint32_t aContextLimit) noexcept {
++  if (!IsPrismFbAttachmentAnchorActive()) {
++    return aContextLimit;
++  }
++  return std::min(aContextLimit, kPrismFbMaxDrawBuffersCap);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -398,9 +431,13 @@ bool WebGLFramebuffer::ValidateColorAttachmentIndex(
+     uint32_t aAttachmentIndex) const {
+-  return aAttachmentIndex < mContext->MaxColorAttachments();
++  const uint32_t effectiveLimit =
++      ResolvePrismEffectiveColorAttachmentLimit(mContext->MaxColorAttachments());
++  return aAttachmentIndex < effectiveLimit;
+ }
+ 
+ void WebGLFramebuffer::DrawBuffers(const std::vector<GLenum>& aBuffers) {
+-  if (aBuffers.size() > mContext->MaxDrawBuffers()) {
++  const uint32_t effectiveDrawBuffers =
++      ResolvePrismEffectiveDrawBufferLimit(mContext->MaxDrawBuffers());
++  if (aBuffers.size() > effectiveDrawBuffers) {
+     mContext->ErrorInvalidValue("drawBuffers: buffer count exceeds limit.");
+     return;
+   }

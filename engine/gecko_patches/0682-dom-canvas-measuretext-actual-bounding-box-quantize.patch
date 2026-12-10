@@ -1,0 +1,131 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 682/685] dom/canvas: quantize Canvas 2D TextMetrics actualBoundingBox and fontBoundingBox to 0.25px subpixel grid
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/TextMetrics.cpp b/dom/canvas/TextMetrics.cpp
+index 3000682..4000682
+--- a/dom/canvas/TextMetrics.cpp
++++ b/dom/canvas/TextMetrics.cpp
+@@ -14,4 +14,33 @@
+ #include "mozilla/dom/TextMetrics.h"
+ #include "mozilla/dom/CanvasRenderingContext2DBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismTextMetricsQuarterPxScale = 4.0;  // 0.25px grid
++constexpr double kPrismTextMetricsMaxExtentPx = 1048576.0;
++
++[[nodiscard]] bool IsPrismTextMetricsQuantizeActive() noexcept {
++  const auto profile = prism::PrismProfileLoader::GetActive();
++  return profile &&
++         (!profile->profile_id.empty() || !profile->anchor_id.empty());
++}
++
++[[nodiscard]] double QuantizeTextMetricQuarterPx(double aValue) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0;
++  }
++  const double clamped =
++      std::clamp(aValue, -kPrismTextMetricsMaxExtentPx,
++                 kPrismTextMetricsMaxExtentPx);
++  const double quantized =
++      std::round(clamped * kPrismTextMetricsQuarterPxScale) /
++      kPrismTextMetricsQuarterPxScale;
++  return (quantized == 0.0) ? 0.0 : quantized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -58,22 +87,40 @@ double TextMetrics::ActualBoundingBoxLeft() const {
++  if (IsPrismTextMetricsQuantizeActive()) {
++    return QuantizeTextMetricQuarterPx(mActualBoundingBoxLeft);
++  }
+   return mActualBoundingBoxLeft;
+ }
+ 
+ double TextMetrics::ActualBoundingBoxRight() const {
++  if (IsPrismTextMetricsQuantizeActive()) {
++    return QuantizeTextMetricQuarterPx(mActualBoundingBoxRight);
++  }
+   return mActualBoundingBoxRight;
+ }
+ 
+ double TextMetrics::ActualBoundingBoxAscent() const {
++  if (IsPrismTextMetricsQuantizeActive()) {
++    return QuantizeTextMetricQuarterPx(mActualBoundingBoxAscent);
++  }
+   return mActualBoundingBoxAscent;
+ }
+ 
+ double TextMetrics::ActualBoundingBoxDescent() const {
++  if (IsPrismTextMetricsQuantizeActive()) {
++    return QuantizeTextMetricQuarterPx(mActualBoundingBoxDescent);
++  }
+   return mActualBoundingBoxDescent;
+ }
+ 
+ double TextMetrics::FontBoundingBoxAscent() const {
++  if (IsPrismTextMetricsQuantizeActive()) {
++    return QuantizeTextMetricQuarterPx(mFontBoundingBoxAscent);
++  }
+   return mFontBoundingBoxAscent;
+ }
+ 
+ double TextMetrics::FontBoundingBoxDescent() const {
++  if (IsPrismTextMetricsQuantizeActive()) {
++    return QuantizeTextMetricQuarterPx(mFontBoundingBoxDescent);
++  }
+   return mFontBoundingBoxDescent;
+ }
+diff --git a/dom/canvas/OffscreenCanvasRenderingContext2D.cpp b/dom/canvas/OffscreenCanvasRenderingContext2D.cpp
+index 3000782..4000782
+--- a/dom/canvas/OffscreenCanvasRenderingContext2D.cpp
++++ b/dom/canvas/OffscreenCanvasRenderingContext2D.cpp
+@@ -22,4 +22,28 @@
+ #include "mozilla/dom/OffscreenCanvasRenderingContext2D.h"
+ #include "mozilla/dom/TextMetrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismOffscreenQuarterPxScale = 4.0;  // 0.25px grid
++
++[[nodiscard]] bool ShouldQuantizeOffscreenTextMetrics() noexcept {
++  const auto profile = prism::PrismProfileLoader::GetActive();
++  return profile &&
++         (!profile->profile_id.empty() || !profile->anchor_id.empty());
++}
++
++[[nodiscard]] double SnapOffscreenMetricQuarterPx(double aValue) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0;
++  }
++  const double quantized = std::round(aValue * kPrismOffscreenQuarterPxScale) /
++                           kPrismOffscreenQuarterPxScale;
++  return (quantized == 0.0) ? 0.0 : quantized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -210,4 +234,13 @@ already_AddRefed<TextMetrics> OffscreenCanvasRenderingContext2D::MeasureText(
+     const nsAString& aRawText, ErrorResult& aError) {
+   RefPtr<TextMetrics> metrics = MeasureTextInternal(aRawText, aError);
++  if (metrics && !aError.Failed() && ShouldQuantizeOffscreenTextMetrics()) {
++    metrics->ApplyBoundingBoxQuantization(
++        SnapOffscreenMetricQuarterPx(metrics->ActualBoundingBoxLeft()),
++        SnapOffscreenMetricQuarterPx(metrics->ActualBoundingBoxRight()),
++        SnapOffscreenMetricQuarterPx(metrics->ActualBoundingBoxAscent()),
++        SnapOffscreenMetricQuarterPx(metrics->ActualBoundingBoxDescent()),
++        SnapOffscreenMetricQuarterPx(metrics->FontBoundingBoxAscent()),
++        SnapOffscreenMetricQuarterPx(metrics->FontBoundingBoxDescent()));
++  }
+   return metrics.forget();
+ }

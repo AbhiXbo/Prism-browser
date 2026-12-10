@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 312/315] presentation: isolate Presentation API availability probes and receiver display discovery per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/presentation/presentation_service_impl.cc b/content/browser/presentation/presentation_service_impl.cc
+index a000272..b000272 100644
+--- a/content/browser/presentation/presentation_service_impl.cc
++++ b/content/browser/presentation/presentation_service_impl.cc
+@@ -24,4 +24,6 @@
+ #include "content/browser/presentation/presentation_service_impl.h"
+ #include "content/public/browser/presentation_service_delegate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -186,8 +188,20 @@ void PresentationServiceImpl::ListenForScreenAvailability(const GURL& url) {
+   if (!controller_delegate_) {
+     OnScreenAvailabilityUpdated(
+         url, blink::mojom::ScreenAvailability::UNAVAILABLE);
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string receiver_scope =
++          "prism_presentation:" + profile->profile_id;
++      (void)receiver_scope;
++      // Prevent LAN/Cast/Miracast receiver discovery from leaking local network
++      // topology across isolated Prism profiles.
++      OnScreenAvailabilityUpdated(
++          url, blink::mojom::ScreenAvailability::UNAVAILABLE);
++      return;
++    }
++  }
+   if (screen_availability_listeners_.size() >= kMaxNumListeners) {
+     OnScreenAvailabilityUpdated(
+         url, blink::mojom::ScreenAvailability::DISABLED);
+@@ -264,10 +278,20 @@ void PresentationServiceImpl::StartPresentation(
+   if (!controller_delegate_) {
+     std::move(callback).Run(
+         nullptr, blink::mojom::PresentationError::New(
+                      blink::mojom::PresentationErrorType::NO_AVAILABLE_SCREENS,
+                      "No presentation screens available."));
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Isolate external presentation receiver launches per active profile.
++      std::move(callback).Run(
++          nullptr, blink::mojom::PresentationError::New(
++                       blink::mojom::PresentationErrorType::NO_AVAILABLE_SCREENS,
++                       "Presentation receiver isolated by active profile."));
++      return;
++    }
++  }
+   controller_delegate_->StartPresentation(
+       render_frame_host().GetGlobalId(), presentation_urls,
+       base::BindOnce(&PresentationServiceImpl::OnStartPresentationSucceeded,
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_availability.cc b/third_party/blink/renderer/modules/presentation/presentation_availability.cc
+index a000273..b000273 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_availability.cc
++++ b/third_party/blink/renderer/modules/presentation/presentation_availability.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/modules/presentation/presentation_availability.h"
+ #include "third_party/blink/renderer/modules/presentation/presentation_controller.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -94,7 +96,17 @@ void PresentationAvailability::AvailabilityChanged(
+     mojom::blink::ScreenAvailability availability) {
+   if (value_ == (availability == mojom::blink::ScreenAvailability::AVAILABLE)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string availability_scope =
++          "prism_presentation_avail:" + profile->profile_id;
++      (void)availability_scope;
++      // Keep receiver availability state isolated to the active Prism profile.
++      value_ = false;
++      return;
++    }
++  }
+   value_ = (availability == mojom::blink::ScreenAvailability::AVAILABLE);
+   DispatchEvent(*Event::Create(event_type_names::kChange));
+ }

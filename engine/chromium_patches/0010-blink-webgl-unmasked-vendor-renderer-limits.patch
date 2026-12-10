@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 10/16] blink/webgl: expose profile-backed unmasked vendor, renderer, shader precision, and texture limits
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 1000013..2000013 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -64,5 +64,8 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_debug_renderer_info.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_shader_precision_format.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl/prism_webgl_limits.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
+ 
+ namespace blink {
+ 
+@@ -3810,6 +3813,50 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (pname == WebGLDebugRendererInfo::kUnmaskedVendorWebgl &&
++        !profile->webgl_vendor.empty()) {
++      return WebGLAny(script_state, String::FromUTF8(profile->webgl_vendor));
++    }
++    if (pname == WebGLDebugRendererInfo::kUnmaskedRendererWebgl &&
++        !profile->webgl_renderer.empty()) {
++      return WebGLAny(script_state, String::FromUTF8(profile->webgl_renderer));
++    }
++    const auto target_os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                               ? prism::webgl::TargetOs::kMacOs
++                           : (profile->os_family_enum == prism::OsFamily::kLinux)
++                               ? prism::webgl::TargetOs::kLinux
++                           : (profile->os_family_enum == prism::OsFamily::kAndroid)
++                               ? prism::webgl::TargetOs::kAndroid
++                               : prism::webgl::TargetOs::kWindows;
++    const auto preset = (target_os == prism::webgl::TargetOs::kMacOs)
++                            ? prism::webgl::GpuPreset::kAppleM3
++                        : (target_os == prism::webgl::TargetOs::kAndroid)
++                            ? prism::webgl::GpuPreset::kQualcommAdreno750
++                            : prism::webgl::GpuPreset::kNvidiaRtx4070;
++    if (auto gl_profile = prism::webgl::SynthesizeWebGlProfile(target_os, preset)) {
++      switch (pname) {
++        case GL_MAX_TEXTURE_SIZE:
++          return WebGLAny(script_state, gl_profile->limits.max_texture_size);
++        case GL_MAX_RENDERBUFFER_SIZE:
++          return WebGLAny(script_state, gl_profile->limits.max_renderbuffer_size);
++        case GL_MAX_CUBE_MAP_TEXTURE_SIZE:
++          return WebGLAny(script_state, gl_profile->limits.max_cube_map_texture_size);
++        case GL_MAX_3D_TEXTURE_SIZE:
++          return WebGLAny(script_state, gl_profile->limits.max_3d_texture_size);
++        case GL_MAX_ARRAY_TEXTURE_LAYERS:
++          return WebGLAny(script_state, gl_profile->limits.max_array_texture_layers);
++        case GL_MAX_SAMPLES:
++          return WebGLAny(script_state, gl_profile->limits.max_samples);
++        case GL_MAX_DRAW_BUFFERS:
++          return WebGLAny(script_state, gl_profile->limits.max_draw_buffers);
++        case GL_MAX_COLOR_ATTACHMENTS:
++          return WebGLAny(script_state, gl_profile->limits.max_color_attachments);
++        default:
++          break;
++      }
++    }
++  }
+   switch (pname) {
+     case GL_ACTIVE_TEXTURE:
+       return GetUnsignedIntParameter(script_state, pname);
+@@ -4295,6 +4342,21 @@ WebGLShaderPrecisionFormat* WebGLRenderingContextBase::getShaderPrecisionFormat(
+   if (isContextLost()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto gpu_profile =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::webgl2::GpuProfile::kAmdRadvLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++            : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++    prism::webgl2::WebGL2ShaderPrecision precision(gpu_profile);
++    if (auto fmt = precision.GetShaderPrecisionFormat(shadertype, precisiontype)) {
++      return MakeGarbageCollected<WebGLShaderPrecisionFormat>(
++          fmt->range_min, fmt->range_max, fmt->precision);
++    }
++  }
+   GLint range[2] = {0, 0};
+   GLint precision = 0;
+   ContextGL()->GetShaderPrecisionFormat(shadertype, precisiontype, range,

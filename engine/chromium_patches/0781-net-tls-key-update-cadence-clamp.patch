@@ -1,0 +1,122 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 781/785] net/tls: clamp TLS 1.3 RFC 8446 KeyUpdate cadence and client rekey byte thresholds to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/boringssl/src/ssl/tls13_both.cc b/third_party/boringssl/src/ssl/tls13_both.cc
+index a000781..b000781
+--- a/third_party/boringssl/src/ssl/tls13_both.cc
++++ b/third_party/boringssl/src/ssl/tls13_both.cc
+@@ -24,4 +24,8 @@
+ #include "internal.h"
+ #include <openssl/ssl.h>
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string>
+ 
+ BSSL_NAMESPACE_BEGIN
+@@ -628,13 +632,46 @@ bool tls13_post_handshake(SSL *ssl, const SSLMessage &msg) {
+   if (msg.type == SSL3_MT_KEY_UPDATE) {
+     uint8_t key_update_request;
+     if (!CBS_get_u8(&body, &key_update_request) || CBS_len(&body) != 0) {
+       ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_DECODE_ERROR);
+       OPENSSL_PUT_ERROR(SSL, SSL_R_DECODE_ERROR);
+       return false;
+     }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        const std::string ku_scope =
++            "prism_tls13_key_update_cadence:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        (void)ku_scope;
++        // Clamp peer-initiated TLS 1.3 RFC 8446 Section 4.6.3 KeyUpdate
++        // cadence per connection so rapid back-to-back KeyUpdate probes
++        // cannot measure AEAD rekey latency or exhaust post-handshake budgets.
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        constexpr uint8_t kDesktopMaxPeerKeyUpdates = 16;
++        constexpr uint8_t kMobileMaxPeerKeyUpdates = 8;
++        constexpr uint64_t kMinRecordsBetweenUpdates = 64;
++        const uint8_t max_peer_updates =
++            is_mobile ? kMobileMaxPeerKeyUpdates : kDesktopMaxPeerKeyUpdates;
++        if (ssl->s3->key_update_count >= max_peer_updates) {
++          ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_UNEXPECTED_MESSAGE);
++          OPENSSL_PUT_ERROR(SSL, SSL_R_TOO_MANY_KEY_UPDATES);
++          return false;
++        }
++        // If the peer requests an immediate reciprocal KeyUpdate before the
++        // minimum record cadence floor is reached, perform the local receive
++        // key rotation without echoing an immediate outbound KeyUpdate flood.
++        if (key_update_request == SSL_KEY_UPDATE_REQUESTED &&
++            ssl->s3->read_sequence < kMinRecordsBetweenUpdates) {
++          key_update_request = SSL_KEY_UPDATE_NOT_REQUESTED;
++        }
++        ssl->s3->key_update_count = static_cast<uint8_t>(
++            std::min<uint32_t>(ssl->s3->key_update_count + 1u, 255u));
++      }
++    }
+     if (key_update_request != SSL_KEY_UPDATE_NOT_REQUESTED &&
+         key_update_request != SSL_KEY_UPDATE_REQUESTED) {
+       ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_ILLEGAL_PARAMETER);
+       OPENSSL_PUT_ERROR(SSL, SSL_R_DECODE_ERROR);
+       return false;
+     }
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index a000782..b000782
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -42,4 +42,8 @@
+ #include "net/socket/ssl_client_socket_impl.h"
+ #include "third_party/boringssl/src/include/openssl/ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string>
+ 
+ namespace net {
+@@ -1382,7 +1386,42 @@ int SSLClientSocketImpl::DoPayloadWrite() {
+   DCHECK(user_write_buf_);
+   DCHECK_GT(user_write_buf_len_, 0);
+ 
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && ssl_ &&
++        SSL_version(ssl_.get()) == TLS1_3_VERSION) {
++      // Anchor client-initiated TLS 1.3 KeyUpdate rekeying thresholds to a
++      // deterministic OS-coherent record/byte window so platform-specific
++      // cipher-limit triggers do not expose host architecture differences.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      constexpr uint64_t kKeyUpdateDomain = 0x544C5331334B5550ULL;
++      constexpr uint64_t kDesktopBaseBytes = 64ULL * 1024ULL * 1024ULL;
++      constexpr uint64_t kMobileBaseBytes = 32ULL * 1024ULL * 1024ULL;
++      constexpr uint64_t kJitterSpanBytes = 8ULL * 1024ULL * 1024ULL;
++      const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->canvas_seed, kKeyUpdateDomain,
++          static_cast<uint64_t>(host_and_port_.host().size()));
++      const uint64_t base_threshold =
++          is_mobile ? kMobileBaseBytes : kDesktopBaseBytes;
++      const uint64_t aligned_jitter =
++          ((derived % kJitterSpanBytes) / (64ULL * 1024ULL)) *
++          (64ULL * 1024ULL);
++      const uint64_t clamped_rekey_bytes =
++          std::clamp(base_threshold + aligned_jitter,
++                     kMobileBaseBytes,
++                     kDesktopBaseBytes + kJitterSpanBytes);
++      bytes_written_since_key_update_ +=
++          static_cast<uint64_t>(std::max(0, user_write_buf_len_));
++      if (bytes_written_since_key_update_ >= clamped_rekey_bytes &&
++          !SSL_in_init(ssl_.get())) {
++        if (SSL_key_update(ssl_.get(), SSL_KEY_UPDATE_NOT_REQUESTED) == 1) {
++          bytes_written_since_key_update_ = 0;
++        }
++      }
++    }
++  }
+   int rv = SSL_write(ssl_.get(), user_write_buf_->data(), user_write_buf_len_);
+   if (rv >= 0) {
+     return rv;
+   }

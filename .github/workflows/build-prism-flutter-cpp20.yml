@@ -1,0 +1,113 @@
+# Copyright (c) 2026 Prism Browser Contributors.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: Prism Browser v0.1.0 — Desktop/Mobile Flutter App & C++20 Engine CI
+
+on:
+  push:
+    tags:
+      - 'v0.*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PRISM_VERSION: '0.1.0-alpha.88'
+  FLUTTER_VERSION: '3.27.0'
+
+jobs:
+  cpp20-engine-and-e2e:
+    name: 35 C++20 Modules (-Werror), libprism_engine.so, daemon/prismd & E2E
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux C++20 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build libssl-dev
+      - name: Build native daemon/prismd and engine/ffi/libprism_engine.so
+        run: |
+          cmake -S daemon -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          cp build/prismd daemon/prismd
+          cp build/libprism_engine.so engine/ffi/libprism_engine.so
+      - name: Verify 35 C++20 modules, patch series, daemon/prismd, and E2E suites
+        run: |
+          python3 engine/prism_patcher.py
+          python3 tools/verify_patch_series.py
+          python3 corpus/validate_corpus.py
+          python3 tools/audit_repo_qa.py --compact
+          ./daemon/prismd --self-test
+          python3 -m unittest tools/tests/test_prismd_native_cpp20_e2e.py -v
+          python3 -m unittest tools/tests/test_prismd_security_fuzz.py -v
+          python3 -m unittest tools/tests/test_mobile_companion_contracts.py -v
+
+  flutter-profile-manager:
+    name: Build Flutter App (${{ matrix.platform }})
+    needs: cpp20-engine-and-e2e
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-24.04
+            cmd: flutter build linux --release
+            artifact_path: app/build/linux/x64/release/bundle
+          - platform: windows
+            runner: windows-2022
+            cmd: flutter build windows --release
+            artifact_path: app/build/windows/x64/runner/Release
+          - platform: macos
+            runner: macos-14
+            cmd: flutter build macos --release
+            artifact_path: app/build/macos/Build/Products/Release
+          - platform: android
+            runner: ubuntu-24.04
+            cmd: flutter build apk --release
+            artifact_path: app/build/app/outputs/flutter-apk/app-release.apk
+          - platform: ios
+            runner: macos-14
+            cmd: flutter build ios --release --no-codesign
+            artifact_path: app/build/ios/iphoneos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Flutter desktop dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+      - name: Setup Java 17 (Android build)
+        if: matrix.platform == 'android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - name: Generate missing platform scaffolds (preserving custom Prism files)
+        working-directory: app
+        run: |
+          flutter create --platforms=${{ matrix.platform }} --org org.prismbrowser --project-name prism_studio .
+      - name: Analyze & Build (${{ matrix.platform }})
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          ${{ matrix.cmd }}
+      - name: Upload Flutter build artifact (${{ matrix.platform }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-flutter-${{ matrix.platform }}
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: warn

@@ -1,0 +1,77 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 83/85] blink/quota+storage: enforce deterministic per-profile storage.estimate() quota budget
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/quota/storage_manager.cc b/third_party/blink/renderer/modules/quota/storage_manager.cc
+index a000099..b000099 100644
+--- a/third_party/blink/renderer/modules/quota/storage_manager.cc
++++ b/third_party/blink/renderer/modules/quota/storage_manager.cc
+@@ -30,4 +30,6 @@
+ #include "prism/profile_loader/prism_profile_loader.h"
+ #include "prism/storage/prism_storage_quota.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_storage_usage_details.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -148,10 +150,20 @@ ScriptPromise<StorageEstimate> StorageManager::estimate(
+   if (auto profile = prism::PrismProfileLoader::GetActive()) {
+     const auto dev_profile = BuildStorageDeviceProfile(*profile);
+     const auto synthesized =
+         prism::storage_quota::SynthesizeStorageEstimate(dev_profile, 0ULL);
++    constexpr uint64_t kBucketBytes = 4096ULL;
++    const uint64_t clamped_usage =
++        std::min(synthesized.usage_bytes, synthesized.quota_bytes);
++    const uint64_t quantized_usage =
++        (clamped_usage / kBucketBytes) * kBucketBytes;
+     auto* estimate = StorageEstimate::Create();
+     estimate->setQuota(synthesized.quota_bytes);
+-    estimate->setUsage(synthesized.usage_bytes);
++    estimate->setUsage(quantized_usage);
++    auto* details = StorageUsageDetails::Create();
++    if (quantized_usage > 0ULL) {
++      details->setIndexedDB(quantized_usage);
++    }
++    estimate->setUsageDetails(details);
+     resolver->Resolve(estimate);
+     return resolver->Promise();
+   }
+diff --git a/storage/browser/quota/quota_manager_impl.cc b/storage/browser/quota/quota_manager_impl.cc
+index a00009a..b00009a 100644
+--- a/storage/browser/quota/quota_manager_impl.cc
++++ b/storage/browser/quota/quota_manager_impl.cc
+@@ -42,4 +42,7 @@
+ #include "storage/browser/quota/quota_manager_impl.h"
+ #include "base/functional/bind.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
++#include <algorithm>
+ 
+ namespace storage {
+@@ -1120,6 +1123,27 @@ void QuotaManagerImpl::GetUsageAndQuotaWithBreakdown(
+     const blink::StorageKey& storage_key,
+     blink::mojom::StorageType type,
+     UsageWithBreakdownCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::storage_quota::DeviceProfile dev;
++    dev.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x53544F5241474551ULL);
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    dev.device_class = is_mobile ? prism::storage_quota::DeviceClass::kMobile
++                                 : prism::storage_quota::DeviceClass::kDesktop;
++    dev.device_memory_gb =
++        profile->device_memory_gb > 0.0
++            ? static_cast<std::uint32_t>(profile->device_memory_gb)
++            : 8U;
++    dev.hardware_concurrency = profile->cpu_cores > 0 ? profile->cpu_cores : 8U;
++    const auto budget =
++        prism::storage_quota::SynthesizeStorageEstimate(dev, 0ULL);
++    std::move(callback).Run(blink::mojom::QuotaStatusCode::kOk,
++                            static_cast<int64_t>(budget.usage_bytes),
++                            static_cast<int64_t>(budget.quota_bytes), nullptr);
++    return;
++  }
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   LazyInitialize();
+ }

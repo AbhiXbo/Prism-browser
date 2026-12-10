@@ -1,0 +1,114 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 677/680] dom/media/webrtc/jsep + netwerk/sctp: anchor SCTP max-message-size SDP negotiation and DataChannelConnection maxChannels ceiling under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsep/JsepSessionImpl.cpp b/dom/media/webrtc/jsep/JsepSessionImpl.cpp
+index 3000677..4000677
+--- a/dom/media/webrtc/jsep/JsepSessionImpl.cpp
++++ b/dom/media/webrtc/jsep/JsepSessionImpl.cpp
+@@ -26,4 +26,32 @@
+ #include "jsep/JsepSessionImpl.h"
+ #include "sdp/SdpAttributeList.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismJsepSctpDesktopMaxMessageSize = 262144ULL;
++constexpr uint64_t kPrismJsepSctpMobileMaxMessageSize = 65536ULL;
++constexpr uint64_t kPrismJsepSctpMinMessageSize = 65536ULL;
++constexpr uint16_t kPrismJsepSctpAnchorMaxChannels = 256u;
++
++[[nodiscard]] bool ResolvePrismJsepSctpAnchor(
++    uint64_t& aOutMaxMessageSize, uint16_t& aOutMaxChannels) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      aOutMaxMessageSize = isMobile ? kPrismJsepSctpMobileMaxMessageSize
++                                    : kPrismJsepSctpDesktopMaxMessageSize;
++      aOutMaxChannels = kPrismJsepSctpAnchorMaxChannels;
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1842,7 +1870,17 @@ nsresult JsepSessionImpl::SetupDataChannelSdp(
+     SdpMediaSection& aMsection, uint64_t aMaxMessageSize,
+     uint16_t aMaxChannels) {
++  uint64_t effectiveMaxMsg = aMaxMessageSize;
++  uint16_t effectiveMaxCh = aMaxChannels;
++  uint64_t anchorMaxMsg = 0ULL;
++  uint16_t anchorMaxCh = 0u;
++  if (ResolvePrismJsepSctpAnchor(anchorMaxMsg, anchorMaxCh)) {
++    effectiveMaxMsg =
++        std::clamp(aMaxMessageSize, kPrismJsepSctpMinMessageSize, anchorMaxMsg);
++    effectiveMaxCh = (aMaxChannels == 0u) ? anchorMaxCh
++                                          : std::min(aMaxChannels, anchorMaxCh);
++  }
+   aMsection.GetAttributeList().SetAttribute(
+-      new SdpNumberAttribute(SdpAttribute::kMaxMessageSizeAttribute, aMaxMessageSize));
+-  mNegotiatedMaxChannels = aMaxChannels;
++      new SdpNumberAttribute(SdpAttribute::kMaxMessageSizeAttribute, effectiveMaxMsg));
++  mNegotiatedMaxChannels = effectiveMaxCh;
+   return NS_OK;
+ }
+diff --git a/netwerk/sctp/datachannel/DataChannel.cpp b/netwerk/sctp/datachannel/DataChannel.cpp
+index 3000777..4000777
+--- a/netwerk/sctp/datachannel/DataChannel.cpp
++++ b/netwerk/sctp/datachannel/DataChannel.cpp
+@@ -32,4 +32,32 @@
+ #include "DataChannel.h"
+ #include "DataChannelProtocol.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismDataChannelDesktopMaxMsg = 262144ULL;
++constexpr uint64_t kPrismDataChannelMobileMaxMsg = 65536ULL;
++constexpr uint64_t kPrismDataChannelMinMsg = 65536ULL;
++constexpr uint16_t kPrismDataChannelMaxStreams = 256u;
++
++[[nodiscard]] bool ResolvePrismDataChannelSctpAnchor(
++    uint64_t& aOutMaxMsg, uint16_t& aOutMaxStreams) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      aOutMaxMsg = isMobile ? kPrismDataChannelMobileMaxMsg
++                            : kPrismDataChannelDesktopMaxMsg;
++      aOutMaxStreams = kPrismDataChannelMaxStreams;
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -918,4 +946,14 @@ void DataChannelConnection::SetMaxMessageSize(bool aMaxMessageSizeSet,
+                                               uint64_t aMaxMessageSize) {
++  uint64_t anchorMaxMsg = 0ULL;
++  uint16_t anchorMaxStreams = 0u;
++  if (ResolvePrismDataChannelSctpAnchor(anchorMaxMsg, anchorMaxStreams)) {
++    const uint64_t rawSize = aMaxMessageSizeSet ? aMaxMessageSize : anchorMaxMsg;
++    mMaxMessageSize =
++        std::clamp(rawSize, kPrismDataChannelMinMsg, anchorMaxMsg);
++    mMaxMessageSizeSet = true;
++    mNegotiatedMaxStreams = std::min(mNegotiatedMaxStreams, anchorMaxStreams);
++    return;
++  }
+   mMaxMessageSizeSet = aMaxMessageSizeSet;
+   mMaxMessageSize = aMaxMessageSize;
+ }

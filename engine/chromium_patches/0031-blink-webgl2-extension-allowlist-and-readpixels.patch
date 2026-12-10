@@ -1,0 +1,127 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 31/34] blink/webgl2: enforce GPU-coherent WebGL2 extension allowlist and bounded deterministic readPixels perturbation
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 1000052..2000052 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -66,6 +66,8 @@
+ #include "prism/profile_loader/prism_profile_loader.h"
+ #include "prism/webgl/prism_webgl_limits.h"
+ #include "prism/webgl2/prism_webgl2_shader_precision.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include <algorithm>
+ 
+ namespace blink {
+ 
+@@ -3412,5 +3414,23 @@ std::optional<Vector<String>> WebGLRenderingContextBase::getSupportedExtensions(
+   if (isContextLost()) {
+     return std::nullopt;
+   }
++  if (IsWebGL2()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const auto gpu_profile =
++          (profile->os_family_enum == prism::OsFamily::kMacOS)
++              ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++          : (profile->os_family_enum == prism::OsFamily::kLinux)
++              ? prism::webgl2::GpuProfile::kAmdRadvLinux
++          : (profile->os_family_enum == prism::OsFamily::kAndroid)
++              ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++              : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++      prism::webgl2::WebGL2ShaderPrecision precision(gpu_profile);
++      Vector<String> filtered;
++      for (const auto ext : precision.GetSupportedExtensions()) {
++        filtered.push_back(String::FromUTF8(ext));
++      }
++      return filtered;
++    }
++  }
+   Vector<String> result;
+   for (const auto& entry : extensions_) {
+@@ -3456,6 +3476,22 @@ ScriptValue WebGLRenderingContextBase::getExtension(ScriptState* script_state,
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (IsWebGL2()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const auto gpu_profile =
++          (profile->os_family_enum == prism::OsFamily::kMacOS)
++              ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++          : (profile->os_family_enum == prism::OsFamily::kLinux)
++              ? prism::webgl2::GpuProfile::kAmdRadvLinux
++          : (profile->os_family_enum == prism::OsFamily::kAndroid)
++              ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++              : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++      prism::webgl2::WebGL2ShaderPrecision precision(gpu_profile);
++      if (!precision.IsExtensionSupported(name.Utf8())) {
++        return ScriptValue::CreateNull(script_state->GetIsolate());
++      }
++    }
++  }
+   return GetExtensionInternal(script_state, name);
+ }
+ 
+@@ -4910,3 +4946,26 @@ void WebGLRenderingContextBase::ReadPixelsHelper(
+   ContextGL()->ReadPixels(x, y, width, height, format, type,
+                           data + byte_offset);
++  if (format == GL_RGBA && type == GL_UNSIGNED_BYTE && width > 0 &&
++      height > 0) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const std::uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->canvas_seed, prism::seed_domain::kWebGL);
++      const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
++      const std::size_t total_bytes =
++          row_bytes * static_cast<std::size_t>(height);
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(
++              reinterpret_cast<std::uint8_t*>(data + byte_offset), total_bytes),
++          static_cast<std::uint32_t>(width),
++          static_cast<std::uint32_t>(height),
++          row_bytes};
++      std::string origin_str = "null";
++      if (auto* ctx = GetTopExecutionContext();
++          ctx && ctx->GetSecurityOrigin()) {
++        origin_str = ctx->GetSecurityOrigin()->ToString().Utf8();
++      }
++      prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(view, seed, origin_str);
++    }
++  }
+ }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index 1000053..2000053 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -28,5 +28,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
+ 
+ namespace blink {
+ 
+@@ -2640,6 +2642,23 @@ ScriptValue WebGL2RenderingContextBase::getParameter(
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto gpu_profile =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::webgl2::GpuProfile::kAmdRadvLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++            : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++    prism::webgl2::WebGL2ShaderPrecision precision(gpu_profile);
++    if (auto int_val = precision.GetParameterInt(pname)) {
++      return WebGLAny(script_state, *int_val);
++    }
++    if (auto float_val = precision.GetParameterFloat(pname)) {
++      return WebGLAny(script_state, *float_val);
++    }
++  }
+   switch (pname) {
+     case GL_MAX_3D_TEXTURE_SIZE:
+       return GetIntParameter(script_state, pname);

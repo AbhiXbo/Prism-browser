@@ -1,0 +1,124 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 495/495] dom/media + toolkit/resistfingerprinting: clamp Document Picture-in-Picture window geometry to deterministic letterbox steps under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/DocumentPictureInPictureWindow.cpp b/dom/media/DocumentPictureInPictureWindow.cpp
+index 3000495..4000495
+--- a/dom/media/DocumentPictureInPictureWindow.cpp
++++ b/dom/media/DocumentPictureInPictureWindow.cpp
+@@ -20,4 +20,44 @@
+ #include "DocumentPictureInPictureWindow.h"
+ #include "mozilla/dom/DocumentPictureInPictureBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr int32_t kPrismDocPipLetterboxStepW = 100;
++constexpr int32_t kPrismDocPipLetterboxStepH = 50;
++constexpr int32_t kPrismDocPipMinW = 200;
++constexpr int32_t kPrismDocPipMinH = 150;
++
++[[nodiscard]] int32_t ClampDocPipLetterboxAxis(
++    int32_t aRequested,
++    int32_t aMinAxis,
++    int32_t aMaxAxis,
++    int32_t aStep) noexcept {
++  const int32_t safeMax = std::max(aMinAxis, aMaxAxis);
++  const int32_t clamped = std::clamp(aRequested, aMinAxis, safeMax);
++  if (aStep <= 0) {
++    return clamped;
++  }
++  const int32_t stepped = (clamped / aStep) * aStep;
++  return std::clamp(stepped, aMinAxis, safeMax);
++}
++
++void ResolveDocPipMaxViewport(
++    const prism::PrismRuntimeProfile& aProfile,
++    int32_t* aOutMaxW,
++    int32_t* aOutMaxH) noexcept {
++  const double dpr = (aProfile.dpr > 0.0) ? aProfile.dpr : 1.0;
++  const int32_t maxW = static_cast<int32_t>(
++      std::floor(static_cast<double>(aProfile.screen_width) * 0.6 / dpr));
++  const int32_t maxH = static_cast<int32_t>(
++      std::floor(static_cast<double>(aProfile.screen_height) * 0.6 / dpr));
++  *aOutMaxW = std::max(kPrismDocPipMinW, maxW);
++  *aOutMaxH = std::max(kPrismDocPipMinH, maxH);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -118,5 +158,18 @@ void DocumentPictureInPictureWindow::ResizeTo(
+     int32_t aWidth,
+     int32_t aHeight,
+     ErrorResult& aRv) {
+-  ApplyWindowResizeInternal(aWidth, aHeight, aRv);
++  int32_t targetWidth = aWidth;
++  int32_t targetHeight = aHeight;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      int32_t maxW = kPrismDocPipMinW;
++      int32_t maxH = kPrismDocPipMinH;
++      ResolveDocPipMaxViewport(*profile, &maxW, &maxH);
++      targetWidth = ClampDocPipLetterboxAxis(
++          targetWidth, kPrismDocPipMinW, maxW, kPrismDocPipLetterboxStepW);
++      targetHeight = ClampDocPipLetterboxAxis(
++          targetHeight, kPrismDocPipMinH, maxH, kPrismDocPipLetterboxStepH);
++    }
++  }
++  ApplyWindowResizeInternal(targetWidth, targetHeight, aRv);
+ }
+@@ -156,4 +209,18 @@ void DocumentPictureInPictureWindow::GetInnerDimensions(
+     int32_t* aOutWidth,
+     int32_t* aOutHeight) {
+   QueryInnerDimensionsInternal(aOutWidth, aOutHeight);
++  if (!aOutWidth || !aOutHeight) {
++    return;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      int32_t maxW = kPrismDocPipMinW;
++      int32_t maxH = kPrismDocPipMinH;
++      ResolveDocPipMaxViewport(*profile, &maxW, &maxH);
++      *aOutWidth = ClampDocPipLetterboxAxis(
++          *aOutWidth, kPrismDocPipMinW, maxW, kPrismDocPipLetterboxStepW);
++      *aOutHeight = ClampDocPipLetterboxAxis(
++          *aOutHeight, kPrismDocPipMinH, maxH, kPrismDocPipLetterboxStepH);
++    }
++  }
+ }
+diff --git a/toolkit/components/resistfingerprinting/RFPHelper.cpp b/toolkit/components/resistfingerprinting/RFPHelper.cpp
+index 3000595..4000595
+--- a/toolkit/components/resistfingerprinting/RFPHelper.cpp
++++ b/toolkit/components/resistfingerprinting/RFPHelper.cpp
+@@ -28,4 +28,7 @@
+ #include "RFPHelper.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -248,5 +251,18 @@ void RFPHelper::ComputeDocumentPipLetterboxGeometry(
+     int32_t aRequestedWidth,
+     int32_t aRequestedHeight,
+     int32_t* aOutWidth,
+     int32_t* aOutHeight) {
++  if (!aOutWidth || !aOutHeight) {
++    return;
++  }
++  int32_t width = std::max(200, aRequestedWidth);
++  int32_t height = std::max(150, aRequestedHeight);
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const int32_t maxW = std::max(200, static_cast<int32_t>(profile->screen_width));
++    const int32_t maxH = std::max(150, static_cast<int32_t>(profile->screen_height));
++    width = std::min(width, maxW);
++    height = std::min(height, maxH);
++  }
++  *aOutWidth = std::max(200, (width / 100) * 100);
++  *aOutHeight = std::max(150, (height / 50) * 50);
+ }

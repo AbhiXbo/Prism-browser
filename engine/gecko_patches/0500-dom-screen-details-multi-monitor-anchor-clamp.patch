@@ -1,0 +1,113 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 500/500] dom/base + widget: clamp Window Management getScreenDetails to single-monitor real-device anchor geometry
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/nsGlobalWindowInner.cpp b/dom/base/nsGlobalWindowInner.cpp
+index 3000500..4000500
+--- a/dom/base/nsGlobalWindowInner.cpp
++++ b/dom/base/nsGlobalWindowInner.cpp
+@@ -64,4 +64,48 @@
+ #include "nsGlobalWindowInner.h"
+ #include "mozilla/dom/ScreenDetails.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismScreenAnchorBounds {
++  int32_t width = 1920;
++  int32_t height = 1080;
++  int32_t availHeight = 1040;
++  double dpr = 1.0;
++};
++
++[[nodiscard]] int32_t ComputeOsWorkAreaInset(prism::OsFamily aOsFamily) noexcept {
++  switch (aOsFamily) {
++    case prism::OsFamily::kMacOS:
++      return 25;
++    case prism::OsFamily::kWindows:
++      return 40;
++    case prism::OsFamily::kLinux:
++      return 32;
++    default:
++      return 0;
++  }
++}
++
++[[nodiscard]] PrismScreenAnchorBounds ResolvePrismScreenAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  PrismScreenAnchorBounds bounds;
++  bounds.width = aProfile.screen_width > 0u
++                     ? static_cast<int32_t>(
++                           std::clamp(aProfile.screen_width, 320u, 7680u))
++                     : 1920;
++  bounds.height = aProfile.screen_height > 0u
++                      ? static_cast<int32_t>(
++                            std::clamp(aProfile.screen_height, 240u, 4320u))
++                      : 1080;
++  const int32_t inset = ComputeOsWorkAreaInset(aProfile.os_family_enum);
++  bounds.availHeight = std::max(240, bounds.height - inset);
++  bounds.dpr = (aProfile.dpr >= 1.0 && aProfile.dpr <= 4.0) ? aProfile.dpr : 1.0;
++  return bounds;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -4210,8 +4254,21 @@ already_AddRefed<Promise> nsGlobalWindowInner::GetScreenDetails(
+     ErrorResult& aRv) {
+   RefPtr<Promise> promise = Promise::Create(GetParentObject(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const PrismScreenAnchorBounds anchor = ResolvePrismScreenAnchor(*profile);
++      RefPtr<ScreenDetails> singleMonitor =
++          ScreenDetails::CreateSingleMonitorAnchor(
++              this, 0, 0, anchor.width, anchor.height, 0, 0, anchor.width,
++              anchor.availHeight, anchor.dpr);
++      if (singleMonitor) {
++        promise->MaybeResolve(singleMonitor);
++        return promise.forget();
++      }
++    }
++  }
+   ResolveHostScreenDetailsAsync(promise);
+   return promise.forget();
+ }
+diff --git a/widget/nsScreenManager.cpp b/widget/nsScreenManager.cpp
+index 3000600..4000600
+--- a/widget/nsScreenManager.cpp
++++ b/widget/nsScreenManager.cpp
+@@ -26,4 +26,18 @@
+ #include "nsScreenManager.h"
+ #include "nsScreen.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++[[nodiscard]] bool ShouldClampMultiMonitorQueries() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::widget {
+@@ -168,6 +182,9 @@ nsresult nsScreenManager::ScreenForRect(int32_t aLeft,
+                                         int32_t aTop,
+                                         int32_t aWidth,
+                                         int32_t aHeight,
+                                         nsIScreen** aOutScreen) {
++  if (ShouldClampMultiMonitorQueries()) {
++    return GetPrimaryScreen(aOutScreen);
++  }
+   return ScreenForRectInternal(aLeft, aTop, aWidth, aHeight, aOutScreen);
+ }

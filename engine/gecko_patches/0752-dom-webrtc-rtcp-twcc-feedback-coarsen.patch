@@ -1,0 +1,119 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 752/755] dom/media/webrtc + third_party/libwebrtc: coarsen RTCP Transport-Wide Congestion Control (TWCC) arrival-time deltas and feedback cadence under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/libwebrtc/modules/remote_bitrate_estimator/remote_estimator_proxy.cc b/third_party/libwebrtc/modules/remote_bitrate_estimator/remote_estimator_proxy.cc
+index 3000752..4000752
+--- a/third_party/libwebrtc/modules/remote_bitrate_estimator/remote_estimator_proxy.cc
++++ b/third_party/libwebrtc/modules/remote_bitrate_estimator/remote_estimator_proxy.cc
+@@ -20,4 +20,39 @@
+ #include "modules/remote_bitrate_estimator/remote_estimator_proxy.h"
+ #include "modules/rtp_rtcp/source/rtcp_packet/transport_feedback.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr int64_t kPrismTwccArrivalQuantumUs = 2000;
++constexpr int64_t kPrismTwccMinFeedbackIntervalMs = 50;
++constexpr int64_t kPrismTwccMaxFeedbackIntervalMs = 250;
++
++[[nodiscard]] bool IsPrismTwccFeedbackCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] int64_t CoarsenPrismTwccArrivalTimeUs(
++    int64_t aArrivalTimeUs) noexcept {
++  if (aArrivalTimeUs <= 0) {
++    return 0;
++  }
++  return (aArrivalTimeUs / kPrismTwccArrivalQuantumUs) *
++         kPrismTwccArrivalQuantumUs;
++}
++
++[[nodiscard]] int64_t ClampPrismTwccSendIntervalMs(
++    int64_t aIntervalMs) noexcept {
++  const int64_t clamped = std::clamp(
++      aIntervalMs, kPrismTwccMinFeedbackIntervalMs,
++      kPrismTwccMaxFeedbackIntervalMs);
++  return (clamped / 10) * 10;
++}
++
++}  // namespace
+ 
+ namespace webrtc {
+@@ -162,6 +197,10 @@ void RemoteEstimatorProxy::IncomingPacket(int64_t arrival_time_ms,
+                                           const RTPHeader& header) {
+   if (!header.extension.hasTransportSequenceNumber) {
+     return;
+   }
++  int64_t effective_arrival_us = arrival_time_ms * 1000;
++  if (IsPrismTwccFeedbackCoarsenActive()) {
++    effective_arrival_us = CoarsenPrismTwccArrivalTimeUs(effective_arrival_us);
++  }
+-  OnPacketArrival(header.extension.transportSequenceNumber, arrival_time_ms * 1000);
++  OnPacketArrival(header.extension.transportSequenceNumber, effective_arrival_us);
+ }
+@@ -286,5 +325,9 @@ TimeDelta RemoteEstimatorProxy::Process(Timestamp now) {
+   TimeDelta send_interval = ComputeSendInterval();
++  if (IsPrismTwccFeedbackCoarsenActive()) {
++    send_interval = TimeDelta::Millis(
++        ClampPrismTwccSendIntervalMs(send_interval.ms()));
++  }
+   if (now >= last_process_time_ + send_interval) {
+     SendPeriodicFeedbacks(now);
+     last_process_time_ = now;
+   }
+diff --git a/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp b/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp
+index 3000852..4000852
+--- a/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp
++++ b/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp
+@@ -34,4 +34,33 @@
+ #include "VideoConduit.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismTwccReportStepMs = 4.0;
++constexpr double kPrismTwccReportRfpStepMs = 8.0;
++constexpr double kPrismTwccReportMaxDeltaMs = 10000.0;
++
++[[nodiscard]] bool ShouldCoarsenPrismConduitTwccFeedback() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePrismTwccDeltaMs(double aDeltaMs,
++                                              bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aDeltaMs) || aDeltaMs <= 0.0) {
++    return 0.0;
++  }
++  const double clamped = std::min(aDeltaMs, kPrismTwccReportMaxDeltaMs);
++  const double step =
++      aRfpEnabled ? kPrismTwccReportRfpStepMs : kPrismTwccReportStepMs;
++  return std::floor(clamped / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1842,5 +1871,9 @@ MediaConduitErrorCode WebrtcVideoConduit::OnRtcpTransportFeedback(
+     double aObservedDeltaMs) {
+   double effectiveDeltaMs = aObservedDeltaMs;
++  const bool rfpEnabled = nsRFPService::IsResistFingerprintingEnabled();
++  if (rfpEnabled || ShouldCoarsenPrismConduitTwccFeedback()) {
++    effectiveDeltaMs = QuantizePrismTwccDeltaMs(aObservedDeltaMs, rfpEnabled);
++  }
+   mLastTwccFeedbackDeltaMs = effectiveDeltaMs;
+   return kMediaConduitNoError;
+ }

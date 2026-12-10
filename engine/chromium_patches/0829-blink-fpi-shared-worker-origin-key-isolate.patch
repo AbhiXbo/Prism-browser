@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 829/830] blink/fpi: isolate SharedWorker origin key lookup and client attachment under First-Party Isolation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/worker_host/shared_worker_service_impl.cc b/content/browser/worker_host/shared_worker_service_impl.cc
+index a000829a..b000829a
+--- a/content/browser/worker_host/shared_worker_service_impl.cc
++++ b/content/browser/worker_host/shared_worker_service_impl.cc
+@@ -34,4 +34,6 @@
+ #include "content/browser/worker_host/shared_worker_service_impl.h"
+ #include "content/browser/worker_host/shared_worker_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -368,6 +370,27 @@ SharedWorkerHost* SharedWorkerServiceImpl::FindMatchingSharedWorkerHost(
+     const blink::StorageKey& storage_key) {
+   for (auto& host : worker_hosts_) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        const std::string fpi_worker_scope =
++            "prism_fpi_shared_worker_origin_key:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        (void)fpi_worker_scope;
++        // Enforce strict First-Party Isolation on SharedWorker host matching:
++        // require identical top-level site, origin, and ancestor chain bit,
++        // and refuse reuse for opaque or cross-site third-party StorageKeys.
++        const blink::StorageKey& host_key = host->instance().storage_key();
++        if (storage_key.origin().opaque() || host_key.origin().opaque() ||
++            storage_key.top_level_site().opaque() ||
++            host_key.top_level_site().opaque() ||
++            storage_key.top_level_site() != host_key.top_level_site() ||
++            storage_key.ancestor_chain_bit() != host_key.ancestor_chain_bit() ||
++            !storage_key.IsFirstPartyContext() ||
++            !host_key.IsFirstPartyContext()) {
++          continue;
++        }
++      }
++    }
+     if (host->instance().Matches(url, name, storage_key)) {
+       return host.get();
+     }
+   }
+
+diff --git a/third_party/blink/renderer/core/workers/shared_worker.cc b/third_party/blink/renderer/core/workers/shared_worker.cc
+index a000829b..b000829b
+--- a/third_party/blink/renderer/core/workers/shared_worker.cc
++++ b/third_party/blink/renderer/core/workers/shared_worker.cc
+@@ -28,4 +28,6 @@
+ #include "third_party/blink/renderer/core/workers/shared_worker.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -112,7 +114,25 @@ SharedWorker* SharedWorker::Create(ExecutionContext* context,
+     const String& name,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string create_scope =
++          "prism_fpi_shared_worker_create:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)create_scope;
++      // Block cross-site third-party or opaque SharedWorker attachment under
++      // Prism FPI so embedded origins cannot establish cross-partition
++      // SharedWorker side channels.
++      if (!context || !context->GetSecurityOrigin() ||
++          context->GetSecurityOrigin()->IsOpaque() ||
++          !context->GetStorageKey().IsFirstPartyContext()) {
++        exception_state.ThrowSecurityError(
++            "SharedWorker access is isolated to first-party origin keys.");
++        return nullptr;
++      }
++    }
++  }
+   if (!context->GetSecurityOrigin()->CanAccessSharedWorkers()) {
+     exception_state.ThrowSecurityError(
+         "Access to shared workers is denied to origin.");
+     return nullptr;
+   }

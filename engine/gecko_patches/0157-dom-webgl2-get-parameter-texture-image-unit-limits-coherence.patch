@@ -1,0 +1,108 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 157/160] dom/canvas: enforce WebGL2Context::GetParameter texture image unit limits coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGL2Context.cpp b/dom/canvas/WebGL2Context.cpp
+index 3000157..4000157
+--- a/dom/canvas/WebGL2Context.cpp
++++ b/dom/canvas/WebGL2Context.cpp
+@@ -28,4 +28,45 @@
+ #include "WebGL2Context.h"
+ #include "ClientWebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
++
++namespace {
++
++bool ResolvePrismTextureImageUnitLimit(
++    const prism::PrismRuntimeProfile& aProfile,
++    GLenum aPname,
++    GLint* aOutLimit) noexcept {
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  const bool isLinuxDesktop =
++      (aProfile.os_family_enum == prism::OsFamily::kLinux);
++  const bool isAppleGpu =
++      (aProfile.os_family_enum == prism::OsFamily::kMacOS ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS ||
++       aProfile.webgl_vendor.find("Apple") != std::string::npos);
++
++  const GLint stageUnits = (!isMobile && !isAppleGpu && isLinuxDesktop) ? 32 : 16;
++  const GLint combinedUnits = stageUnits * 2;
++  const GLint maxArrayLayers = isMobile ? 256 : 2048;
++
++  switch (aPname) {
++    case LOCAL_GL_MAX_TEXTURE_IMAGE_UNITS:
++    case LOCAL_GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS:
++      *aOutLimit = stageUnits;
++      return true;
++    case LOCAL_GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS:
++      *aOutLimit = combinedUnits;
++      return true;
++    case LOCAL_GL_MAX_ARRAY_TEXTURE_LAYERS:
++      *aOutLimit = maxArrayLayers;
++      return true;
++    default:
++      return false;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1420,6 +1461,13 @@ void WebGL2Context::GetParameter(JSContext* aCx, GLenum aPname,
+   if (IsContextLost()) {
+     aRetval.setNull();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    GLint anchoredLimit = 0;
++    if (ResolvePrismTextureImageUnitLimit(*profile, aPname, &anchoredLimit)) {
++      aRetval.setInt32(anchoredLimit);
++      return;
++    }
++  }
+   GetParameterInternal(aCx, aPname, aRetval, aRv);
+ }
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000257..4000257
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -38,4 +38,6 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLContextUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace mozilla {
+@@ -2610,6 +2612,27 @@ void ClientWebGLContext::GetParameter(JSContext* aCx, GLenum aPname,
+   if (IsContextLost()) {
+     aRetval.setNull();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    const bool isLinuxDesktop =
++        (profile->os_family_enum == prism::OsFamily::kLinux);
++    const GLint stageCap = (!isMobile && isLinuxDesktop) ? 32 : 16;
++    if (aPname == LOCAL_GL_MAX_TEXTURE_IMAGE_UNITS ||
++        aPname == LOCAL_GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS) {
++      aRetval.setInt32(stageCap);
++      return;
++    }
++    if (aPname == LOCAL_GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS) {
++      aRetval.setInt32(stageCap * 2);
++      return;
++    }
++    if (aPname == LOCAL_GL_MAX_ARRAY_TEXTURE_LAYERS) {
++      aRetval.setInt32(isMobile ? 256 : 2048);
++      return;
++    }
++  }
+   GetParameterInternal(aCx, aPname, aRetval, aCallerType, aRv);
+ }

@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 21/24] blink/sensors: gate Generic Sensors, Battery Status, and Gamepad APIs natively from active profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/sensor/sensor.cc b/third_party/blink/renderer/modules/sensor/sensor.cc
+index 1000029..2000029 100644
+--- a/third_party/blink/renderer/modules/sensor/sensor.cc
++++ b/third_party/blink/renderer/modules/sensor/sensor.cc
+@@ -22,6 +22,8 @@
+ #include "third_party/blink/renderer/modules/sensor/sensor.h"
+ #include "third_party/blink/renderer/modules/sensor/sensor_error_event.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++prism::sensors::OsPlatform MapPrismOsToSensorPlatform(
++    prism::OsFamily family) noexcept {
++  switch (family) {
++    case prism::OsFamily::kMacOS:
++      return prism::sensors::OsPlatform::kMacOS;
++    case prism::OsFamily::kLinux:
++      return prism::sensors::OsPlatform::kLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::sensors::OsPlatform::kAndroid;
++    case prism::OsFamily::kIOS:
++      return prism::sensors::OsPlatform::kIOS;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return prism::sensors::OsPlatform::kWindows;
++  }
++}
++
++}  // namespace
++
+ void Sensor::start() {
+   if (state_ != SensorState::kIdle) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.os_platform = MapPrismOsToSensorPlatform(profile->os_family_enum);
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kBalanced;
++    prism::sensors::PrismSensorPermissionApi sensor_api(cfg);
++    if (!sensor_api.IsSensorExposed(
++            prism::sensors::SensorType::kAccelerometer)) {
++      HandleError(DOMExceptionCode::kNotReadableError,
++                  "Sensor hardware unavailable on profile platform.");
++      return;
++    }
++  }
+   StartListening();
+ }
+diff --git a/third_party/blink/renderer/modules/battery/battery_manager.cc b/third_party/blink/renderer/modules/battery/battery_manager.cc
+index 1000030..2000030 100644
+--- a/third_party/blink/renderer/modules/battery/battery_manager.cc
++++ b/third_party/blink/renderer/modules/battery/battery_manager.cc
+@@ -16,6 +16,8 @@
+ #include "third_party/blink/renderer/modules/battery/battery_manager.h"
+ #include "third_party/blink/renderer/modules/battery/battery_status.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/secondary/prism_battery_gamepad_speech.h"
+ 
+ namespace blink {
+ 
+@@ -112,6 +114,20 @@ void BatteryManager::DidUpdateData() {
+   DCHECK(battery_dispatcher_);
+   const BatteryStatus* status = battery_dispatcher_->LatestData();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto form_factor =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::fingerprint::DeviceFormFactor::kMobile
++            : prism::fingerprint::DeviceFormFactor::kDesktop;
++    prism::fingerprint::BatterySpoofer spoofer(profile->canvas_seed,
++                                               form_factor);
++    const auto synthesized = spoofer.QueryNow();
++    battery_status_ = MakeGarbageCollected<BatteryStatus>(
++        synthesized.charging, synthesized.charging_time,
++        synthesized.discharging_time, synthesized.level);
++    return;
++  }
+   if (status) {
+     battery_status_ = MakeGarbageCollected<BatteryStatus>(*status);
+   }
+diff --git a/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc b/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
+index 1000031..2000031 100644
+--- a/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
++++ b/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
+@@ -20,6 +20,8 @@
+ #include "third_party/blink/renderer/modules/gamepad/navigator_gamepad.h"
+ #include "third_party/blink/renderer/modules/gamepad/gamepad.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/secondary/prism_battery_gamepad_speech.h"
+ 
+ namespace blink {
+ 
+@@ -118,6 +120,16 @@ HeapVector<Member<Gamepad>> NavigatorGamepad::getGamepads(
+     ExceptionState& exception_state) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    prism::fingerprint::GamepadSpoofer gamepad_spoofer(
++        prism::fingerprint::GamepadSpoofPolicy::kEmptyFourSlots);
++    if (gamepad_spoofer.ShouldSuppressConnectionEvents()) {
++      HeapVector<Member<Gamepad>> empty_slots(
++          static_cast<wtf_size_t>(prism::fingerprint::kGamepadSlotCount));
++      return empty_slots;
++    }
++  }
+   return Gamepads();
+ }
+ 

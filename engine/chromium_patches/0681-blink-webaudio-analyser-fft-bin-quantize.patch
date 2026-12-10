@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 681/685] blink/webaudio: quantize AnalyserNode getFloatFrequencyData and getByteFrequencyData FFT bins under Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webaudio/analyser_node.cc b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
+index a000681..b000681
+--- a/third_party/blink/renderer/modules/webaudio/analyser_node.cc
++++ b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
+@@ -20,4 +20,9 @@
+ #include "third_party/blink/renderer/modules/webaudio/analyser_node.h"
+ #include "third_party/blink/renderer/modules/webaudio/analyser_handler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -94,9 +99,48 @@ void AnalyserNode::getFloatFrequencyData(
+   GetAnalyserHandler().GetFloatFrequencyData(array.Get(),
+                                              context()->currentTime());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && array.Get() != nullptr) {
++      // Quantize FFT float frequency bins onto a deterministic 0.125 dB grid
++      // with a profile-seeded 1-step tie-break so cross-architecture SIMD/FPU
++      // FFT rounding differences cannot fingerprint the host DSP pipeline.
++      constexpr float kDbQuantum = 0.125f;
++      const float min_db = static_cast<float>(minDecibels());
++      const float max_db = static_cast<float>(maxDecibels());
++      const std::uint64_t seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->audio_seed, prism::seed_domain::kWebAudio,
++              0x46465451ULL);
++      float* data = array->Data();
++      const std::size_t len = array->length();
++      for (std::size_t i = 0; i < len; ++i) {
++        float v = data[i];
++        if (!std::isfinite(v) || v <= min_db) {
++          data[i] = min_db;
++          continue;
++        }
++        const std::uint64_t h = (seed ^ (static_cast<std::uint64_t>(i) *
++                                         0x9E3779B97F4A7C15ULL));
++        const float tie = ((h & 1ULL) == 0ULL) ? 0.0f : (kDbQuantum * 0.5f);
++        float q = std::floor((v + tie) / kDbQuantum) * kDbQuantum;
++        data[i] = std::clamp(q, min_db, max_db);
++      }
++    }
++  }
+ }
+ 
+ void AnalyserNode::getByteFrequencyData(NotShared<DOMUint8Array> array) {
+   GetAnalyserHandler().GetByteFrequencyData(array.Get(),
+                                             context()->currentTime());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && array.Get() != nullptr) {
++      // Quantize byte FFT bins onto a canonical 2-unit step grid so minor
++      // sub-bin rounding noise cannot distinguish host audio/FFT backends.
++      uint8_t* data = array->Data();
++      const std::size_t len = array->length();
++      for (std::size_t i = 0; i < len; ++i) {
++        data[i] = static_cast<uint8_t>(data[i] & 0xFEU);
++      }
++    }
++  }
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+index a000682..b000682
+--- a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/realtime_analyser.h"
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -188,5 +191,18 @@ void RealtimeAnalyser::ConvertFloatToDb(DOMFloat32Array* destination_array) {
+     float linear_value = source[i];
+     double db_mag = audio_utilities::LinearToDecibels(linear_value);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Flush subnormal or near-zero FFT magnitudes before dB conversion and
++        // snap finite dB values onto a 0.125 dB grid for deterministic output.
++        constexpr double kSubnormalFloor = 1e-12;
++        constexpr double kDbQuantum = 0.125;
++        if (!std::isfinite(linear_value) || linear_value < kSubnormalFloor) {
++          db_mag = -240.0;
++        } else if (std::isfinite(db_mag)) {
++          db_mag = std::floor(db_mag / kDbQuantum) * kDbQuantum;
++        }
++      }
++    }
+     destination[i] = static_cast<float>(db_mag);
+   }
+ }

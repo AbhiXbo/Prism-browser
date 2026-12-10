@@ -1,0 +1,22 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 3/8] blink: gate navigator.webdriver natively without JS injection
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/navigator_automation_information.cc b/third_party/blink/renderer/core/frame/navigator_automation_information.cc
+index 1000005..2000005 100644
+--- a/third_party/blink/renderer/core/frame/navigator_automation_information.cc
++++ b/third_party/blink/renderer/core/frame/navigator_automation_information.cc
+@@ -8,11 +8,15 @@
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+ bool NavigatorAutomationInformation::webdriver() const {
++  if (prism::profile_loader::IsNativeProfileActive()) {
++    return false;
++  }
+   if (DomWindow() && DomWindow()->GetFrame()) {
+     return DomWindow()->GetFrame()->GetSettings()->GetWebDriverEnabled();
+   }

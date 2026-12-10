@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 243/245] blink/css: enforce CSS color-gamut media query evaluator and dynamic display profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_query_evaluator.cc b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+index a0001da..b0001da 100644
+--- a/third_party/blink/renderer/core/css/media_query_evaluator.cc
++++ b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
+ #include "third_party/blink/renderer/core/css/media_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/keyboard_css/prism_keyboard_css_color.h"
+ 
+ namespace blink {
+@@ -762,5 +764,38 @@ static bool ColorGamutMediaFeatureEval(
+     const MediaQueryExpValue& value,
+     MediaQueryOperator,
+     const MediaValues& media_values) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::keyboard_css::ProfileConfig cfg;
++    cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                 ? prism::keyboard_css::TargetOS::kMacOS
++                 : (profile->os_family_enum == prism::OsFamily::kLinux
++                        ? prism::keyboard_css::TargetOS::kLinux
++                        : prism::keyboard_css::TargetOS::kWindows);
++    cfg.locale = profile->locale.empty() ? "en-US" : profile->locale;
++    cfg.seed = profile->canvas_seed;
++    if (profile->os_family_enum == prism::OsFamily::kIOS) {
++      cfg.color_gamut = prism::keyboard_css::ColorGamut::kP3;
++    } else if (profile->os_family_enum == prism::OsFamily::kAndroid) {
++      cfg.color_gamut = prism::keyboard_css::ColorGamut::kSrgb;
++    }
++    const auto mq = prism::keyboard_css::SynthesizeMediaQueries(cfg);
++    if (!value.IsValid()) {
++      return true;
++    }
++    if (!value.IsId()) {
++      return false;
++    }
++    switch (value.Id()) {
++      case CSSValueID::kSRGB:
++        return true;
++      case CSSValueID::kP3:
++        return mq.color_gamut == prism::keyboard_css::ColorGamut::kP3 ||
++               mq.color_gamut == prism::keyboard_css::ColorGamut::kRec2020;
++      case CSSValueID::kRec2020:
++        return mq.color_gamut == prism::keyboard_css::ColorGamut::kRec2020;
++      default:
++        return false;
++    }
++  }
+   bool is_valid = value.IsValid();
+   if (!is_valid) {
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a0001db..b0001db 100644
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/keyboard_css/prism_keyboard_css_color.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -214,2 +216,27 @@ ColorSpaceGamut MediaValuesDynamic::ColorGamut() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::keyboard_css::ProfileConfig cfg;
++    cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                 ? prism::keyboard_css::TargetOS::kMacOS
++                 : (profile->os_family_enum == prism::OsFamily::kLinux
++                        ? prism::keyboard_css::TargetOS::kLinux
++                        : prism::keyboard_css::TargetOS::kWindows);
++    cfg.locale = profile->locale.empty() ? "en-US" : profile->locale;
++    cfg.seed = profile->canvas_seed;
++    if (profile->os_family_enum == prism::OsFamily::kIOS) {
++      cfg.color_gamut = prism::keyboard_css::ColorGamut::kP3;
++    } else if (profile->os_family_enum == prism::OsFamily::kAndroid) {
++      cfg.color_gamut = prism::keyboard_css::ColorGamut::kSrgb;
++    }
++    const auto mq = prism::keyboard_css::SynthesizeMediaQueries(cfg);
++    switch (mq.color_gamut) {
++      case prism::keyboard_css::ColorGamut::kP3:
++        return ColorSpaceGamut::P3;
++      case prism::keyboard_css::ColorGamut::kRec2020:
++        return ColorSpaceGamut::BT2020;
++      case prism::keyboard_css::ColorGamut::kSrgb:
++      default:
++        return ColorSpaceGamut::SRGB;
++    }
++  }
+   return CalculateColorGamut(frame_);
+ }

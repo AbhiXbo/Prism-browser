@@ -1,0 +1,71 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 44/44] chrome/profile: isolate download and disk cache directories per active Prism profile ID
+License: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/download/download_prefs.cc b/chrome/browser/download/download_prefs.cc
+index 6000046..7000046 100644
+--- a/chrome/browser/download/download_prefs.cc
++++ b/chrome/browser/download/download_prefs.cc
+@@ -34,6 +34,8 @@
+ #include "chrome/browser/download/download_prefs.h"
+ #include "base/files/file_util.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
+ 
+ namespace {
+ 
+@@ -62,6 +64,21 @@ base::FilePath GetDefaultDownloadDirectory() {
++std::string SanitizePrismProfileId(std::string_view raw_id) {
++  std::string safe;
++  safe.reserve(raw_id.size());
++  for (const unsigned char ch : raw_id) {
++    if (std::isalnum(ch) || ch == '-' || ch == '_') {
++      safe.push_back(static_cast<char>(ch));
++    }
++  }
++  return safe.empty() ? "default" : safe;
++}
++
+ base::FilePath DownloadPrefs::GetDefaultDownloadDirectoryForProfile() const {
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    const std::string safe_id = SanitizePrismProfileId(active->profile_id);
++    base::FilePath isolated =
++        profile_->GetPath().AppendASCII("prism_downloads").AppendASCII(safe_id);
++    base::CreateDirectory(isolated);
++    return isolated;
++  }
+   return GetDefaultDownloadDirectory();
+ }
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+index 6000047..7000047 100644
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -52,6 +52,8 @@
+ #include "chrome/browser/profiles/profile_impl.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
+ 
+ namespace {
+ 
+@@ -942,6 +944,21 @@ base::FilePath ProfileImpl::GetCachePath(const base::FilePath& base_path) {
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    std::string safe_id;
++    safe_id.reserve(active->profile_id.size());
++    for (const unsigned char ch : active->profile_id) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    base::FilePath isolated_cache =
++        path_.AppendASCII("prism_cache").AppendASCII(safe_id);
++    base::CreateDirectory(isolated_cache);
++    return isolated_cache;
++  }
+   return chrome::GetUserCacheDirectory(base_path);
+ }

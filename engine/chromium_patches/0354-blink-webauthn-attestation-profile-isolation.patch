@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 354/355] blink/webauthn: isolate AuthenticatorAttestationResponse transports and PublicKeyCredential platform probes per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/credentialmanagement/authenticator_attestation_response.cc b/third_party/blink/renderer/modules/credentialmanagement/authenticator_attestation_response.cc
+index a0002c6..b0002c6 100644
+--- a/third_party/blink/renderer/modules/credentialmanagement/authenticator_attestation_response.cc
++++ b/third_party/blink/renderer/modules/credentialmanagement/authenticator_attestation_response.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/credentialmanagement/authenticator_attestation_response.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace blink {
+@@ -78,5 +81,26 @@ Vector<String> AuthenticatorAttestationResponse::getTransports() const {
+   if (transports_.empty()) {
+     return {};
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      constexpr std::uint64_t kWebAuthnAttestationDomain =
++          0x505249534D574154ULL;
++      const std::uint64_t scope_tag =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed ^ profile->rects_seed,
++              kWebAuthnAttestationDomain, 0);
++      (void)scope_tag;
++      // Return OS-anchor-coherent virtual transports scoped to the active
++      // Prism profile instead of exposing host hardware USB/NFC/BLE tokens.
++      Vector<String> isolated_transports;
++      isolated_transports.push_back("internal");
++      if (profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS ||
++          profile->os_family_enum == prism::OsFamily::kMacOS) {
++        isolated_transports.push_back("hybrid");
++      }
++      return isolated_transports;
++    }
++  }
+   return transports_;
+ }
+diff --git a/third_party/blink/renderer/modules/credentialmanagement/public_key_credential.cc b/third_party/blink/renderer/modules/credentialmanagement/public_key_credential.cc
+index a0002c7..b0002c7 100644
+--- a/third_party/blink/renderer/modules/credentialmanagement/public_key_credential.cc
++++ b/third_party/blink/renderer/modules/credentialmanagement/public_key_credential.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/modules/credentialmanagement/public_key_credential.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -214,7 +216,24 @@ ScriptPromise<IDLBoolean>
+ PublicKeyCredential::isUserVerifyingPlatformAuthenticatorAvailable(
+     ScriptState* script_state) {
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLBoolean>>(script_state);
+   auto promise = resolver->Promise();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Derive platform authenticator availability from the isolated Prism
++      // profile OS anchor rather than querying host TPM/biometric hardware.
++      const bool profile_supports_uvpa =
++          profile->os_family_enum == prism::OsFamily::kMacOS ||
++          profile->os_family_enum == prism::OsFamily::kWindows ||
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::string attestation_scope =
++          "prism_webauthn_uvpa:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)attestation_scope;
++      resolver->Resolve(profile_supports_uvpa);
++      return promise;
++    }
++  }
+   return promise;
+ }

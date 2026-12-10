@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 466/470] dom/performance: coarsen PerformancePaintTiming startTime and presentation timestamp under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformancePaintTiming.cpp b/dom/performance/PerformancePaintTiming.cpp
+index 3000466..4000466
+--- a/dom/performance/PerformancePaintTiming.cpp
++++ b/dom/performance/PerformancePaintTiming.cpp
+@@ -18,4 +18,31 @@
+ #include "PerformancePaintTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismPaintRfpQuantumMs = 100.0;
++constexpr double kPrismPaintFrameQuantumMs = 16.666666666666668;
++
++[[nodiscard]] bool IsPrismPaintCoarseningActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] DOMHighResTimeStamp CoarsenPrismPaintTimestampMs(
++    DOMHighResTimeStamp aRawMs, bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double quantum =
++      aRfpEnabled ? kPrismPaintRfpQuantumMs : kPrismPaintFrameQuantumMs;
++  const double quantized = std::floor(aRawMs / quantum) * quantum;
++  return quantized < 0.0 ? 0.0 : quantized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -42,6 +69,16 @@ DOMHighResTimeStamp PerformancePaintTiming::StartTime() const {
+-  return mRawStartTime;
++  if (IsPrismPaintCoarseningActive()) {
++    const bool rfp =
++        mPerformance && mPerformance->ShouldResistFingerprinting();
++    return CoarsenPrismPaintTimestampMs(mRawStartTime, rfp);
++  }
++  return mRawStartTime;
+ }
+ 
+ DOMHighResTimeStamp PerformancePaintTiming::PaintTime() const {
+-  return mRawPaintTime;
++  if (IsPrismPaintCoarseningActive()) {
++    const bool rfp =
++        mPerformance && mPerformance->ShouldResistFingerprinting();
++    return CoarsenPrismPaintTimestampMs(mRawPaintTime, rfp);
++  }
++  return mRawPaintTime;
+ }
+diff --git a/dom/performance/PerformanceMainThread.cpp b/dom/performance/PerformanceMainThread.cpp
+index 3000566..4000566
+--- a/dom/performance/PerformanceMainThread.cpp
++++ b/dom/performance/PerformanceMainThread.cpp
+@@ -24,4 +24,10 @@
+ #include "PerformanceMainThread.h"
+ #include "PerformancePaintTiming.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++constexpr double kPrismPaintDispatchQuantumMs = 100.0;
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -512,5 +518,16 @@ void PerformanceMainThread::BufferPaintTimingEntry(
+     PerformancePaintTiming* aEntry) {
+   MOZ_ASSERT(aEntry);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if ((!profile->profile_id.empty() || !profile->anchor_id.empty()) &&
++        ShouldResistFingerprinting()) {
++      const DOMHighResTimeStamp raw = aEntry->RawStartTime();
++      if (std::isfinite(raw) && raw > 0.0) {
++        aEntry->SetCoarsenedStartTime(
++            std::floor(raw / kPrismPaintDispatchQuantumMs) *
++            kPrismPaintDispatchQuantumMs);
++      }
++    }
++  }
+   mPaintEntries.AppendElement(aEntry);
+   QueueEntry(aEntry);
+ }

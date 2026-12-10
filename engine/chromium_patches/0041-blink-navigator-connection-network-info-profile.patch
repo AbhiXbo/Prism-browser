@@ -1,0 +1,77 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 41/44] blink/netinfo: align navigator.connection type, effectiveType, saveData, and downlinkMax with profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b/third_party/blink/renderer/modules/netinfo/network_information.cc
+index 6000042..7000042 100644
+--- a/third_party/blink/renderer/modules/netinfo/network_information.cc
++++ b/third_party/blink/renderer/modules/netinfo/network_information.cc
+@@ -24,6 +24,7 @@
+ #include "prism/profile_loader/prism_profile_loader.h"
+ #include "prism/storage/prism_storage_quota.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace blink {
+ 
+@@ -122,6 +123,28 @@ namespace {
++prism::sensors::NetworkConnectionState SynthesizePrismConnectionState(
++    const prism::PrismRuntimeProfile& profile) noexcept {
++  prism::sensors::ProfileConfig cfg;
++  cfg.profile_seed = profile.canvas_seed;
++  switch (profile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      cfg.os_platform = prism::sensors::OsPlatform::kMacOS;
++      break;
++    case prism::OsFamily::kLinux:
++      cfg.os_platform = prism::sensors::OsPlatform::kLinux;
++      break;
++    case prism::OsFamily::kAndroid:
++      cfg.os_platform = prism::sensors::OsPlatform::kAndroid;
++      break;
++    case prism::OsFamily::kIOS:
++      cfg.os_platform = prism::sensors::OsPlatform::kIOS;
++      break;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++      cfg.os_platform = prism::sensors::OsPlatform::kWindows;
++      break;
++  }
++  prism::sensors::PrismSensorPermissionApi api(cfg);
++  return api.SynthesizeNetworkConnection();
++}
++
+ }  // namespace
+ 
+ String NetworkInformation::type() const {
+@@ -136,6 +159,10 @@ String NetworkInformation::type() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto state = SynthesizePrismConnectionState(*profile);
++    return String::FromUTF8(prism::sensors::ToString(state.type));
++  }
+   return ConnectionTypeToString(type_);
+ }
+ 
+@@ -148,6 +175,10 @@ String NetworkInformation::effectiveType() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto state = SynthesizePrismConnectionState(*profile);
++    return String::FromUTF8(prism::sensors::ToString(state.effective_type));
++  }
+   return WebConnectionTypeToString(effective_type_);
+ }
+ 
+@@ -158,6 +189,15 @@ double NetworkInformation::downlinkMax() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto state = SynthesizePrismConnectionState(*profile);
++    return state.downlink_mbps;
++  }
+   return downlink_max_mbps_;
+ }
+ 
++bool NetworkInformation::saveData() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return SynthesizePrismConnectionState(*profile).save_data;
++  }
++  return save_data_;
++}
++
+ }  // namespace blink

@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 469/470] blink/css: enforce RFP color-gamut and video-color-gamut coherence across MediaValues and MediaValuesCached
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a00046c..b00046c
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -168,2 +169,11 @@ ColorSpaceGamut MediaValuesCached::ColorGamut() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Keep cached media snapshots used by preload scanning and off-main-thread
++    // CSS evaluation aligned with the active profile's RFP color-gamut tier so
++    // wide-gamut P3/Rec.2020 host panels do not diverge from dynamic queries.
++    const bool is_apple_p3 =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    return is_apple_p3 ? ColorSpaceGamut::kP3 : ColorSpaceGamut::kSRGB;
++  }
+   return data_.color_gamut;
+ }
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index a00046d..b00046d
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -22,4 +22,5 @@
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -242,3 +243,12 @@ ColorSpaceGamut MediaValues::CalculateColorGamut(LocalFrame* frame) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor base MediaValues::CalculateColorGamut() before screen color-space
++    // inspection so cached and dynamic color-gamut computations share one
++    // coherent RFP value.
++    const bool is_apple_p3 =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    return is_apple_p3 ? ColorSpaceGamut::kP3 : ColorSpaceGamut::kSRGB;
++  }
+   if (!frame || !frame->GetPage()) {
+     return ColorSpaceGamut::kUnknown;
+   }
+diff --git a/third_party/blink/renderer/core/css/media_query_evaluator.cc b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+index a00046e..b00046e
+--- a/third_party/blink/renderer/core/css/media_query_evaluator.cc
++++ b/third_party/blink/renderer/core/css/media_query_evaluator.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
+ #include "third_party/blink/renderer/core/css/media_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -826,5 +827,29 @@ bool VideoColorGamutMediaFeatureEval(const MediaQueryExpValue& value,
+                                      MediaFeaturePrefix op,
+                                      const MediaValues& media_values) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Align video-color-gamut media queries with the active RFP color-gamut
++    // anchor so HDR/Rec.2020 video pipeline capabilities do not contradict
++    // standard CSS color-gamut results.
++    const bool is_apple_p3 =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (!value.IsValid()) {
++      return true;
++    }
++    if (!value.IsId()) {
++      return false;
++    }
++    switch (value.Id()) {
++      case CSSValueID::kSRGB:
++        return true;
++      case CSSValueID::kP3:
++        return is_apple_p3;
++      case CSSValueID::kRec2020:
++        return false;
++      default:
++        return false;
++    }
++  }
+   if (!value.IsValid()) {
+     return media_values.ColorGamut() != ColorSpaceGamut::kUnknown;
+   }

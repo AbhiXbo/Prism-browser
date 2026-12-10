@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 629/630] blink/fonts: clamp CSS font-synthesis weight and style resolution to bundled OS font registry in FontDescription and CSSFontSelector
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_description.cc b/third_party/blink/renderer/platform/fonts/font_description.cc
+index a00062c..b00062c
+--- a/third_party/blink/renderer/platform/fonts/font_description.cc
++++ b/third_party/blink/renderer/platform/fonts/font_description.cc
+@@ -26,4 +26,7 @@
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
+ #include "third_party/blink/renderer/platform/fonts/opentype/font_settings.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -478,6 +481,36 @@ FontDescription::FontSynthesisWeight FontDescription::GetFontSynthesisWeight()
+     const {
+   const auto mode =
+       static_cast<FontSynthesisWeight>(fields_.font_synthesis_weight_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && mode == kAutoFontSynthesisWeight) {
++      // Clamp synthetic bold allowance to families verified in the bundled OS
++      // font registry so missing host faces cannot trigger divergent faux-bold
++      // metric probing across OS backends.
++      const std::string primary_family = family_list_.FamilyName().Utf8();
++      if (!primary_family.empty() &&
++          !prism::fonts::IsBundledFontAllowedForOs(profile->os_family,
++                                                   primary_family)) {
++        return kNoneFontSynthesisWeight;
++      }
++    }
++  }
+   return mode;
+ }
++
++FontDescription::FontSynthesisStyle FontDescription::GetFontSynthesisStyle()
++    const {
++  const auto mode =
++      static_cast<FontSynthesisStyle>(fields_.font_synthesis_style_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && mode == kAutoFontSynthesisStyle) {
++      const std::string primary_family = family_list_.FamilyName().Utf8();
++      if (!primary_family.empty() &&
++          !prism::fonts::IsBundledFontAllowedForOs(profile->os_family,
++                                                   primary_family)) {
++        return kNoneFontSynthesisStyle;
++      }
++    }
++  }
++  return mode;
++}
+ 
+diff --git a/third_party/blink/renderer/core/css/css_font_selector.cc b/third_party/blink/renderer/core/css/css_font_selector.cc
+index a00062d..b00062d
+--- a/third_party/blink/renderer/core/css/css_font_selector.cc
++++ b/third_party/blink/renderer/core/css/css_font_selector.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/core/css/css_font_selector.h"
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -118,7 +121,24 @@ const FontData* CSSFontSelector::GetFontData(
+     const FontDescription& font_description,
+     const FontFamily& font_family) {
++  FontDescription clamped_description = font_description;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Ensure CSSFontSelector suppresses synthetic weight/style expansion for
++      // families outside the active bundled OS font registry before FontCache
++      // lookup so synthetic bold/italic metrics stay registry-coherent.
++      const std::string family_utf8 = font_family.FamilyName().Utf8();
++      if (!family_utf8.empty() &&
++          !prism::fonts::IsBundledFontAllowedForOs(profile->os_family,
++                                                   family_utf8)) {
++        clamped_description.SetFontSynthesisWeight(
++            FontDescription::kNoneFontSynthesisWeight);
++        clamped_description.SetFontSynthesisStyle(
++            FontDescription::kNoneFontSynthesisStyle);
++      }
++    }
++  }
+   if (font_family.FamilyIsGeneric()) {
+-    return FontCache::Get().GetFontData(font_description,
++    return FontCache::Get().GetFontData(clamped_description,
+                                         font_family.FamilyName());
+   }
+ 

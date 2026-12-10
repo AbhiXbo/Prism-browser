@@ -1,0 +1,63 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 294/295] speech: align SpeechSynthesis voice list filtering and default voice selection with active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+index a000242..b000242 100644
+--- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
++++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+@@ -24,4 +24,5 @@
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis.h"
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis_voice.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -148,6 +149,19 @@ void SpeechSynthesis::UpdateVoiceList() {
+   voice_list_.clear();
+   const Vector<PlatformSpeechSynthesisVoice>& platform_voices =
+       platform_speech_synthesizer_->GetVoiceList();
++  std::string active_locale;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      // Anchor SpeechSynthesis voice list ordering and default selection to
++      // the active Prism profile locale and OS family.
++      active_locale = profile->locale;
++    }
++  }
+   for (const auto& voice : platform_voices) {
++    if (!active_locale.empty() && !voice.IsLocalService() &&
++        voice.Lang().Utf8().rfind(active_locale.substr(0, 2), 0) != 0) {
++      continue;
++    }
+     voice_list_.push_back(MakeGarbageCollected<SpeechSynthesisVoice>(voice));
+   }
+ }
+
+diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/speech/tts_controller_impl.cc
+index a000243..b000243 100644
+--- a/content/browser/speech/tts_controller_impl.cc
++++ b/content/browser/speech/tts_controller_impl.cc
+@@ -22,4 +22,5 @@
+ #include "content/browser/speech/tts_controller_impl.h"
+ #include "content/public/browser/browser_thread.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace content {
+@@ -402,6 +403,18 @@ void TtsControllerImpl::GetVoices(BrowserContext* browser_context,
+                                   const GURL& source_url,
+                                   std::vector<VoiceData>* out_voices) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   GetVoicesInternal(browser_context, source_url, out_voices);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && out_voices != nullptr) {
++      // Deterministically order exposed TTS voices by language then name so
++      // host voice installation order never leaks across Prism profiles.
++      std::stable_sort(
++          out_voices->begin(), out_voices->end(),
++          [](const VoiceData& a, const VoiceData& b) {
++            if (a.lang != b.lang) return a.lang < b.lang;
++            return a.name < b.name;
++          });
++    }
++  }
+ }

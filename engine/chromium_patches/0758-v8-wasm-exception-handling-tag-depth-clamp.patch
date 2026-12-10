@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 758/760] v8/wasm: clamp WebAssembly exception-handling try_table nesting depth and declared tag section limits
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/wasm/function-body-decoder-impl.h b/v8/src/wasm/function-body-decoder-impl.h
+index a00075a..b00075a
+--- a/v8/src/wasm/function-body-decoder-impl.h
++++ b/v8/src/wasm/function-body-decoder-impl.h
+@@ -26,4 +26,7 @@
+ #include "src/wasm/wasm-opcodes-inl.h"
+ #include "src/wasm/wasm-subtyping.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++#include <cstdint>
+ 
+ namespace v8::internal::wasm {
+@@ -2684,6 +2687,26 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
+   int DecodeTryTable(const uint8_t* pc, WasmOpcode opcode) {
+     TryTableImmediate imm(this, pc + 1, validate);
+     if (!this->Validate(pc + 1, imm)) return 0;
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Clamp nested try_table control depth and per-table catch-clause
++        // fanout to profile-anchored ceilings so crafted Wasm EH modules
++        // cannot probe Liftoff/Turboshaft handler-table compiler limits.
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const uint32_t max_eh_control_depth = is_mobile ? 64u : 128u;
++        const uint32_t max_catch_clauses = is_mobile ? 32u : 64u;
++        if (control_depth() >= max_eh_control_depth) {
++          this->DecodeError(pc, "try_table nesting depth exceeds profile cap");
++          return 0;
++        }
++        if (imm.table_count > max_catch_clauses) {
++          this->DecodeError(pc, "try_table catch count exceeds profile cap");
++          return 0;
++        }
++      }
++    }
+     BlockTypeImmediate block_imm(this->enabled_, this, pc + 1, validate);
+     if (!this->Validate(pc + 1, block_imm)) return 0;
+ 
+diff --git a/v8/src/wasm/module-decoder-impl.h b/v8/src/wasm/module-decoder-impl.h
+index a00075b..b00075b
+--- a/v8/src/wasm/module-decoder-impl.h
++++ b/v8/src/wasm/module-decoder-impl.h
+@@ -24,4 +24,7 @@
+ #include "src/wasm/wasm-limits.h"
+ #include "src/wasm/wasm-module.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace v8::internal::wasm {
+@@ -1142,6 +1145,22 @@ class ModuleDecoderImpl : public Decoder {
+   void DecodeTagSection() {
+     uint32_t tag_count = consume_count("tag count", kV8MaxWasmTags);
+     if (!ok()) return;
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Anchor maximum declared WebAssembly exception tags and tag signature
++        // arity to the active Prism profile class so module validation cannot
++        // fingerprint host memory tier or V8 tag-table growth boundaries.
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const uint32_t max_profile_tags = is_mobile ? 256u : 512u;
++        if (tag_count > max_profile_tags) {
++          errorf(pc(), "wasm tag count %u exceeds profile limit %u", tag_count,
++                 max_profile_tags);
++          return;
++        }
++      }
++    }
+     for (uint32_t i = 0; ok() && i < tag_count; ++i) {
+       const WasmTagSig* tag_sig = nullptr;
+       consume_exception_attribute();

@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 459/460] netwerk/protocol/http: enforce First-Party Isolation (FPI) and bounded TTL for HTTP Accept-CH-Lifetime Client Hints persistence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/ClientHintsStorage.cpp b/netwerk/protocol/http/ClientHintsStorage.cpp
+index 3000459..4000459
+--- a/netwerk/protocol/http/ClientHintsStorage.cpp
++++ b/netwerk/protocol/http/ClientHintsStorage.cpp
+@@ -18,4 +18,43 @@
+ #include "ClientHintsStorage.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint32_t kPrismMaxAcceptChLifetimeSeconds = 300;
++
++[[nodiscard]] bool IsPrismClientHintsFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool HasValidClientHintsFpiScope(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++nsAutoCString BuildClientHintsPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_ch_ttl:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -94,6 +133,26 @@ nsresult ClientHintsStorage::StoreAcceptCHLifetime(
+     const nsACString& aOriginKey,
+     const OriginAttributes& aOriginAttributes,
+     uint32_t aLifetimeSeconds) {
++  uint32_t effectiveLifetime = aLifetimeSeconds;
++  nsAutoCString scopedOriginKey(aOriginKey);
++  if (IsPrismClientHintsFpiActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!HasValidClientHintsFpiScope(aOriginAttributes)) {
++        return NS_OK;
++      }
++      const nsAutoCString partitionKey =
++          BuildClientHintsPartitionKey(*profile, aOriginAttributes);
++      if (!mActivePartitionKey.IsEmpty() &&
++          mActivePartitionKey != partitionKey) {
++        mPersistedHints.Clear();
++      }
++      mActivePartitionKey.Assign(partitionKey);
++      scopedOriginKey.Append('|');
++      scopedOriginKey.Append(partitionKey);
++      effectiveLifetime =
++          std::min(effectiveLifetime, kPrismMaxAcceptChLifetimeSeconds);
++    }
++  }
+-  mPersistedHints.InsertOrUpdate(aOriginKey, aLifetimeSeconds);
++  mPersistedHints.InsertOrUpdate(scopedOriginKey, effectiveLifetime);
+   return NS_OK;
+ }
+diff --git a/netwerk/protocol/http/HttpBaseChannel.cpp b/netwerk/protocol/http/HttpBaseChannel.cpp
+index 3000559..4000559
+--- a/netwerk/protocol/http/HttpBaseChannel.cpp
++++ b/netwerk/protocol/http/HttpBaseChannel.cpp
+@@ -26,4 +26,23 @@
+ #include "HttpBaseChannel.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldSuppressAcceptChLifetimePersistence(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++        return true;
++      }
++      return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++             aOriginAttributes.mPartitionKey.IsEmpty();
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1418,5 +1437,8 @@ nsresult HttpBaseChannel::ProcessAcceptCHLifetimeHeader(
+     const nsACString& aHeaderValue,
+     const OriginAttributes& aOriginAttributes) {
++  if (ShouldSuppressAcceptChLifetimePersistence(aOriginAttributes)) {
++    return NS_OK;
++  }
+   if (aHeaderValue.IsEmpty()) {
+     return NS_OK;
+   }

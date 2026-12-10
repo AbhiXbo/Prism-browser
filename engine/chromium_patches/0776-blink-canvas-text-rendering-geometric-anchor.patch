@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 776/780] blink/canvas: anchor Canvas 2D geometricPrecision text baseline lattice and linear SkFont paint state
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index a000776..b000776
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -36,4 +36,10 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h"
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <string>
+ 
+ namespace blink {
+@@ -2640,9 +2646,58 @@ void BaseRenderingContext2D::DrawTextInternal(
+   if (!std::isfinite(x) || !std::isfinite(y)) {
+     return;
+   }
+   if (max_width && (!std::isfinite(*max_width) || *max_width <= 0)) {
+     return;
+   }
++  double anchored_x = x;
++  double anchored_y = y;
++  std::optional<double> anchored_max_width = max_width;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const FontDescription& desc = AccessFont().GetFontDescription();
++      if (desc.TextRendering() == kGeometricPrecision ||
++          desc.TextRendering() == kAutoTextRendering) {
++        // Quantize Canvas 2D geometric text placement coordinates and optional
++        // maxWidth onto a deterministic 1/64-px lattice with a profile-seeded
++        // sub-LSB tie-breaker so host Skia/DirectWrite/CoreText subpixel
++        // snapping boundaries cannot diverge across OS backends.
++        constexpr double kGeomLattice = 64.0;
++        constexpr std::uint64_t kGeomTextSalt = 0x434E565445585447ULL;
++        double tie_breaker = 0.0;
++        if (profile->canvas_seed != 0) {
++          const std::uint64_t derived =
++              prism::PrismProfileLoader::DeriveSubsystemSeed(
++                  profile->canvas_seed, prism::seed_domain::kCanvas2D,
++                  kGeomTextSalt);
++          tie_breaker =
++              (static_cast<double>(derived & 0xFFULL) / 255.0 - 0.5) * 1e-4;
++        }
++        auto snap_geom = [&](double value) -> double {
++          const double scaled = (value + tie_breaker) * kGeomLattice;
++          const double snapped = std::nearbyint(scaled) / kGeomLattice;
++          return (snapped == 0.0) ? 0.0 : snapped;
++        };
++        anchored_x = snap_geom(anchored_x);
++        anchored_y = snap_geom(anchored_y);
++        if (anchored_max_width.has_value()) {
++          const double snapped_w = snap_geom(*anchored_max_width);
++          anchored_max_width = std::max(1.0 / kGeomLattice, snapped_w);
++        }
++        const std::string primary_family =
++            desc.Family().FamilyName().Utf8();
++        if (!prism::fonts::IsBundledFontAllowedForOs(profile->os_family,
++                                                     primary_family)) {
++          // Clamp non-bundled fallback advances to whole 1/16-px increments.
++          constexpr double kFallbackLattice = 16.0;
++          anchored_x =
++              std::nearbyint(anchored_x * kFallbackLattice) / kFallbackLattice;
++          anchored_y =
++              std::nearbyint(anchored_y * kFallbackLattice) / kFallbackLattice;
++        }
++      }
++    }
++  }
+-  gfx::PointF location(x, y);
++  gfx::PointF location(static_cast<float>(anchored_x),
++                       static_cast<float>(anchored_y));
+   DrawTextClamped(text, location, anchored_max_width, paint_type);
+ }
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+index a000777..b000777
+--- a/third_party/blink/renderer/platform/fonts/font_platform_data.cc
++++ b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/platform/fonts/font_platform_data.h"
+ #include "third_party/blink/renderer/platform/fonts/font.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/skia/include/core/SkFont.h"
+ 
+ namespace blink {
+@@ -214,7 +216,22 @@ SkFont FontPlatformData::CreateSkFont(const FontDescription* font_description)
+   SkFont font(typeface_, text_size_);
+   font.setEmbolden(synthetic_bold_);
+   font.setSkewX(synthetic_italic_ ? -SK_Scalar1 / 4 : 0);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && font_description &&
++        font_description->TextRendering() == kGeometricPrecision) {
++      // Enforce linear unhinted grayscale antialiasing under geometricPrecision
++      // so host ClearType/DirectWrite/FreeType LCD subpixel striping and OS
++      // bytecode hinting cannot leak into Canvas 2D glyph rasterization.
++      font.setLinearMetrics(true);
++      font.setSubpixel(true);
++      font.setHinting(SkFontHinting::kNone);
++      font.setEdging(SkFont::Edging::kAntiAlias);
++      font.setEmbeddedBitmaps(false);
++      font.setForceAutoHinting(false);
++      return font;
++    }
++  }
+   font.setLinearMetrics(style_.use_subpixel_positioning);
+   font.setSubpixel(style_.use_subpixel_positioning);
+   return font;
+ }

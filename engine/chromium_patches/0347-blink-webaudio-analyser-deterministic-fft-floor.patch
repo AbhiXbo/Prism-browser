@@ -1,0 +1,91 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 347/350] blink/webaudio: enforce deterministic FFT noise floor and byte-bin farbling in AnalyserNode
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+index a0002c2..b0002c2 100644
+--- a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+@@ -28,4 +28,9 @@
+ #include "third_party/blink/renderer/modules/webaudio/realtime_analyser.h"
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <span>
+ 
+ namespace blink {
+@@ -228,4 +233,25 @@ void RealtimeAnalyser::ConvertToByteData(DOMUint8Array* destination_array) {
+     destination[i] = static_cast<unsigned char>(
+         std::clamp(scaled_value, 0.0, 255.0));
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (destination != nullptr && len > 0) {
++      const std::uint64_t fft_byte_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->audio_seed, prism::seed_domain::kWebAudio,
++              0x46465442ULL);
++      const prism::audio::FarbleContext ctx{
++          .profile_seed = fft_byte_seed,
++          .origin = profile->profile_id,
++          .sample_rate = 48000.0,
++          .channel_index = 0,
++      };
++      // Apply deterministic profile-seeded byte-bin farbling after dB-to-byte
++      // conversion to eliminate cross-architecture SIMD rounding divergence.
++      const prism::audio::AudioFarbler farbler;
++      farbler.FarbleByteFrequencyData(
++          std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(destination),
++                                  static_cast<std::size_t>(len)),
++          ctx);
++    }
++  }
+ }
+diff --git a/third_party/blink/renderer/modules/webaudio/analyser_handler.cc b/third_party/blink/renderer/modules/webaudio/analyser_handler.cc
+index a0002c3..b0002c3 100644
+--- a/third_party/blink/renderer/modules/webaudio/analyser_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/analyser_handler.cc
+@@ -16,4 +16,10 @@
+ #include "third_party/blink/renderer/modules/webaudio/analyser_handler.h"
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
++#include "prism/audio/prism_audio_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <span>
+ 
+ namespace blink {
+@@ -112,2 +118,31 @@ void AnalyserHandler::GetFloatFrequencyData(
+   analyser_.GetFloatFrequencyData(destination_array, current_time);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (destination_array != nullptr && destination_array->length() > 0) {
++      const float min_db = static_cast<float>(MinDecibels());
++      const float max_db = static_cast<float>(MaxDecibels());
++      std::span<float> bins(destination_array->Data(),
++                            destination_array->length());
++      // Clamp denormal and sub-floor FFT bins to a deterministic dB floor
++      // before applying profile-seeded frequency perturbation.
++      for (float& bin : bins) {
++        if (!std::isfinite(bin) || bin < min_db) {
++          bin = min_db;
++        } else if (bin > max_db) {
++          bin = max_db;
++        }
++      }
++      const std::uint64_t fft_floor_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->audio_seed, prism::seed_domain::kWebAudio,
++              0x464C4F52ULL);
++      const prism::audio::FarbleContext ctx{
++          .profile_seed = fft_floor_seed,
++          .origin = profile->anchor_id,
++          .sample_rate = static_cast<double>(Context()->sampleRate()),
++          .channel_index = 0,
++      };
++      const prism::audio::AudioFarbler farbler;
++      farbler.FarbleFloatFrequencyData(bins, ctx, min_db, max_db);
++    }
++  }
+ }

@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 267/270] net/ssl: partition TLS session ticket cache keys and resumption lookups per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/ssl/ssl_client_session_cache.cc b/net/ssl/ssl_client_session_cache.cc
+index a00020c..b00020c 100644
+--- a/net/ssl/ssl_client_session_cache.cc
++++ b/net/ssl/ssl_client_session_cache.cc
+@@ -16,4 +16,5 @@
+ #include "net/ssl/ssl_client_session_cache.h"
+ #include "base/time/clock.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace net {
+@@ -88,6 +89,18 @@ bssl::UniquePtr<SSL_SESSION> SSLClientSessionCache::Lookup(const Key& key) {
+   base::AutoLock lock(lock_);
++  Key scoped_key = key;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Partition TLS session ticket lookups per active Prism profile so
++      // resumption tickets cannot correlate identities across profiles.
++      scoped_key.server = HostPortPair(
++          profile->profile_id + "|" + key.server.host(), key.server.port());
++    }
++  }
+-  auto iter = cache_.Get(key);
++  auto iter = cache_.Get(scoped_key);
+   if (iter == cache_.end()) {
+     return nullptr;
+   }
+@@ -118,6 +131,15 @@ void SSLClientSessionCache::Insert(const Key& key,
+                                    bssl::UniquePtr<SSL_SESSION> session) {
+   base::AutoLock lock(lock_);
++  Key scoped_key = key;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      scoped_key.server = HostPortPair(
++          profile->profile_id + "|" + key.server.host(), key.server.port());
++    }
++  }
+-  auto iter = cache_.Get(key);
++  auto iter = cache_.Get(scoped_key);
+   if (iter == cache_.end()) {
+-    iter = cache_.Put(key, std::make_unique<Entry>());
++    iter = cache_.Put(scoped_key, std::make_unique<Entry>());
+   }
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index a00020d..b00020d 100644
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -32,4 +32,5 @@
+ #include "net/socket/ssl_client_socket_impl.h"
+ #include "net/ssl/ssl_client_session_cache.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace net {
+@@ -1164,6 +1165,15 @@ SSLClientSessionCache::Key SSLClientSocketImpl::GetSessionCacheKey(
+   key.dest_ip_addr = dest_ip_addr;
+   key.network_anonymization_key = ssl_config_.network_anonymization_key;
+   key.privacy_mode = ssl_config_.privacy_mode;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Bind session resumption key to the active Prism profile boundary.
++      key.network_anonymization_key =
++          NetworkAnonymizationKey::CreateTransient();
++    }
++  }
+   return key;
+ }

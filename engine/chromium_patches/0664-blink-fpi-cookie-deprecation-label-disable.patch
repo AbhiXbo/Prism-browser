@@ -1,0 +1,67 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 664/665] blink/fpi: disable navigator.cookieDeprecationLabel cross-site cohort probe under Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/cookie_deprecation_label/cookie_deprecation_label.cc b/third_party/blink/renderer/modules/cookie_deprecation_label/cookie_deprecation_label.cc
+index a000667..b000667
+--- a/third_party/blink/renderer/modules/cookie_deprecation_label/cookie_deprecation_label.cc
++++ b/third_party/blink/renderer/modules/cookie_deprecation_label/cookie_deprecation_label.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/cookie_deprecation_label/cookie_deprecation_label.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -42,4 +44,20 @@ ScriptPromise<IDLString> CookieDeprecationLabel::getValue(
+     ScriptState* script_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_cookie_deprecation_label:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable navigator.cookieDeprecationLabel.getValue() under active Prism
++      // FPI so third-party cookie deprecation cohort identifiers cannot link
++      // sessions across first-party sites.
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<IDLString>>(script_state);
++      auto promise = resolver->Promise();
++      resolver->Resolve(String());
++      return promise;
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLString>>(script_state);
+   auto promise = resolver->Promise();
+
+diff --git a/content/browser/cookie_deprecation_label/cookie_deprecation_label_document_service.cc b/content/browser/cookie_deprecation_label/cookie_deprecation_label_document_service.cc
+index a000668..b000668
+--- a/content/browser/cookie_deprecation_label/cookie_deprecation_label_document_service.cc
++++ b/content/browser/cookie_deprecation_label/cookie_deprecation_label_document_service.cc
+@@ -14,4 +14,7 @@
+ #include "content/browser/cookie_deprecation_label/cookie_deprecation_label_document_service.h"
+ #include "content/browser/cookie_deprecation_label/cookie_deprecation_label_manager_impl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <optional>
++#include <string>
+ 
+ namespace content {
+@@ -34,4 +37,16 @@ void CookieDeprecationLabelDocumentService::GetValue(
+     GetValueCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_cookie_deprecation_label_host:" + profile->profile_id +
++          "|" + profile->anchor_id;
++      (void)fpi_scope;
++      // Defense-in-depth: never return a cohort label over Mojo from the
++      // browser process under active Prism FPI.
++      std::move(callback).Run(std::nullopt);
++      return;
++    }
++  }
+   if (!render_frame_host().GetBrowserContext()) {
+     std::move(callback).Run(std::nullopt);
+     return;

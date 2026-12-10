@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 431/435] net/dns_prefetch: isolate DNS prefetch resolution and link rel=dns-prefetch hints per active Prism profile and FPI key
+License: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/predictors/preconnect_manager.cc b/chrome/browser/predictors/preconnect_manager.cc
+index a000431..b000431
+--- a/chrome/browser/predictors/preconnect_manager.cc
++++ b/chrome/browser/predictors/preconnect_manager.cc
+@@ -28,4 +28,7 @@
+ #include "chrome/browser/predictors/preconnect_manager.h"
+ #include "net/base/network_anonymization_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace predictors {
+@@ -214,5 +217,31 @@ void PreconnectManager::StartPreresolveHost(
+     const net::NetworkAnonymizationKey& network_anonymization_key,
+     net::NetworkTrafficAnnotationTag traffic_annotation) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_dns_prefetch_mu;
++      static std::string g_last_dns_prefetch_scope;
++      const std::string prefetch_scope =
++          "prism_dns_prefetch:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_dns_prefetch_mu);
++        if (!g_last_dns_prefetch_scope.empty() &&
++            g_last_dns_prefetch_scope != prefetch_scope) {
++          profile_switched = true;
++        }
++        g_last_dns_prefetch_scope = prefetch_scope;
++      }
++      // Require a populated First-Party Isolation network anonymization key
++      // and drop queued speculative DNS preresolves across profile switches.
++      if (network_anonymization_key.IsEmpty() || profile_switched) {
++        if (profile_switched) {
++          queued_jobs_.clear();
++        }
++        return;
++      }
++    }
++  }
+   if (!url.SchemeIsHTTPOrHTTPS()) {
+     return;
+diff --git a/third_party/blink/renderer/core/loader/preload_helper.cc b/third_party/blink/renderer/core/loader/preload_helper.cc
+index a000432..b000432
+--- a/third_party/blink/renderer/core/loader/preload_helper.cc
++++ b/third_party/blink/renderer/core/loader/preload_helper.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/core/loader/preload_helper.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -162,5 +164,20 @@ void PreloadHelper::DnsPrefetchIfNeeded(
+     LocalFrame* local_frame,
+     LinkCaller caller) {
+   if (params.rel.IsDNSPrefetch() && params.href.IsValid()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        const std::string blink_dns_scope =
++            "prism_blink_dns_prefetch:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        (void)blink_dns_scope;
++        // Suppress cross-origin <link rel="dns-prefetch"> hints under active
++        // Prism profiles so third-party subresources cannot trigger FPI leaks.
++        if (!document || !document->GetSecurityOrigin() ||
++            !document->GetSecurityOrigin()->CanAccess(
++                SecurityOrigin::Create(params.href).get())) {
++          return;
++        }
++      }
++    }
+     UseCounter::Count(document, WebFeature::kLinkRelDnsPrefetch);
+     if (Settings* settings = document->GetSettings()) {

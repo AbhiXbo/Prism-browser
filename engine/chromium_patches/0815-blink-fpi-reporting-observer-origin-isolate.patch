@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 815/815] blink/fpi: enforce strict origin isolation on Blink ReportingContext report queuing and ReportingObserver callback delivery
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/reporting_context.cc b/third_party/blink/renderer/core/frame/reporting_context.cc
+index a000815a..b000815a
+--- a/third_party/blink/renderer/core/frame/reporting_context.cc
++++ b/third_party/blink/renderer/core/frame/reporting_context.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/core/frame/reporting_context.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -112,6 +115,31 @@ void ReportingContext::QueueReport(Report* report,
+                                    const Vector<String>& endpoints) {
+   if (!report) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string ctx_scope =
++          "prism_blink_fpi_reporting_ctx_origin:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)ctx_scope;
++      // Enforce strict exact-origin isolation in ReportingContext before
++      // buffering or dispatching reports to ReportingObserver instances so
++      // cross-origin or opaque-origin documents cannot leak report payloads.
++      ExecutionContext* context = GetSupplementable();
++      const SecurityOrigin* context_origin =
++          context ? context->GetSecurityOrigin() : nullptr;
++      scoped_refptr<const SecurityOrigin> report_origin =
++          SecurityOrigin::CreateFromString(report->url());
++      if (!context_origin || context_origin->IsOpaque() || !report_origin ||
++          report_origin->IsOpaque() ||
++          !context_origin->IsSameOriginWith(report_origin.get())) {
++        return;
++      }
++    }
++  }
+   CountUseOnlyInSameOrigin(report);
+   NotifyInternal(report);
+   SendToReportingAPI(report, endpoints);
+
+diff --git a/third_party/blink/renderer/core/frame/reporting_observer.cc b/third_party/blink/renderer/core/frame/reporting_observer.cc
+index a000815b..b000815b
+--- a/third_party/blink/renderer/core/frame/reporting_observer.cc
++++ b/third_party/blink/renderer/core/frame/reporting_observer.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/core/frame/reporting_observer.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -68,6 +71,29 @@ void ReportingObserver::QueueReport(Report* report) {
+   if (!report || !registered_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string obs_scope =
++          "prism_blink_fpi_reporting_obs_origin:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)obs_scope;
++      // Gate ReportingObserver::QueueReport on exact SecurityOrigin equality
++      // before appending to report_queue_ or scheduling async callback delivery.
++      const SecurityOrigin* context_origin =
++          execution_context_ ? execution_context_->GetSecurityOrigin()
++                             : nullptr;
++      scoped_refptr<const SecurityOrigin> report_origin =
++          SecurityOrigin::CreateFromString(report->url());
++      if (!context_origin || context_origin->IsOpaque() || !report_origin ||
++          report_origin->IsOpaque() ||
++          !context_origin->IsSameOriginWith(report_origin.get())) {
++        return;
++      }
++    }
++  }
+   if (!ObservedType(report->type())) {
+     return;
+   }
+   report_queue_.push_back(report);

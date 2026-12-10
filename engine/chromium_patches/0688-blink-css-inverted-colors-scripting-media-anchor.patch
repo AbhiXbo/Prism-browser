@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 688/690] blink/css: anchor inverted-colors, prefers-reduced-transparency, and scripting media features to OS profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index a00068f..b00068f
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -312,17 +313,42 @@ bool MediaValues::CalculateInvertedColors(LocalFrame* frame) {
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor CSS inverted-colors media feature at the MediaValues source so
++      // host OS accessibility inversion cannot leak across matchMedia or
++      // stylesheet evaluation.
++      return false;
++    }
++  }
+   return frame->GetSettings()->GetInvertedColors();
+ }
+ 
+ bool MediaValues::CalculatePrefersReducedTransparency(LocalFrame* frame) {
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor CSS prefers-reduced-transparency to the canonical OS profile
++      // baseline (no-preference) across all dynamic and cached media queries.
++      return false;
++    }
++  }
+   return frame->GetSettings()->GetPrefersReducedTransparency();
+ }
+ 
+ Scripting MediaValues::CalculateScripting(LocalFrame* frame) {
+   DCHECK(frame);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Expose canonical scripting: enabled when script execution is allowed
++      // for the frame, suppressing exotic initial-only state side-channels.
++      return frame->DomWindow() && frame->DomWindow()->CanExecuteScripts(
++                                       kNotAboutToExecuteScript)
++                 ? Scripting::kEnabled
++                 : Scripting::kNone;
++    }
++  }
+   if (!frame->DomWindow() ||
+       !frame->DomWindow()->CanExecuteScripts(kNotAboutToExecuteScript)) {
+     return Scripting::kNone;
+   }
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
+index a000690..b000690
+--- a/third_party/blink/renderer/core/exported/web_view_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
+@@ -42,4 +42,5 @@
+ #include "third_party/blink/renderer/core/exported/web_view_impl.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -1642,5 +1643,14 @@ void WebViewImpl::ApplyWebPreferences(
+   settings->SetInvertedColors(prefs.inverted_colors);
+   settings->SetPrefersReducedTransparency(prefs.prefers_reduced_transparency);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp host NativeTheme inverted-colors and reduced-transparency
++      // preferences to the active Prism OS baseline before Blink Settings
++      // propagates them to CSS Media Queries or SVG/compositor layers.
++      settings->SetInvertedColors(false);
++      settings->SetPrefersReducedTransparency(false);
++    }
++  }
+   settings->SetPreferredColorScheme(prefs.preferred_color_scheme);
+ }
+ 

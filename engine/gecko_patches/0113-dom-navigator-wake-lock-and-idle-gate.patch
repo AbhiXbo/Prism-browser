@@ -1,0 +1,57 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 113/115] dom/wakelock + dom/base: gate Screen Wake Lock acquisition and idle state exposure behind active Prism profile policy
+License: MIT OR Apache-2.0
+
+diff --git a/dom/wakelock/WakeLock.cpp b/dom/wakelock/WakeLock.cpp
+index 3000113..4000113 100644
+--- a/dom/wakelock/WakeLock.cpp
++++ b/dom/wakelock/WakeLock.cpp
+@@ -20,4 +20,5 @@
+ #include "mozilla/dom/WakeLock.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -112,6 +113,17 @@ already_AddRefed<Promise> WakeLock::Request(WakeLockType aType,
+   if (!mWindow || !mWindow->GetExtantDoc()) {
+     aRv.Throw(NS_ERROR_UNEXPECTED);
+     return nullptr;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    Document* doc = mWindow->GetExtantDoc();
++    const bool hasActivation =
++        doc && doc->HasValidTransientUserGestureActivation();
++    if (!mWindow->IsSecureContext() || !doc || doc->Hidden() ||
++        !hasActivation) {
++      aRv.ThrowNotAllowedError(
++          "Screen wake lock request blocked by active Prism profile policy.");
++      return nullptr;
++    }
++  }
+   return RequestInternal(aType, aRv);
+ }
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000213..4000213 100644
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -42,4 +42,5 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -1940,8 +1941,14 @@ WakeLock* Navigator::WakeLock() {
+   if (!mWindow) {
+     return nullptr;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    Document* doc = mWindow->GetDoc();
++    if (!mWindow->IsSecureContext() || !doc || doc->Hidden()) {
++      return nullptr;
++    }
++  }
+   if (!mWakeLock) {
+     mWakeLock = new dom::WakeLock(mWindow);
+   }
+   return mWakeLock;
+ }

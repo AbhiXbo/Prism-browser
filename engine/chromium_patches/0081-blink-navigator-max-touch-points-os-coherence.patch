@@ -1,0 +1,54 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 81/85] blink/navigator: enforce navigator.maxTouchPoints OS and pointer-media coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/navigator.cc b/third_party/blink/renderer/core/frame/navigator.cc
+index a000095..b000095 100644
+--- a/third_party/blink/renderer/core/frame/navigator.cc
++++ b/third_party/blink/renderer/core/frame/navigator.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -112,6 +114,15 @@ int Navigator::maxTouchPoints() const {
+   if (!DomWindow()) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    if (is_mobile) {
++      return 5;
++    }
++    return 0;
++  }
+   if (DomWindow()->GetFrame()->GetSettings()) {
+     return DomWindow()->GetFrame()->GetSettings()->GetMaxTouchPoints();
+   }
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index a000096..b000096 100644
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -264,5 +265,12 @@ mojom::blink::PointerType MediaValues::CalculatePrimaryPointerType(
+     LocalFrame* frame) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    return is_mobile ? mojom::blink::PointerType::kPointerCoarseType
++                     : mojom::blink::PointerType::kPointerFineType;
++  }
+   if (!frame || !frame->GetSettings()) {
+     return mojom::blink::PointerType::kPointerNone;
+   }
+   return frame->GetSettings()->GetPrimaryPointerType();

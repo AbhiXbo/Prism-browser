@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 377/380] dom/idle + widget: suppress IdleDetection API exposure and host idle telemetry under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/idle/IdleDetectorExposure.cpp b/dom/idle/IdleDetectorExposure.cpp
+index 3000377..4000377
+--- a/dom/idle/IdleDetectorExposure.cpp
++++ b/dom/idle/IdleDetectorExposure.cpp
+@@ -16,4 +16,16 @@
+ #include "mozilla/dom/IdleDetectorExposure.h"
+ #include "mozilla/StaticPrefs_dom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool ShouldSuppressPrismIdleDetection() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -42,6 +54,9 @@ bool IdleDetectorExposure::IsEnabledForWindow(
+     JSContext* aCx, JSObject* aGlobal) {
+   if (!StaticPrefs::dom_idle_detection_enabled()) {
+     return false;
+   }
++  if (ShouldSuppressPrismIdleDetection()) {
++    return false;
++  }
+   return IsSecureContextOrObjectIsFromSecureContext(aCx, aGlobal);
+ }
+diff --git a/widget/nsIdleService.cpp b/widget/nsIdleService.cpp
+index 3000477..4000477
+--- a/widget/nsIdleService.cpp
++++ b/widget/nsIdleService.cpp
+@@ -28,4 +28,6 @@
+ #include "nsIdleService.h"
+ #include "mozilla/Logging.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -264,5 +266,13 @@ bool nsIdleService::PollIdleTime(uint32_t* aIdleTime) {
+   if (!aIdleTime) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      constexpr uint32_t kPrismActiveUserIdleMs = 0u;
++      *aIdleTime = kPrismActiveUserIdleMs;
++      return true;
++    }
++  }
+   return PollIdleTimeNative(aIdleTime);
+ }
++
+@@ -312,3 +322,8 @@ void nsIdleService::NotifyScreenLockStateChanged(bool aLocked) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return;
++    }
++  }
+   mScreenLocked = aLocked;
+   DispatchIdleObservers();
+ }

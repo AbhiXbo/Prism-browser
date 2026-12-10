@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 507/510] blink/canvas+fonts: anchor Canvas 2D Skia text subpixel hinting and edging to active Prism OS profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+index a00050d..b00050d
+--- a/third_party/blink/renderer/platform/fonts/font_platform_data.cc
++++ b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/platform/fonts/font_platform_data.h"
+ #include "third_party/skia/include/core/SkFont.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/skia/include/core/SkFontTypes.h"
+ 
+ namespace blink {
+@@ -292,5 +294,36 @@ void FontPlatformData::SetupSkFont(SkFont* font,
+   font->setTypeface(typeface_);
+   font->setSize(SkFloatToScalar(text_size_));
+   font->setEmbolden(synthetic_bold_);
+   font->setSkewX(synthetic_italic_ ? -SK_Scalar1 / 4 : 0);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor Skia text hinting, subpixel positioning, and glyph edging to
++      // the active Prism OS family so Canvas 2D text rasterization remains
++      // coherent with the real-device OS profile across host platforms.
++      switch (profile->os_family_enum) {
++        case prism::OsFamily::kMacOS:
++        case prism::OsFamily::kIOS:
++          font->setHinting(SkFontHinting::kNone);
++          font->setSubpixel(true);
++          font->setEdging(SkFont::Edging::kAntiAlias);
++          font->setLinearMetrics(true);
++          break;
++        case prism::OsFamily::kWindows:
++          font->setHinting(SkFontHinting::kSlight);
++          font->setSubpixel(true);
++          font->setEdging(SkFont::Edging::kAntiAlias);
++          font->setLinearMetrics(false);
++          break;
++        case prism::OsFamily::kLinux:
++        case prism::OsFamily::kAndroid:
++        case prism::OsFamily::kUnknown:
++        default:
++          font->setHinting(SkFontHinting::kSlight);
++          font->setSubpixel(false);
++          font->setEdging(SkFont::Edging::kAntiAlias);
++          font->setLinearMetrics(false);
++          break;
++      }
++    }
++  }
+ }
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+index a00050e..b00050e
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h"
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/platform/fonts/font_smoothing_mode.h"
+ 
+ namespace blink {
+@@ -368,4 +370,20 @@ void CanvasRenderingContext2DState::SetFont(
+   font_ = Font(font_description, font_selector);
+   font_for_filter_ = font_;
+   realized_font_ = true;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Keep Canvas 2D FontDescription smoothing and text-rendering mode
++      // aligned with the active OS anchor so subpixel antialiasing differences
++      // between host ClearType/CoreText/FreeType do not leak into fillText().
++      FontDescription anchored_desc = font_.GetFontDescription();
++      anchored_desc.SetFontSmoothing(
++          profile->os_family_enum == prism::OsFamily::kMacOS ||
++                  profile->os_family_enum == prism::OsFamily::kIOS
++              ? kAntialiased
++              : kAutoSmoothing);
++      anchored_desc.SetTextRendering(kGeometricPrecision);
++      font_ = Font(anchored_desc, font_selector);
++      font_for_filter_ = font_;
++    }
++  }
+ }

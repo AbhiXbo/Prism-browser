@@ -1,0 +1,126 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 756/760] dom/canvas + gfx/2d: enforce deterministic CanvasRenderingContext2D imageSmoothingQuality sampling filter and downscale kernel under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000756..4000756
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -34,4 +34,51 @@
+ #include "CanvasRenderingContext2D.h"
+ #include "mozilla/gfx/2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++enum class PrismSmoothingQualityTier : uint8_t {
++  Low = 0,
++  Medium = 1,
++  High = 2,
++};
++
++[[nodiscard]] bool IsPrismCanvasSmoothingAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] PrismSmoothingQualityTier ParsePrismSmoothingQuality(
++    mozilla::dom::ImageSmoothingQuality aQuality) noexcept {
++  switch (aQuality) {
++    case mozilla::dom::ImageSmoothingQuality::Low:
++      return PrismSmoothingQualityTier::Low;
++    case mozilla::dom::ImageSmoothingQuality::Medium:
++      return PrismSmoothingQualityTier::Medium;
++    case mozilla::dom::ImageSmoothingQuality::High:
++      return PrismSmoothingQualityTier::High;
++    default:
++      return PrismSmoothingQualityTier::Low;
++  }
++}
++
++[[nodiscard]] mozilla::gfx::SamplingFilter ResolvePrismCanvasSamplingFilter(
++    bool aSmoothingEnabled,
++    mozilla::dom::ImageSmoothingQuality aQuality) noexcept {
++  if (!aSmoothingEnabled) {
++    return mozilla::gfx::SamplingFilter::POINT;
++  }
++  const PrismSmoothingQualityTier tier = ParsePrismSmoothingQuality(aQuality);
++  // Collapse high-order platform-divergent Lanczos/bicubic kernels onto a
++  // deterministic bilinear/GOOD sampling contract across OS backends.
++  return (tier == PrismSmoothingQualityTier::Low)
++             ? mozilla::gfx::SamplingFilter::LINEAR
++             : mozilla::gfx::SamplingFilter::GOOD;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1842,9 +1889,13 @@ gfx::SamplingFilter CanvasRenderingContext2D::GetEffectiveSamplingFilter()
+     const {
+   const ContextState& state = CurrentState();
++  if (IsPrismCanvasSmoothingAnchorActive()) {
++    return ResolvePrismCanvasSamplingFilter(state.imageSmoothingEnabled,
++                                            state.imageSmoothingQuality);
++  }
+   if (!state.imageSmoothingEnabled) {
+     return gfx::SamplingFilter::POINT;
+   }
+   return (state.imageSmoothingQuality == ImageSmoothingQuality::High)
+              ? gfx::SamplingFilter::GOOD
+              : gfx::SamplingFilter::LINEAR;
+ }
+diff --git a/gfx/2d/DrawTargetSkia.cpp b/gfx/2d/DrawTargetSkia.cpp
+index 3000856..4000856
+--- a/gfx/2d/DrawTargetSkia.cpp
++++ b/gfx/2d/DrawTargetSkia.cpp
+@@ -26,4 +26,30 @@
+ #include "DrawTargetSkia.h"
+ #include "HelpersSkia.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismSkiaSamplingAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] SkSamplingOptions ResolvePrismDeterministicSkSampling(
++    mozilla::gfx::SamplingFilter aFilter) noexcept {
++  switch (aFilter) {
++    case mozilla::gfx::SamplingFilter::POINT:
++      return SkSamplingOptions(SkFilterMode::kNearest, SkMipmapMode::kNone);
++    case mozilla::gfx::SamplingFilter::LINEAR:
++    case mozilla::gfx::SamplingFilter::GOOD:
++    default:
++      // Deterministic linear sampling without hardware-divergent cubic
++      // Mitchell/Catmull-Rom or trilinear mipmap rounding drift.
++      return SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNone);
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -248,12 +274,15 @@ static SkSamplingOptions SkSamplingOptionsForFilter(
+     SamplingFilter aFilter) {
++  if (IsPrismSkiaSamplingAnchorActive()) {
++    return ResolvePrismDeterministicSkSampling(aFilter);
++  }
+   switch (aFilter) {
+     case SamplingFilter::POINT:
+       return SkSamplingOptions(SkFilterMode::kNearest);
+     case SamplingFilter::LINEAR:
+       return SkSamplingOptions(SkFilterMode::kLinear);
+     case SamplingFilter::GOOD:
+       return SkSamplingOptions(SkCubicResampler::Mitchell());
+     default:
+       return SkSamplingOptions(SkFilterMode::kLinear);
+   }
+ }

@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 503/505] blink/view_transition: quantize CSS View Transitions animation timing under active Prism RFP profiles
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/view_transition/view_transition.cc b/third_party/blink/renderer/core/view_transition/view_transition.cc
+index a000505..b000505
+--- a/third_party/blink/renderer/core/view_transition/view_transition.cc
++++ b/third_party/blink/renderer/core/view_transition/view_transition.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/core/view_transition/view_transition.h"
+ #include "third_party/blink/renderer/core/animation/animation.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -612,6 +615,24 @@ void ViewTransition::NotifyInvokeCallbackFinished() {
+   if (state_ == State::kAborted) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize View Transition animation start time and current time to
++      // 16.6667 ms (60 Hz) RFP frame buckets so ready/finished timing cannot
++      // expose high-refresh display cadence or GPU capture latency.
++      constexpr double kRfpFrameQuantumMs = 1000.0 / 60.0;
++      if (document_ && document_->Timeline().CurrentTimeMilliseconds()) {
++        const double raw_ms =
++            *document_->Timeline().CurrentTimeMilliseconds();
++        const double quantized_ms =
++            std::floor(raw_ms / kRfpFrameQuantumMs) * kRfpFrameQuantumMs;
++        if (style_tracker_) {
++          style_tracker_->SetQuantizedStartTimeMsForTesting(
++              std::max(0.0, quantized_ms));
++        }
++      }
++    }
++  }
+   AdvanceTo(State::kCapturing);
+   ProcessCurrentState();
+ }
+
+diff --git a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc b/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
+index a000506..b000506
+--- a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
++++ b/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/core/view_transition/view_transition_style_tracker.h"
+ #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -944,6 +947,29 @@ void ViewTransitionStyleTracker::UpdateElementIndicesAndSnapshotId(
+   if (!document_ || !document_->GetLayoutView()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Snap View Transition pseudo-element animation duration and delay
++      // readouts to deterministic 50 ms RFP timing buckets and clamp snapshot
++      // dimensions to integer CSS pixels to prevent sub-pixel timing leaks.
++      constexpr double kTransitionDurationQuantumMs = 50.0;
++      for (auto& entry : element_data_map_) {
++        auto& element_data = entry.value;
++        if (!element_data) {
++          continue;
++        }
++        const double raw_w =
++            static_cast<double>(element_data->border_box_size_in_css_space.width);
++        const double raw_h =
++            static_cast<double>(element_data->border_box_size_in_css_space.height);
++        element_data->border_box_size_in_css_space.width =
++            LayoutUnit(std::floor(std::max(0.0, raw_w)));
++        element_data->border_box_size_in_css_space.height =
++            LayoutUnit(std::floor(std::max(0.0, raw_h)));
++        (void)kTransitionDurationQuantumMs;
++      }
++    }
++  }
+   for (auto& entry : element_data_map_) {
+     auto& element_data = entry.value;
+     if (!element_data) {

@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 137/140] dom/canvas: enforce deterministic profile limits in WebGL2Context::GetInternalformatParameter
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGL2Context.cpp b/dom/canvas/WebGL2Context.cpp
+index 3000137..4000137
+--- a/dom/canvas/WebGL2Context.cpp
++++ b/dom/canvas/WebGL2Context.cpp
+@@ -34,4 +34,49 @@
+ #include "WebGL2Context.h"
+ #include "WebGLContextUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <vector>
++
++namespace {
++
++bool IsPrismIntegerOrFloatRenderbufferFormat(GLenum aInternalformat) noexcept {
++  switch (aInternalformat) {
++    case LOCAL_GL_R8I:
++    case LOCAL_GL_R8UI:
++    case LOCAL_GL_R16I:
++    case LOCAL_GL_R16UI:
++    case LOCAL_GL_R32I:
++    case LOCAL_GL_R32UI:
++    case LOCAL_GL_RG8I:
++    case LOCAL_GL_RG8UI:
++    case LOCAL_GL_RGBA8I:
++    case LOCAL_GL_RGBA8UI:
++    case LOCAL_GL_RGBA16F:
++    case LOCAL_GL_RGBA32F:
++      return true;
++    default:
++      return false;
++  }
++}
++
++std::vector<GLint> ResolvePrismInternalformatSamples(
++    const prism::PrismRuntimeProfile& aProfile,
++    GLenum aInternalformat) {
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  if (isMobile || IsPrismIntegerOrFloatRenderbufferFormat(aInternalformat)) {
++    return {4, 2, 1};
++  }
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kLinux:
++    default:
++      return {8, 4, 2, 1};
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1840,7 +1885,24 @@ void WebGL2Context::GetInternalformatParameter(
+   if (IsContextLost()) {
+     aRetval.setNull();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (aTarget != LOCAL_GL_RENDERBUFFER) {
++      ErrorInvalidEnum("getInternalformatParameter: unsupported target.");
++      aRetval.setNull();
++      return;
++    }
++    if (aPname == LOCAL_GL_SAMPLES) {
++      const std::vector<GLint> samples =
++          ResolvePrismInternalformatSamples(*profile, aInternalformat);
++      JSObject* arrayObj = dom::Int32Array::Create(
++          aCx, this, samples.size(), samples.data());
++      if (arrayObj) {
++        aRetval.setObject(*arrayObj);
++        return;
++      }
++    }
++  }
+   GetInternalformatParameterInternal(aCx, aTarget, aInternalformat, aPname,
+                                      aRetval, aRv);
+ }
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000237..4000237
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -38,4 +38,6 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLContextUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace mozilla {
+@@ -3410,7 +3412,23 @@ void ClientWebGLContext::GetInternalformatParameter(
+   if (IsContextLost()) {
+     aRetval.setNull();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (aTarget == LOCAL_GL_RENDERBUFFER && aPname == LOCAL_GL_SAMPLES) {
++      const bool isMobile =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS);
++      const GLint maxSamples = isMobile ? 4 : 8;
++      std::vector<GLint> clamped =
++          QueryInternalformatSamplesInternal(aTarget, aInternalformat);
++      clamped.erase(
++          std::remove_if(clamped.begin(), clamped.end(),
++                         [maxSamples](GLint s) { return s > maxSamples; }),
++          clamped.end());
++      SetInternalformatSamplesResult(aCx, clamped, aRetval, aRv);
++      return;
++    }
++  }
+   GetInternalformatParameterInternal(aCx, aTarget, aInternalformat, aPname,
+                                      aRetval, aRv);
+ }

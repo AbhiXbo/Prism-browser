@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 168/170] blink/netinfo+platform: enforce NetworkInformation::saveData profile-consistent data-saver flag
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b/third_party/blink/renderer/modules/netinfo/network_information.cc
+index a000144..b000144 100644
+--- a/third_party/blink/renderer/modules/netinfo/network_information.cc
++++ b/third_party/blink/renderer/modules/netinfo/network_information.cc
+@@ -18,5 +18,7 @@
+ #include "third_party/blink/renderer/modules/netinfo/network_information.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
+ 
+ namespace blink {
+ 
+@@ -134,6 +136,24 @@ bool NetworkInformation::saveData() const {
+   if (!IsObserving()) {
+     return GetNetworkStateNotifier().SaveDataEnabled();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    prism::storage_quota::DeviceProfile dev_profile;
++    dev_profile.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x5341564544415441ULL, 1u);
++    dev_profile.device_class = is_mobile
++                                   ? prism::storage_quota::DeviceClass::kMobile
++                                   : prism::storage_quota::DeviceClass::kDesktop;
++    dev_profile.connection_profile =
++        is_mobile ? prism::storage_quota::ConnectionProfile::kMobile4G
++                  : prism::storage_quota::ConnectionProfile::kDesktopWifi;
++    dev_profile.save_data_requested = false;
++    const auto net_info =
++        prism::storage_quota::SynthesizeNetworkInformation(dev_profile);
++    return net_info.save_data;
++  }
+   return save_data_;
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/network/network_state_notifier.cc b/third_party/blink/renderer/platform/network/network_state_notifier.cc
+index a000145..b000145 100644
+--- a/third_party/blink/renderer/platform/network/network_state_notifier.cc
++++ b/third_party/blink/renderer/platform/network/network_state_notifier.cc
+@@ -14,5 +14,7 @@
+ #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
+ #include "third_party/blink/public/platform/web_effective_connection_type.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
+ 
+ namespace blink {
+ 
+@@ -188,6 +190,26 @@ bool NetworkStateNotifier::SaveDataEnabled() const {
+   base::AutoLock locker(lock_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    prism::storage_quota::DeviceProfile dev_profile;
++    dev_profile.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x5341564544415441ULL, 1u);
++    dev_profile.device_class = is_mobile
++                                   ? prism::storage_quota::DeviceClass::kMobile
++                                   : prism::storage_quota::DeviceClass::kDesktop;
++    dev_profile.connection_profile =
++        is_mobile ? prism::storage_quota::ConnectionProfile::kMobile4G
++                  : prism::storage_quota::ConnectionProfile::kDesktopWifi;
++    dev_profile.save_data_requested = false;
++    return prism::storage_quota::SynthesizeNetworkInformation(dev_profile)
++        .save_data;
++  }
+   return state_.save_data_enabled;
+ }
+ 
++void NetworkStateNotifier::SetSaveDataEnabled(bool enabled) {
++  base::AutoLock locker(lock_);
++  state_.save_data_enabled =
++      prism::PrismProfileLoader::GetActive() ? false : enabled;
++}

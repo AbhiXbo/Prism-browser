@@ -1,0 +1,84 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 655/655] blink/timing: coarsen Element Timing API PerformanceElementTiming::renderTime and loadTime under Prism RFP
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/performance_element_timing.cc b/third_party/blink/renderer/core/timing/performance_element_timing.cc
+index a000659..b000659
+--- a/third_party/blink/renderer/core/timing/performance_element_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_element_timing.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/core/timing/performance_element_timing.h"
+ #include "third_party/blink/renderer/core/timing/performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -84,8 +87,31 @@ DOMHighResTimeStamp PerformanceElementTiming::renderTime() const {
+   DOMHighResTimeStamp render_time = render_time_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen Element Timing renderTime onto a 5 ms RFP grid so
++      // sub-millisecond compositor presentation timestamps cannot fingerprint
++      // host display refresh or GPU pipeline latency.
++      constexpr double kElementTimingQuantumMs = 5.0;
++      if (!std::isfinite(render_time) || render_time <= 0.0) {
++        return 0.0;
++      }
++      return std::floor(render_time / kElementTimingQuantumMs) *
++             kElementTimingQuantumMs;
++    }
++  }
+   return render_time;
+ }
+ 
+ DOMHighResTimeStamp PerformanceElementTiming::loadTime() const {
+   DOMHighResTimeStamp load_time = load_time_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      constexpr double kElementTimingQuantumMs = 5.0;
++      if (!std::isfinite(load_time) || load_time <= 0.0) {
++        return 0.0;
++      }
++      return std::floor(load_time / kElementTimingQuantumMs) *
++             kElementTimingQuantumMs;
++    }
++  }
+   return load_time;
+ }
+
+diff --git a/third_party/blink/renderer/core/timing/window_performance.cc b/third_party/blink/renderer/core/timing/window_performance.cc
+index a00065a..b00065a
+--- a/third_party/blink/renderer/core/timing/window_performance.cc
++++ b/third_party/blink/renderer/core/timing/window_performance.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/core/timing/window_performance.h"
+ #include "third_party/blink/renderer/core/timing/performance_element_timing.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -912,5 +914,22 @@ void WindowPerformance::AddElementTiming(
+   DOMHighResTimeStamp start_time =
+       render_time != 0.0 ? render_time : load_time;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize Element Timing render_time, load_time, and derived start_time
++      // at entry creation so PerformanceObserver callbacks observe coherent
++      // 5 ms RFP-bucketed timestamps.
++      constexpr double kElementTimingQuantumMs = 5.0;
++      auto quantize = [](DOMHighResTimeStamp ts) -> DOMHighResTimeStamp {
++        if (!std::isfinite(ts) || ts <= 0.0) {
++          return 0.0;
++        }
++        return std::floor(ts / kElementTimingQuantumMs) * kElementTimingQuantumMs;
++      };
++      render_time = quantize(render_time);
++      load_time = quantize(load_time);
++      start_time = (render_time != 0.0) ? render_time : load_time;
++    }
++  }
+   auto* entry = PerformanceElementTiming::Create(
+       element_type, url, rect, start_time, load_time, identifier,
+       intrinsic_size, id, element, source);

@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 346/350] blink/webgl+gpu: enforce WebGL shader precision anchor coherence across client cache and Blink precision format objects
+License: MIT OR Apache-2.0
+
+diff --git a/gpu/command_buffer/client/gles2_implementation.cc b/gpu/command_buffer/client/gles2_implementation.cc
+index a0002c0..b0002c0 100644
+--- a/gpu/command_buffer/client/gles2_implementation.cc
++++ b/gpu/command_buffer/client/gles2_implementation.cc
+@@ -34,4 +34,9 @@
+ #include "gpu/command_buffer/client/gles2_implementation.h"
+ #include "gpu/command_buffer/common/gles2_cmd_utils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
++#include <cstdint>
++#include <optional>
++#include <string_view>
+ 
+ namespace gpu {
+@@ -1842,4 +1847,36 @@ void GLES2Implementation::GetShaderPrecisionFormat(GLenum shadertype,
+   if (range && precision) {
+     GetShaderPrecisionFormatHelper(shadertype, precisiontype, range, precision);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      prism::webgl2::GpuProfile gpu_profile =
++          prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++      switch (profile->os_family_enum) {
++        case prism::OsFamily::kMacOS:
++          gpu_profile = prism::webgl2::GpuProfile::kAppleMetalMacOS;
++          break;
++        case prism::OsFamily::kLinux:
++          gpu_profile = prism::webgl2::GpuProfile::kAmdRadvLinux;
++          break;
++        case prism::OsFamily::kAndroid:
++          gpu_profile = prism::webgl2::GpuProfile::kQualcommAdrenoAndroid;
++          break;
++        case prism::OsFamily::kWindows:
++        case prism::OsFamily::kIOS:
++        case prism::OsFamily::kUnknown:
++          gpu_profile = prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++          break;
++      }
++      const prism::webgl2::WebGL2ShaderPrecision anchor_precision(gpu_profile);
++      const std::optional<prism::webgl2::ShaderPrecisionFormat> coherent =
++          anchor_precision.GetShaderPrecisionFormat(
++              static_cast<std::uint32_t>(shadertype),
++              static_cast<std::uint32_t>(precisiontype));
++      if (coherent.has_value()) {
++        // Align client-side cached shader precision with the active GPU anchor
++        // so main-thread and OffscreenCanvas worker contexts report identically.
++        range[0] = static_cast<GLint>(coherent->range_min);
++        range[1] = static_cast<GLint>(coherent->range_max);
++        *precision = static_cast<GLint>(coherent->precision);
++      }
++    }
+   }
+ }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_shader_precision_format.cc b/third_party/blink/renderer/modules/webgl/webgl_shader_precision_format.cc
+index a0002c1..b0002c1 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_shader_precision_format.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_shader_precision_format.cc
+@@ -24,4 +24,8 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_shader_precision_format.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl2/prism_webgl2_shader_precision.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -34,4 +38,24 @@ WebGLShaderPrecisionFormat::WebGLShaderPrecisionFormat(GLint range_min,
+                                                        GLint range_max,
+                                                        GLint precision)
+     : range_min_(range_min), range_max_(range_max), precision_(precision) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::webgl2::GpuProfile gpu_profile =
++        prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++    if (profile->os_family_enum == prism::OsFamily::kMacOS) {
++      gpu_profile = prism::webgl2::GpuProfile::kAppleMetalMacOS;
++    } else if (profile->os_family_enum == prism::OsFamily::kLinux) {
++      gpu_profile = prism::webgl2::GpuProfile::kAmdRadvLinux;
++    } else if (profile->os_family_enum == prism::OsFamily::kAndroid) {
++      gpu_profile = prism::webgl2::GpuProfile::kQualcommAdrenoAndroid;
++    }
++    const prism::webgl2::WebGL2ShaderPrecision anchor_precision(gpu_profile);
++    if (const auto high_fp = anchor_precision.GetShaderPrecisionFormat(
++            prism::webgl2::gl::kFragmentShader,
++            prism::webgl2::gl::kHighFloat);
++        high_fp.has_value() && precision_ > high_fp->precision) {
++      range_min_ = std::min<GLint>(range_min_, high_fp->range_min);
++      range_max_ = std::min<GLint>(range_max_, high_fp->range_max);
++      precision_ = high_fp->precision;
++    }
++  }
+ }

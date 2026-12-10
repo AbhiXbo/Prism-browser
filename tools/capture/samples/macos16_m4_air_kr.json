@@ -1,0 +1,334 @@
+{
+  "schema_version": "1.0.0",
+  "capture_id": "real-macos16-m4-air-kr",
+  "os_family": "macos",
+  "os_release": "25.2.0",
+  "platform": "MacIntel",
+  "architecture": "arm64",
+  "hardware_concurrency": 10,
+  "gpu_renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+  "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+  "timezone": "Asia/Seoul",
+  "locale": "ko-KR",
+  "system_fonts": [
+    "-apple-system",
+    "Apple Color Emoji",
+    "Apple Symbols",
+    "Arial",
+    "Avenir",
+    "Avenir Next",
+    "Baskerville",
+    "Courier New",
+    "Futura",
+    "Geneva",
+    "Georgia",
+    "Gill Sans",
+    "Helvetica",
+    "Helvetica Neue",
+    "Lucida Grande",
+    "Menlo",
+    "Monaco",
+    "New York",
+    "Optima",
+    "Palatino",
+    "SF Compact",
+    "SF Mono",
+    "SF Pro",
+    "SF Pro Display",
+    "SF Pro Text",
+    "Times New Roman",
+    "Verdana"
+  ],
+  "captured_at_utc": "2026-12-08T14:06:10Z",
+  "client_hints": {
+    "brands": [
+      {
+        "brand": "Chromium",
+        "version": "136"
+      },
+      {
+        "brand": "Google Chrome",
+        "version": "136"
+      },
+      {
+        "brand": "Not.A/Brand",
+        "version": "99"
+      }
+    ],
+    "fullVersionList": [
+      {
+        "brand": "Chromium",
+        "version": "136.0.7103.93"
+      },
+      {
+        "brand": "Google Chrome",
+        "version": "136.0.7103.93"
+      },
+      {
+        "brand": "Not.A/Brand",
+        "version": "99.0.0.0"
+      }
+    ],
+    "platform": "macOS",
+    "platformVersion": "16.2.0",
+    "architecture": "arm",
+    "bitness": "64",
+    "mobile": false,
+    "model": ""
+  },
+  "screen_and_chrome": {
+    "width": 1710,
+    "height": 1107,
+    "availWidth": 1710,
+    "availHeight": 1069,
+    "outerWidth": 1710,
+    "outerHeight": 1069,
+    "innerWidth": 1710,
+    "innerHeight": 982,
+    "dpr": 2.0,
+    "scrollbarWidth": 0,
+    "colorDepth": 30,
+    "maxTouchPoints": 0
+  },
+  "webgl_parameters": {
+    "unmaskedVendor": "Google Inc. (Apple)",
+    "unmaskedRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+    "maxTextureSize": 16384,
+    "maxCubeMapTextureSize": 16384,
+    "maxVertexAttribs": 16,
+    "maxVaryingVectors": 31,
+    "maxCombinedTextureImageUnits": 32,
+    "extensions": [
+      "ANGLE_instanced_arrays",
+      "EXT_blend_minmax",
+      "EXT_clip_control",
+      "EXT_color_buffer_float",
+      "EXT_color_buffer_half_float",
+      "EXT_depth_clamp",
+      "EXT_disjoint_timer_query_webgl2",
+      "EXT_float_blend",
+      "EXT_polygon_offset_clamp",
+      "EXT_sRGB",
+      "EXT_texture_compression_bptc",
+      "EXT_texture_compression_rgtc",
+      "EXT_texture_filter_anisotropic",
+      "EXT_texture_norm16",
+      "KHR_parallel_shader_compile",
+      "OES_draw_buffers_indexed",
+      "OES_texture_float_linear",
+      "OVR_multiview2",
+      "WEBGL_clip_cull_distance",
+      "WEBGL_compressed_texture_astc",
+      "WEBGL_compressed_texture_etc",
+      "WEBGL_compressed_texture_s3tc",
+      "WEBGL_compressed_texture_s3tc_srgb",
+      "WEBGL_debug_renderer_info",
+      "WEBGL_debug_shaders",
+      "WEBGL_lose_context",
+      "WEBGL_multi_draw",
+      "WEBGL_provoking_vertex"
+    ],
+    "shaderPrecisionFormats": {
+      "vertex": {
+        "LOW_FLOAT": {
+          "rangeMin": 127,
+          "rangeMax": 127,
+          "precision": 23
+        },
+        "MEDIUM_FLOAT": {
+          "rangeMin": 127,
+          "rangeMax": 127,
+          "precision": 23
+        },
+        "HIGH_FLOAT": {
+          "rangeMin": 127,
+          "rangeMax": 127,
+          "precision": 23
+        },
+        "LOW_INT": {
+          "rangeMin": 31,
+          "rangeMax": 30,
+          "precision": 0
+        },
+        "MEDIUM_INT": {
+          "rangeMin": 31,
+          "rangeMax": 30,
+          "precision": 0
+        },
+        "HIGH_INT": {
+          "rangeMin": 31,
+          "rangeMax": 30,
+          "precision": 0
+        }
+      },
+      "fragment": {
+        "LOW_FLOAT": {
+          "rangeMin": 127,
+          "rangeMax": 127,
+          "precision": 23
+        },
+        "MEDIUM_FLOAT": {
+          "rangeMin": 127,
+          "rangeMax": 127,
+          "precision": 23
+        },
+        "HIGH_FLOAT": {
+          "rangeMin": 127,
+          "rangeMax": 127,
+          "precision": 23
+        },
+        "LOW_INT": {
+          "rangeMin": 31,
+          "rangeMax": 30,
+          "precision": 0
+        },
+        "MEDIUM_INT": {
+          "rangeMin": 31,
+          "rangeMax": 30,
+          "precision": 0
+        },
+        "HIGH_INT": {
+          "rangeMin": 31,
+          "rangeMax": 30,
+          "precision": 0
+        }
+      }
+    }
+  },
+  "webgpu_adapter": {
+    "backend": "metal",
+    "vendor": "apple",
+    "architecture": "metal-3",
+    "limits": {
+      "maxTextureDimension2D": 16384,
+      "maxBindGroups": 4,
+      "maxStorageBufferBindingSize": 134217728,
+      "maxComputeWorkgroupSizeX": 1024
+    },
+    "features": [
+      "depth-clip-control",
+      "depth32float-stencil8",
+      "texture-compression-bc",
+      "texture-compression-etc2",
+      "texture-compression-astc",
+      "timestamp-query",
+      "indirect-first-instance",
+      "shader-f16",
+      "rg11b10ufloat-renderable"
+    ]
+  },
+  "audio_stack": {
+    "sampleRate": 48000,
+    "maxChannelCount": 2,
+    "baseLatency": 0.005333333333333333,
+    "outputLatency": 0.015666666666666666
+  },
+  "fonts_inventory": {
+    "installedFonts": [
+      "-apple-system",
+      "Apple Color Emoji",
+      "Apple Symbols",
+      "Arial",
+      "Avenir",
+      "Avenir Next",
+      "Baskerville",
+      "Courier New",
+      "Futura",
+      "Geneva",
+      "Georgia",
+      "Gill Sans",
+      "Helvetica",
+      "Helvetica Neue",
+      "Lucida Grande",
+      "Menlo",
+      "Monaco",
+      "New York",
+      "Optima",
+      "Palatino",
+      "SF Compact",
+      "SF Mono",
+      "SF Pro",
+      "SF Pro Display",
+      "SF Pro Text",
+      "Times New Roman",
+      "Verdana"
+    ],
+    "systemUiFont": "SF Pro",
+    "textMetricsBaseline": {
+      "sampleText": "mmmmmmmmmmlli",
+      "fontPx": 72,
+      "sansWidth": 629.515625,
+      "serifWidth": 652.0,
+      "monoWidth": 563.53125
+    }
+  },
+  "media_and_codecs": {
+    "mediaDevices": [
+      {
+        "kind": "audioinput",
+        "label": "",
+        "groupId": "macbook-air-15-mic"
+      },
+      {
+        "kind": "audiooutput",
+        "label": "",
+        "groupId": "macbook-air-15-speakers"
+      },
+      {
+        "kind": "videoinput",
+        "label": "",
+        "groupId": "center-stage-camera"
+      }
+    ],
+    "speechVoices": [
+      "Yuna",
+      "Samantha"
+    ],
+    "videoCodecs": [
+      "av01.0.08M.08",
+      "vp09.00.10.08",
+      "avc1.640028",
+      "hvc1.1.6.L120.90"
+    ],
+    "audioCodecs": [
+      "opus",
+      "mp4a.40.2",
+      "flac",
+      "vorbis"
+    ]
+  },
+  "tls_and_http2": {
+    "ja4Profile": "t13d1516h2_8daaf6152771_02713d6af862",
+    "alpn": [
+      "h2",
+      "http/1.1"
+    ],
+    "http2Settings": {
+      "HEADER_TABLE_SIZE": 65536,
+      "ENABLE_PUSH": 0,
+      "INITIAL_WINDOW_SIZE": 6291456,
+      "MAX_HEADER_LIST_SIZE": 262144
+    },
+    "quicVersion": "h3-29/RFC9000"
+  },
+  "intl_and_timezone": {
+    "timezone": "Asia/Seoul",
+    "locale": "ko-KR",
+    "languages": [
+      "ko-KR",
+      "ko",
+      "en-US",
+      "en"
+    ],
+    "numberFormat": {
+      "decimal": ".",
+      "group": ",",
+      "numberingSystem": "latn"
+    },
+    "collator": {
+      "locale": "ko-KR",
+      "usage": "sort",
+      "sensitivity": "variant"
+    }
+  }
+}

@@ -1,0 +1,122 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 785/785] net/http3: synchronize HTTP/3 per-stream and control-stream RFC 9114 GREASE frame cadence coherently with active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_stream.cc b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_stream.cc
+index a000789..b000789
+--- a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_stream.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_stream.cc
+@@ -28,4 +28,9 @@
+ #include "quiche/quic/core/http/quic_spdy_stream.h"
+ #include "quiche/quic/core/http/http_encoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <functional>
++#include <string>
+ 
+ namespace quic {
+@@ -1486,6 +1491,45 @@ void QuicSpdyStream::MaybeWriteHttp3GreaseFrame() {
+   if (!VersionUsesHttp3(transport_version()) ||
+       !spdy_session_->http3_grease_randomness_enabled()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Synchronize per-request-stream RFC 9114 Section 7.2.8 GREASE frame
++      // insertion cadence and payload bounds to the active Prism OS/engine
++      // profile anchor and stream ID instead of unseeded per-stream PRNG draws.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      constexpr uint64_t kH3StreamGreaseDomain = 0x4833535452475245ULL;
++      const uint64_t anchor_hash = static_cast<uint64_t>(
++          std::hash<std::string>{}(profile->profile_id + "|" +
++                                   profile->anchor_id));
++      const uint64_t stream_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed ^ anchor_hash, kH3StreamGreaseDomain,
++              static_cast<uint64_t>(id()));
++      // Emit GREASE frame on 1-in-4 request streams for desktop profiles and
++      // 1-in-6 for mobile profiles to maintain OS-coherent wire cadence.
++      const uint64_t cadence_interval = is_mobile ? 6ULL : 4ULL;
++      if ((stream_seed % cadence_interval) != 0ULL) {
++        return;
++      }
++      const uint64_t grease_type =
++          0x1fULL * (((stream_seed >> 8) % 2048ULL) + 1ULL) + 0x21ULL;
++      const uint64_t max_payload_len = is_mobile ? 4ULL : 8ULL;
++      const uint64_t payload_len =
++          std::min<uint64_t>((stream_seed >> 24) % (max_payload_len + 1ULL),
++                             max_payload_len);
++      quiche::QuicheBuffer frame = HttpEncoder::SerializeFrameHeader(
++          grease_type, payload_len,
++          spdy_session_->connection()->helper()->GetStreamSendBufferAllocator());
++      WriteOrBufferData(frame.AsStringView(), false, nullptr);
++      if (payload_len > 0) {
++        const std::string zero_pad(static_cast<size_t>(payload_len), '\0');
++        WriteOrBufferData(zero_pad, false, nullptr);
++      }
++      return;
++    }
++  }
+   WriteGreasingFrame();
+ }
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/http/quic_send_control_stream.cc b/net/third_party/quiche/src/quiche/quic/core/http/quic_send_control_stream.cc
+index a00078a..b00078a
+--- a/net/third_party/quiche/src/quiche/quic/core/http/quic_send_control_stream.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/http/quic_send_control_stream.cc
+@@ -18,4 +18,9 @@
+ #include "quiche/quic/core/http/quic_send_control_stream.h"
+ #include "quiche/quic/core/http/http_encoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <functional>
++#include <string>
+ 
+ namespace quic {
+@@ -116,7 +121,41 @@ void QuicSendControlStream::MaybeSendSettingsFrame() {
+   if (settings_sent_) {
+     return;
+   }
+   WriteOrBufferData(settings_frame, false, nullptr);
+   settings_sent_ = true;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Emit a profile-coherent RFC 9114 GREASE frame on the HTTP/3 control
++      // stream right after SETTINGS with deterministic cadence and bounded
++      // length anchored to the active Prism OS/engine profile.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      constexpr uint64_t kH3CtrlGreaseDomain = 0x48334354524C4752ULL;
++      const uint64_t anchor_hash = static_cast<uint64_t>(
++          std::hash<std::string>{}(profile->profile_id + "|" +
++                                   profile->anchor_id));
++      const uint64_t ctrl_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed ^ anchor_hash, kH3CtrlGreaseDomain,
++              static_cast<uint64_t>(id()));
++      const uint64_t ctrl_cadence_mod = is_mobile ? 3ULL : 2ULL;
++      if ((ctrl_seed % ctrl_cadence_mod) == 0ULL) {
++        const uint64_t grease_type =
++            0x1fULL * (((ctrl_seed >> 10) % 1024ULL) + 1ULL) + 0x21ULL;
++        const uint64_t payload_len =
++            std::min<uint64_t>((ctrl_seed >> 26) % 5ULL, 4ULL);
++        quiche::QuicheBuffer header = HttpEncoder::SerializeFrameHeader(
++            grease_type, payload_len,
++            spdy_session_->connection()->helper()->GetStreamSendBufferAllocator());
++        WriteOrBufferData(header.AsStringView(), false, nullptr);
++        if (payload_len > 0) {
++          const std::string pad(static_cast<size_t>(payload_len), '\0');
++          WriteOrBufferData(pad, false, nullptr);
++        }
++      }
++      return;
++    }
++  }
+   SendRandomGreaseFrame();
+ }

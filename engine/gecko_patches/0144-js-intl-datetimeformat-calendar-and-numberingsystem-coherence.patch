@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 144/145] js/src/builtin/intl: enforce Intl.DateTimeFormat resolvedOptions calendar and numberingSystem coherence
+License: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/DateTimeFormat.cpp b/js/src/builtin/intl/DateTimeFormat.cpp
+index 3000144..4000144
+--- a/js/src/builtin/intl/DateTimeFormat.cpp
++++ b/js/src/builtin/intl/DateTimeFormat.cpp
+@@ -28,4 +28,37 @@
+ #include "builtin/intl/DateTimeFormat.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++const char* ResolvePrismDefaultCalendar(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string_view loc(aProfile.locale);
++  if (loc.starts_with("th-") || loc == "th") {
++    return "buddhist";
++  }
++  return "gregory";
++}
++
++const char* ResolvePrismDefaultNumberingSystem(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string_view loc(aProfile.locale);
++  if (loc.starts_with("ar-EG") || loc.starts_with("ar-SA")) {
++    return "arab";
++  }
++  return "latn";
++}
++
++bool IsExplicitUnicodeExtensionPresent(std::string_view aLocale,
++                                       std::string_view aKey) noexcept {
++  const size_t extPos = aLocale.find("-u-");
++  if (extPos == std::string_view::npos) {
++    return false;
++  }
++  return aLocale.find(aKey, extPos + 3) != std::string_view::npos;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -418,5 +451,24 @@ bool js::intl_DateTimeFormat_resolvedOptions(JSContext* cx, unsigned argc,
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<DateTimeFormatObject*> dtf(
+       cx, &args[0].toObject().as<DateTimeFormatObject>());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view requestedLocale = dtf->requestedLocaleAscii();
++    if (!IsExplicitUnicodeExtensionPresent(requestedLocale, "-ca-")) {
++      const char* cal = ResolvePrismDefaultCalendar(*profile);
++      JSString* calStr = NewStringCopyZ<CanGC>(cx, cal);
++      if (!calStr) {
++        return false;
++      }
++      dtf->setResolvedCalendar(calStr);
++    }
++    if (!IsExplicitUnicodeExtensionPresent(requestedLocale, "-nu-")) {
++      const char* numSys = ResolvePrismDefaultNumberingSystem(*profile);
++      JSString* nuStr = NewStringCopyZ<CanGC>(cx, numSys);
++      if (!nuStr) {
++        return false;
++      }
++      dtf->setResolvedNumberingSystem(nuStr);
++    }
++  }
+   return ResolveDateTimeFormatOptionsInternal(cx, dtf, args.rval());
+ }
+diff --git a/js/src/builtin/intl/Calendar.cpp b/js/src/builtin/intl/Calendar.cpp
+index 3000244..4000244
+--- a/js/src/builtin/intl/Calendar.cpp
++++ b/js/src/builtin/intl/Calendar.cpp
+@@ -18,4 +18,6 @@
+ #include "builtin/intl/Calendar.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace js::intl {
+@@ -94,2 +96,9 @@ const char* DefaultCalendarForLocale(const char* aLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view loc(profile->locale);
++    if (loc.starts_with("th-") || loc == "th") {
++      return "buddhist";
++    }
++    return "gregory";
++  }
+   return DefaultCalendarForLocaleInternal(aLocale);
+ }

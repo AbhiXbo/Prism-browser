@@ -1,0 +1,114 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 729/730] layout/generic + gfx/layers/apz: coarsen CSS ScrollTimeline layout and APZ compositor scroll progress buckets under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/generic/ScrollContainerFrame.cpp b/layout/generic/ScrollContainerFrame.cpp
+index 3000729..4000729
+--- a/layout/generic/ScrollContainerFrame.cpp
++++ b/layout/generic/ScrollContainerFrame.cpp
+@@ -34,4 +34,34 @@
+ #include "ScrollContainerFrame.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismScrollTimelineRfpStep = 0.02;
++constexpr double kPrismScrollTimelineDefaultStep = 0.01;
++
++[[nodiscard]] bool IsPrismScrollContainerCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismScrollProgressFraction(
++    double aRawProgress,
++    bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawProgress)) {
++    return 0.0;
++  }
++  const double clamped = std::clamp(aRawProgress, 0.0, 1.0);
++  const double step = aRfpEnabled ? kPrismScrollTimelineRfpStep
++                                  : kPrismScrollTimelineDefaultStep;
++  const double snapped = std::floor(clamped / step) * step;
++  return std::clamp(snapped, 0.0, 1.0);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -4920,8 +4950,15 @@ double ScrollContainerFrame::GetScrollTimelineProgress(
+     nscoord aCurrentOffset,
+     nscoord aMaxScrollOffset) const {
+   if (aMaxScrollOffset <= 0) {
+     return 0.0;
+   }
+-  return static_cast<double>(aCurrentOffset) /
+-         static_cast<double>(aMaxScrollOffset);
++  const double rawProgress = static_cast<double>(aCurrentOffset) /
++                             static_cast<double>(aMaxScrollOffset);
++  const bool rfp =
++      PresContext()->Document()->ShouldResistFingerprinting(
++          RFPTarget::ReduceTimerPrecision);
++  if (rfp || IsPrismScrollContainerCoarsenActive()) {
++    return CoarsenPrismScrollProgressFraction(rawProgress, rfp);
++  }
++  return std::clamp(rawProgress, 0.0, 1.0);
+ }
+diff --git a/gfx/layers/apz/src/AsyncPanZoomController.cpp b/gfx/layers/apz/src/AsyncPanZoomController.cpp
+index 3000829..4000829
+--- a/gfx/layers/apz/src/AsyncPanZoomController.cpp
++++ b/gfx/layers/apz/src/AsyncPanZoomController.cpp
+@@ -26,4 +26,33 @@
+ #include "AsyncPanZoomController.h"
+ #include "mozilla/StaticPrefs_privacy.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismApzScrollTimelineRfpStep = 0.02f;
++constexpr float kPrismApzScrollTimelineDefaultStep = 0.01f;
++
++[[nodiscard]] bool IsPrismApzScrollTimelineAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float CoarsenPrismApzTimelineProgress(
++    float aProgress,
++    bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aProgress)) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aProgress, 0.0f, 1.0f);
++  const float step = aRfpEnabled ? kPrismApzScrollTimelineRfpStep
++                                 : kPrismApzScrollTimelineDefaultStep;
++  return std::clamp(std::floor(clamped / step) * step, 0.0f, 1.0f);
++}
++
++}  // namespace
+ 
+ namespace mozilla::layers {
+@@ -6412,7 +6441,12 @@ float AsyncPanZoomController::ComputeScrollTimelineProgress(
+     CSSCoord aScrollOffset,
+     CSSCoord aScrollRange) const {
+   if (aScrollRange <= 0.0f) {
+     return 0.0f;
+   }
+-  return std::clamp(aScrollOffset / aScrollRange, 0.0f, 1.0f);
++  const float rawProgress = std::clamp(aScrollOffset / aScrollRange, 0.0f, 1.0f);
++  const bool rfp = StaticPrefs::privacy_resistFingerprinting();
++  if (rfp || IsPrismApzScrollTimelineAnchorActive()) {
++    return CoarsenPrismApzTimelineProgress(rawProgress, rfp);
++  }
++  return rawProgress;
+ }

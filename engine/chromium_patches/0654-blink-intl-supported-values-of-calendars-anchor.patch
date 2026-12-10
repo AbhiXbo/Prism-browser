@@ -1,0 +1,91 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 654/655] v8/intl: anchor Intl.supportedValuesOf calendar, collation, and numberingSystem sets to Prism OS/ICU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/intl-objects.cc b/v8/src/objects/intl-objects.cc
+index a000657..b000657
+--- a/v8/src/objects/intl-objects.cc
++++ b/v8/src/objects/intl-objects.cc
+@@ -26,4 +26,8 @@
+ #include "v8/src/objects/intl-objects.h"
+ #include "unicode/uenum.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
++#include <vector>
+ 
+ namespace v8 {
+@@ -2840,8 +2844,46 @@ MaybeDirectHandle<JSArray> Intl::SupportedValuesOf(
+   std::vector<std::string> values;
+   if (key == "calendar") {
+     values = AvailableCalendars();
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Anchor Intl.supportedValuesOf("calendar") to a canonical CLDR/ICU
++        // calendar set so host ICU build versions cannot be fingerprinted.
++        values = {"buddhist", "chinese", "coptic", "dangi", "ethioaa",
++                  "ethiopic", "gregory", "hebrew", "indian", "islamic-civil",
++                  "islamic-rgsa", "islamic-tbla", "islamic-umalqura", "iso8601",
++                  "japanese", "persian", "roc"};
++      }
++    }
+   } else if (key == "collation") {
+     values = AvailableCollations();
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Anchor Intl.supportedValuesOf("collation") to a canonical sorted set
++        // independent of OS-bundled ICU collation tables.
++        values = {"big5han", "compat", "dict", "direct", "ducet", "emoji",
++                  "eor", "gb2312", "phonebk", "phonetic", "pinyin", "reformed",
++                  "searchjl", "stroke", "trad", "unihan", "zhuyin"};
++      }
++    }
++  } else if (key == "numberingSystem") {
++    values = AvailableNumberingSystems();
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Anchor Intl.supportedValuesOf("numberingSystem") to a canonical
++        // Unicode/CLDR numbering system list per Prism profile.
++        values = {"adlm", "ahom", "arab", "arabext", "bali", "beng", "bhks",
++                  "brah", "cakm", "cham", "deva", "diak", "fullwide", "gong",
++                  "gonm", "gujr", "guru", "hanidec", "hmng", "hmnp", "java",
++                  "kali", "kawi", "khmr", "knda", "lana", "lanatham", "laoo",
++                  "latn", "lepc", "limb", "mathbold", "mathdbl", "mathmono",
++                  "mathsanb", "mathsans", "mlym", "modi", "mong", "mroo",
++                  "mtei", "mymr", "mymrshan", "mymrtlng", "nagm", "newa",
++                  "nkoo", "olck", "orya", "osma", "rohg", "saur", "segment",
++                  "shrd", "sind", "sinh", "sora", "sund", "takr", "talu",
++                  "tamldec", "telu", "thai", "tibt", "tirh", "tnsa", "vaii",
++                  "wara", "wcho"};
++      }
++    }
+   } else if (key == "currency") {
+     values = AvailableCurrencies();
+   }
+
+diff --git a/v8/src/builtins/builtins-intl.cc b/v8/src/builtins/builtins-intl.cc
+index a000658..b000658
+--- a/v8/src/builtins/builtins-intl.cc
++++ b/v8/src/builtins/builtins-intl.cc
+@@ -18,4 +18,7 @@
+ #include "v8/src/builtins/builtins-utils-inl.h"
+ #include "v8/src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
+ 
+ namespace v8 {
+@@ -122,4 +125,12 @@ BUILTIN(IntlSupportedValuesOf) {
+   HandleScope scope(isolate);
+   DirectHandle<Object> key = args.atOrUndefined(isolate, 1);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Route Intl.supportedValuesOf through the profile-anchored canonical
++      // enumeration path in Intl::SupportedValuesOf for deterministic
++      // calendar, collation, and numberingSystem output ordering.
++      RETURN_RESULT_OR_FAILURE(isolate, Intl::SupportedValuesOf(isolate, key));
++    }
++  }
+   RETURN_RESULT_OR_FAILURE(isolate, Intl::SupportedValuesOf(isolate, key));
+ }

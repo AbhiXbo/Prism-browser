@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 518/520] dom/animation: clamp CSS Scroll-Driven Animations ScrollTimeline and ViewTimeline frame-rate anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/animation/ScrollTimeline.cpp b/dom/animation/ScrollTimeline.cpp
+index 3000518..4000518
+--- a/dom/animation/ScrollTimeline.cpp
++++ b/dom/animation/ScrollTimeline.cpp
+@@ -18,4 +18,38 @@
+ #include "mozilla/dom/ScrollTimeline.h"
+ #include "mozilla/ScrollContainerFrame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismAnchoredFrameIntervalMs = 1000.0 / 60.0;
++constexpr double kPrismScrollProgressQuantum = 10000.0;
++
++[[nodiscard]] bool IsPrismScrollTimelineAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizeScrollTimelineProgress(double aProgress) noexcept {
++  if (!std::isfinite(aProgress)) {
++    return aProgress;
++  }
++  const double clamped = std::clamp(aProgress, 0.0, 1.0);
++  return std::round(clamped * kPrismScrollProgressQuantum) /
++         kPrismScrollProgressQuantum;
++}
++
++[[nodiscard]] double SnapTimelineTimestampToAnchorHz(double aTimeMs) noexcept {
++  if (!std::isfinite(aTimeMs) || aTimeMs <= 0.0) {
++    return aTimeMs;
++  }
++  return std::floor(aTimeMs / kPrismAnchoredFrameIntervalMs) *
++         kPrismAnchoredFrameIntervalMs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -142,3 +176,11 @@ Nullable<TimeDuration> ScrollTimeline::GetCurrentTimeAsDuration() const {
+   Nullable<TimeDuration> currentTime = ComputeRawScrollCurrentTime();
++  if (!currentTime.IsNull() && IsPrismScrollTimelineAnchorActive()) {
++    const double rawMs = currentTime.Value().ToMilliseconds();
++    const double snappedMs = SnapTimelineTimestampToAnchorHz(rawMs);
++    const double progress = QuantizeScrollTimelineProgress(
++        snappedMs / kPrismAnchoredFrameIntervalMs);
++    currentTime.SetValue(
++        TimeDuration::FromMilliseconds(progress * kPrismAnchoredFrameIntervalMs));
++  }
+   return currentTime;
+ }
+diff --git a/dom/animation/ViewTimeline.cpp b/dom/animation/ViewTimeline.cpp
+index 3000618..4000618
+--- a/dom/animation/ViewTimeline.cpp
++++ b/dom/animation/ViewTimeline.cpp
+@@ -16,4 +16,23 @@
+ #include "mozilla/dom/ViewTimeline.h"
+ #include "mozilla/dom/ScrollTimeline.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismViewTimelineFrameIntervalMs = 1000.0 / 60.0;
++constexpr double kPrismViewTimelineProgressQuantum = 10000.0;
++
++[[nodiscard]] double ClampViewTimelineProgress(double aProgress) noexcept {
++  if (!std::isfinite(aProgress)) {
++    return aProgress;
++  }
++  const double clamped = std::clamp(aProgress, 0.0, 1.0);
++  return std::round(clamped * kPrismViewTimelineProgressQuantum) /
++         kPrismViewTimelineProgressQuantum;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,3 +131,14 @@ double ViewTimeline::ComputeViewProgress(const TimeStamp& aRefreshTime) const {
+   double progress = ComputeRawViewProgress(aRefreshTime);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const double elapsedMs =
++          (aRefreshTime - mLastAnchorRefreshTime).ToMilliseconds();
++      if (elapsedMs >= 0.0 && elapsedMs < kPrismViewTimelineFrameIntervalMs &&
++          mHasCachedAnchoredProgress) {
++        return mCachedAnchoredProgress;
++      }
++      progress = ClampViewTimelineProgress(progress);
++    }
++  }
+   return progress;
+ }

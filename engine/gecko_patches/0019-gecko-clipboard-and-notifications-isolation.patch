@@ -1,0 +1,226 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 19/22] dom/events + dom/notification: isolate Clipboard per profile/origin and gate Notification permissions
+License: MIT OR Apache-2.0
+
+diff --git a/dom/events/Clipboard.cpp b/dom/events/Clipboard.cpp
+index 3000019..4000019 100644
+--- a/dom/events/Clipboard.cpp
++++ b/dom/events/Clipboard.cpp
+@@ -24,9 +24,52 @@
+ #include "mozilla/dom/Clipboard.h"
+ #include "mozilla/dom/Promise.h"
+ #include "nsGlobalWindowInner.h"
++#include "nsIPrincipal.h"
++#include "prism/clipboard/prism_clipboard_notifications.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+ 
++namespace {
++
++prism::clipboard::PlatformClass MapClipboardPlatform(
++    prism::OsFamily family) noexcept {
++  switch (family) {
++    case prism::OsFamily::kWindows:
++      return prism::clipboard::PlatformClass::kWindowsDesktop;
++    case prism::OsFamily::kMacOS:
++      return prism::clipboard::PlatformClass::kMacOSDesktop;
++    case prism::OsFamily::kAndroid:
++      return prism::clipboard::PlatformClass::kAndroidMobile;
++    case prism::OsFamily::kIOS:
++      return prism::clipboard::PlatformClass::kIOSMobile;
++    case prism::OsFamily::kLinux:
++    default:
++      return prism::clipboard::PlatformClass::kLinuxDesktop;
++  }
++}
++
++prism::clipboard::PrismClipboardNotificationsController&
++GetClipboardController(const prism::PrismRuntimeProfile& profile) {
++  static prism::clipboard::PrismClipboardNotificationsController controller([&] {
++    prism::clipboard::ModuleConfig cfg;
++    cfg.platform = MapClipboardPlatform(profile.os_family_enum);
++    cfg.clipboard_policy.isolation_scope =
++        prism::clipboard::ClipboardIsolationScope::kPerOrigin;
++    cfg.clipboard_policy.require_transient_activation_for_read = true;
++    cfg.clipboard_policy.require_transient_activation_for_write = true;
++    cfg.clipboard_policy.require_explicit_read_permission = true;
++    return cfg;
++  }());
++  return controller;
++}
++
++prism::clipboard::UserActivationState& GetClipboardActivationState() {
++  static prism::clipboard::UserActivationState state;
++  return state;
++}
++
++}  // namespace
++
+ already_AddRefed<Promise> Clipboard::ReadText(nsIPrincipal& aSubjectPrincipal,
+                                               ErrorResult& aRv) {
+@@ -162,5 +205,36 @@ already_AddRefed<Promise> Clipboard::ReadText(nsIPrincipal& aSubjectPrincipal,
+   if (NS_WARN_IF(aRv.Failed())) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString originUtf8;
++    aSubjectPrincipal.GetOrigin(originUtf8);
++    prism::clipboard::ExecutionContext ctx;
++    ctx.origin.assign(originUtf8.BeginReading(), originUtf8.Length());
++    ctx.is_secure_context = true;
++    if (nsPIDOMWindowInner* win = GetOwnerWindow()) {
++      Document* doc = win->GetExtantDoc();
++      ctx.document_focused = doc && doc->HasFocus(IgnoreErrors());
++      ctx.document_visible = doc && !doc->Hidden();
++      if (win->HasValidTransientUserGestureActivation()) {
++        GetClipboardActivationState().NotifyUserGesture(
++            static_cast<std::uint64_t>(PR_Now() / PR_USEC_PER_MSEC));
++      }
++    }
++    const std::uint64_t nowMs =
++        static_cast<std::uint64_t>(PR_Now() / PR_USEC_PER_MSEC);
++    auto& controller = GetClipboardController(*profile);
++    const auto result =
++        controller.ReadText(ctx, GetClipboardActivationState(), nowMs);
++    if (!result.ok) {
++      p->MaybeReject(
++          result.error == prism::clipboard::ClipboardError::kInsecureContext
++              ? NS_ERROR_DOM_SECURITY_ERR
++              : NS_ERROR_DOM_NOT_ALLOWED_ERR);
++      return p.forget();
++    }
++    p->MaybeResolve(NS_ConvertUTF8toUTF16(result.text.c_str(),
++                                          result.text.size()));
++    return p.forget();
++  }
+   return ReadTextInternal(p, aSubjectPrincipal, aRv);
+ }
+ 
+@@ -238,5 +312,35 @@ already_AddRefed<Promise> Clipboard::WriteText(
+   if (NS_WARN_IF(aRv.Failed())) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString originUtf8;
++    aSubjectPrincipal.GetOrigin(originUtf8);
++    prism::clipboard::ExecutionContext ctx;
++    ctx.origin.assign(originUtf8.BeginReading(), originUtf8.Length());
++    ctx.is_secure_context = true;
++    if (nsPIDOMWindowInner* win = GetOwnerWindow()) {
++      Document* doc = win->GetExtantDoc();
++      ctx.document_focused = doc && doc->HasFocus(IgnoreErrors());
++      ctx.document_visible = doc && !doc->Hidden();
++      if (win->HasValidTransientUserGestureActivation()) {
++        GetClipboardActivationState().NotifyUserGesture(
++            static_cast<std::uint64_t>(PR_Now() / PR_USEC_PER_MSEC));
++      }
++    }
++    NS_ConvertUTF16toUTF8 utf8Data(aData);
++    const std::uint64_t nowMs =
++        static_cast<std::uint64_t>(PR_Now() / PR_USEC_PER_MSEC);
++    auto& controller = GetClipboardController(*profile);
++    const auto result = controller.WriteText(
++        ctx, GetClipboardActivationState(),
++        std::string_view(utf8Data.BeginReading(), utf8Data.Length()), nowMs);
++    if (!result.ok) {
++      p->MaybeReject(NS_ERROR_DOM_NOT_ALLOWED_ERR);
++      return p.forget();
++    }
++    p->MaybeResolveWithUndefined();
++    return p.forget();
++  }
+   return WriteTextInternal(p, aData, aSubjectPrincipal, aRv);
+ }
+diff --git a/dom/notification/Notification.cpp b/dom/notification/Notification.cpp
+index 3000029..4000029 100644
+--- a/dom/notification/Notification.cpp
++++ b/dom/notification/Notification.cpp
+@@ -30,9 +30,45 @@
+ #include "mozilla/dom/Notification.h"
+ #include "mozilla/dom/Promise.h"
+ #include "nsIPrincipal.h"
++#include "prism/clipboard/prism_clipboard_notifications.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+ 
++namespace {
++
++prism::clipboard::PrismClipboardNotificationsController&
++GetNotificationController(const prism::PrismRuntimeProfile& profile) {
++  static prism::clipboard::PrismClipboardNotificationsController controller([&] {
++    prism::clipboard::ModuleConfig cfg;
++    cfg.platform = profile.os_family_enum == prism::OsFamily::kMacOS
++                       ? prism::clipboard::PlatformClass::kMacOSDesktop
++                   : profile.os_family_enum == prism::OsFamily::kWindows
++                       ? prism::clipboard::PlatformClass::kWindowsDesktop
++                       : prism::clipboard::PlatformClass::kLinuxDesktop;
++    cfg.notification_policy.prompt_policy =
++        prism::clipboard::NotificationPromptPolicy::kSilentDefault;
++    cfg.notification_policy.require_user_activation_for_request = true;
++    cfg.notification_policy.require_focus_for_request = true;
++    return cfg;
++  }());
++  return controller;
++}
++
++NotificationPermission MapNotificationPermission(
++    prism::clipboard::PermissionState state) noexcept {
++  switch (state) {
++    case prism::clipboard::PermissionState::kGranted:
++      return NotificationPermission::Granted;
++    case prism::clipboard::PermissionState::kDenied:
++      return NotificationPermission::Denied;
++    case prism::clipboard::PermissionState::kDefault:
++    default:
++      return NotificationPermission::Default;
++  }
++}
++
++}  // namespace
++
+ NotificationPermission Notification::GetPermission(const GlobalObject& aGlobal,
+                                                    ErrorResult& aRv) {
+@@ -412,4 +448,20 @@ NotificationPermission Notification::GetPermission(const GlobalObject& aGlobal,
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString originUtf8;
++    if (nsCOMPtr<nsIPrincipal> principal = aGlobal.GetSubjectPrincipal()) {
++      principal->GetOrigin(originUtf8);
++    }
++    prism::clipboard::ExecutionContext ctx;
++    ctx.origin.assign(originUtf8.BeginReading(), originUtf8.Length());
++    ctx.is_secure_context = true;
++    ctx.document_focused = true;
++    ctx.document_visible = true;
++    const auto perm =
++        GetNotificationController(*profile).GetNotificationPermission(ctx);
++    return MapNotificationPermission(perm.permission);
++  }
+   return GetPermissionInternal(aGlobal, aRv);
+ }
+ 
+@@ -480,5 +532,26 @@ already_AddRefed<Promise> Notification::RequestPermission(
+   if (NS_WARN_IF(aRv.Failed())) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString originUtf8;
++    if (nsCOMPtr<nsIPrincipal> principal = aGlobal.GetSubjectPrincipal()) {
++      principal->GetOrigin(originUtf8);
++    }
++    prism::clipboard::ExecutionContext ctx;
++    ctx.origin.assign(originUtf8.BeginReading(), originUtf8.Length());
++    ctx.is_secure_context = true;
++    ctx.document_focused = true;
++    ctx.document_visible = true;
++    prism::clipboard::UserActivationState activation;
++    const std::uint64_t nowMs =
++        static_cast<std::uint64_t>(PR_Now() / PR_USEC_PER_MSEC);
++    const auto perm = GetNotificationController(*profile)
++                          .RequestNotificationPermission(ctx, activation, nowMs);
++    p->MaybeResolve(MapNotificationPermission(perm.permission));
++    return p.forget();
++  }
+   return RequestPermissionInternal(p, aGlobal, aCallback, aRv);
+ }

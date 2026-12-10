@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 205/205] dom/base + dom/ipc: enforce Vibration API profile-scoped haptic policy guard
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000205..4000205
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -32,4 +32,45 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "mozilla/dom/Document.h"
++#include "mozilla/dom/WindowContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++
++namespace {
++
++constexpr size_t kPrismMaxVibratePatternLen = 16u;
++constexpr uint32_t kPrismMaxVibratePulseMs = 500u;
++constexpr uint32_t kPrismMaxVibrateTotalMs = 2000u;
++
++bool CanInvokePrismVibration(nsPIDOMWindowInner* aWindow) noexcept {
++  if (!aWindow) {
++    return false;
++  }
++  mozilla::dom::Document* doc = aWindow->GetExtantDoc();
++  if (!doc || !doc->IsSecureContext() || doc->Hidden()) {
++    return false;
++  }
++  mozilla::dom::WindowContext* wc = aWindow->GetWindowContext();
++  return wc && wc->HasValidTransientUserGestureActivation();
++}
++
++nsTArray<uint32_t> SanitizePrismVibratePattern(
++    const nsTArray<uint32_t>& aPattern) {
++  nsTArray<uint32_t> bounded;
++  uint32_t totalMs = 0u;
++  const size_t limit = std::min(aPattern.Length(), kPrismMaxVibratePatternLen);
++  for (size_t i = 0; i < limit && totalMs < kPrismMaxVibrateTotalMs; ++i) {
++    const uint32_t remaining = kPrismMaxVibrateTotalMs - totalMs;
++    const uint32_t pulse =
++        std::min({aPattern[i], kPrismMaxVibratePulseMs, remaining});
++    bounded.AppendElement(pulse);
++    totalMs += pulse;
++  }
++  return bounded;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1186,4 +1227,13 @@ bool Navigator::Vibrate(const nsTArray<uint32_t>& aPattern,
++  if (prism::PrismProfileLoader::GetActive()) {
++    if (!CanInvokePrismVibration(mWindow)) {
++      return false;
++    }
++    nsTArray<uint32_t> boundedPattern = SanitizePrismVibratePattern(aPattern);
++    return VibrateInternal(boundedPattern, aCallerType);
++  }
+   return VibrateInternal(aPattern, aCallerType);
+ }
+diff --git a/dom/ipc/ContentParent.cpp b/dom/ipc/ContentParent.cpp
+index 3000305..4000305
+--- a/dom/ipc/ContentParent.cpp
++++ b/dom/ipc/ContentParent.cpp
+@@ -28,4 +28,25 @@
+ #include "mozilla/dom/ContentParent.h"
+ #include "mozilla/hal/Hal.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismMinVibrateCooldownMs = 1000ULL;
++constexpr uint32_t kPrismIpcMaxVibratePulseMs = 500u;
++
++bool IsPrismHapticCooldownElapsed(uint64_t aNowMs,
++                                  uint64_t aLastVibrateMs) noexcept {
++  return aLastVibrateMs == 0ULL ||
++         (aNowMs >= aLastVibrateMs &&
++          (aNowMs - aLastVibrateMs) >= kPrismMinVibrateCooldownMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -3420,4 +3441,14 @@ mozilla::ipc::IPCResult ContentParent::RecvVibrate(
++  if (prism::PrismProfileLoader::GetActive()) {
++    const uint64_t nowMs = GetMonotonicTimeMs();
++    if (!IsPrismHapticCooldownElapsed(nowMs, mLastPrismVibrateMs)) {
++      return IPC_OK();
++    }
++    mLastPrismVibrateMs = nowMs;
++    for (uint32_t& pulse : aPattern) {
++      pulse = std::min(pulse, kPrismIpcMaxVibratePulseMs);
++    }
++  }
+   hal::Vibrate(aPattern, aId);
+   return IPC_OK();
+ }

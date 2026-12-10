@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 624/625] blink/intl+v8/intl: enforce Intl.RelativeTimeFormat numeric/style locale and ICU anchor coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-relative-time-format.cc b/v8/src/objects/js-relative-time-format.cc
+index a000627..b000627
+--- a/v8/src/objects/js-relative-time-format.cc
++++ b/v8/src/objects/js-relative-time-format.cc
+@@ -24,4 +24,7 @@
+ #include "src/objects/js-relative-time-format.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <set>
++#include <string>
+ 
+ namespace v8::internal {
+@@ -88,4 +91,21 @@ const std::set<std::string>& JSRelativeTimeFormat::GetAvailableLocales() {
+   static base::LazyInstance<Intl::AvailableLocales<icu::Locale>>::type
+       available_locales = LAZY_INSTANCE_INITIALIZER;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Ensure supportedLocalesOf and numeric/style locale negotiation
++      // strictly expose a canonical set anchored to the active Prism profile
++      // locale rather than host-installed OS ICU locale extensions.
++      thread_local std::string cached_tag;
++      thread_local std::set<std::string> anchored_locales;
++      if (cached_tag != profile->locale) {
++        cached_tag = profile->locale;
++        anchored_locales.clear();
++        anchored_locales.insert(profile->locale);
++        anchored_locales.insert("en-US");
++        anchored_locales.insert("en");
++      }
++      return anchored_locales;
++    }
++  }
+   return available_locales.Pointer()->Get();
+ }
+@@ -220,5 +240,24 @@ MaybeDirectHandle<Object> JSRelativeTimeFormat::FormatCommon(
+     JSRelativeTimeFormat::Numeric numeric) {
+   UErrorCode status = U_ZERO_ERROR;
++  std::unique_ptr<icu::RelativeDateTimeFormatter> profile_formatter;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Bind numeric ("always" / "auto") and style ("long" / "short" / "narrow")
++      // relative-time formatting strictly to the active Prism ICU locale tag.
++      UErrorCode locale_status = U_ZERO_ERROR;
++      icu::Locale anchored =
++          icu::Locale::forLanguageTag(profile->locale.c_str(), locale_status);
++      if (U_SUCCESS(locale_status) && !anchored.isBogus()) {
++        UErrorCode fmt_status = U_ZERO_ERROR;
++        profile_formatter = std::make_unique<icu::RelativeDateTimeFormatter>(
++            anchored, nullptr, formatter->getFormatStyle(),
++            UDISPCTX_CAPITALIZATION_NONE, fmt_status);
++        if (U_SUCCESS(fmt_status) && profile_formatter) {
++          formatter = profile_formatter.get();
++        }
++      }
++    }
++  }
+   icu::FormattedRelativeDateTime formatted =
+       (numeric == JSRelativeTimeFormat::Numeric::ALWAYS)
+           ? formatter->formatNumericToValue(number, unit_enum, status)
+
+diff --git a/third_party/blink/renderer/platform/text/locale_icu.cc b/third_party/blink/renderer/platform/text/locale_icu.cc
+index a000628..b000628
+--- a/third_party/blink/renderer/platform/text/locale_icu.cc
++++ b/third_party/blink/renderer/platform/text/locale_icu.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/platform/text/locale_icu.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include "third_party/icu/source/common/unicode/locid.h"
+ 
+ namespace blink {
+@@ -112,5 +115,17 @@ void LocaleICU::InitializeLocaleData() {
+   if (did_create_decimal_format_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Keep Blink LocaleICU numeric and relative-time formatting data
++      // anchored to the active Prism profile locale tag.
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale current =
++          icu::Locale::forLanguageTag(locale_.c_str(), status);
++      if (locale_.empty() || U_FAILURE(status) || current.isBogus()) {
++        locale_ = profile->locale;
++      }
++    }
++  }
+   did_create_decimal_format_ = true;
+ }

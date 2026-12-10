@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 591/595] blink/webaudio: enforce deterministic FFT convolution rounding and impulse normalization floor in ConvolverNode stages
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/fft_convolver.cc b/third_party/blink/renderer/platform/audio/fft_convolver.cc
+index a000591..b000591
+--- a/third_party/blink/renderer/platform/audio/fft_convolver.cc
++++ b/third_party/blink/renderer/platform/audio/fft_convolver.cc
+@@ -26,4 +26,7 @@
+ #include "third_party/blink/renderer/platform/audio/fft_convolver.h"
+ #include "third_party/blink/renderer/platform/audio/vector_math.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -118,5 +121,31 @@ void FFTConvolver::Process(FFTFrame* fft_kernel,
+     // Copy from output buffer to destination.
+     memcpy(dest_p, output_buffer_.Data() + read_write_index_,
+            sizeof(float) * frames_to_process);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() && profile->audio_seed != 0) {
++        // Quantize overlap-add FFT convolution samples onto a deterministic
++        // 1e-6 grid with subnormal flushing so x86 AVX/FMA and ARM NEON
++        // complex-multiply rounding cannot diverge across host CPUs.
++        constexpr float kFftRoundQuantum = 1e-6f;
++        constexpr float kSubnormalFloor = 1e-30f;
++        constexpr std::uint64_t kFftConvolverSalt = 0x464654434F4E5652ULL;
++        const std::uint64_t derived =
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->audio_seed, prism::seed_domain::kWebAudio,
++                kFftConvolverSalt);
++        const float bias =
++            (static_cast<float>(derived & 0xFFFFULL) / 65535.0f - 0.5f) *
++            1e-7f;
++        for (uint32_t i = 0; i < frames_to_process; ++i) {
++          const float sample = dest_p[i];
++          if (!std::isfinite(sample) || std::fabs(sample) < kSubnormalFloor) {
++            dest_p[i] = 0.0f;
++          } else {
++            dest_p[i] = std::nearbyintf((sample + bias) / kFftRoundQuantum) *
++                        kFftRoundQuantum;
++          }
++        }
++      }
++    }
+     read_write_index_ += frames_to_process;
+   }
+
+diff --git a/third_party/blink/renderer/platform/audio/reverb_convolver_stage.cc b/third_party/blink/renderer/platform/audio/reverb_convolver_stage.cc
+index a000592..b000592
+--- a/third_party/blink/renderer/platform/audio/reverb_convolver_stage.cc
++++ b/third_party/blink/renderer/platform/audio/reverb_convolver_stage.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/platform/audio/reverb_convolver_stage.h"
+ #include "third_party/blink/renderer/platform/audio/reverb_accumulation_buffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -162,5 +165,24 @@ void ReverbConvolverStage::Process(const float* source,
+     fft_convolver_->Process(fft_kernel_.get(), source, temp_p,
+                             frames_to_process);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Normalize stage output before accumulation: flush denormals and clamp
++      // non-finite transients so partitioned impulse response summation stays
++      // bit-coherent regardless of SIMD register width.
++      constexpr float kStageSubnormalFloor = 1e-30f;
++      constexpr float kStagePeakCeiling = 16.0f;
++      for (uint32_t i = 0; i < frames_to_process; ++i) {
++        float sample = temp_p[i];
++        if (!std::isfinite(sample) ||
++            std::fabs(sample) < kStageSubnormalFloor) {
++          temp_p[i] = 0.0f;
++        } else {
++          temp_p[i] =
++              std::clamp(sample, -kStagePeakCeiling, kStagePeakCeiling);
++        }
++      }
++    }
++  }
+   accumulation_buffer_->Accumulate(temp_p, frames_to_process, &write_index_);
+ }

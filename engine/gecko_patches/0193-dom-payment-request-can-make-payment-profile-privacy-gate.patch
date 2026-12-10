@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 193/195] dom/payments: enforce PaymentRequest canMakePayment profile privacy gate
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/payments/PaymentRequest.cpp b/dom/payments/PaymentRequest.cpp
+index 3000193..4000193
+--- a/dom/payments/PaymentRequest.cpp
++++ b/dom/payments/PaymentRequest.cpp
+@@ -24,4 +24,23 @@
+ #include "mozilla/dom/PaymentRequest.h"
+ #include "mozilla/dom/PaymentRequestManager.h"
++#include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool ShouldGatePrismPaymentQuery(const prism::PrismRuntimeProfile& aProfile,
++                                 nsPIDOMWindowInner* aWindow) noexcept {
++  if (!aWindow) {
++    return true;
++  }
++  mozilla::dom::Document* doc = aWindow->GetExtantDoc();
++  if (!doc || !doc->IsSecureContext() || doc->Hidden()) {
++    return true;
++  }
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty() ||
++         aProfile.socks5_auth.enabled;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -412,6 +431,12 @@ already_AddRefed<Promise> PaymentRequest::CanMakePayment(ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (ShouldGatePrismPaymentQuery(*profile, GetOwnerWindow())) {
++      p->MaybeResolve(false);
++      return p.forget();
++    }
++  }
+   return CanMakePaymentInternal(p.forget(), aRv);
+ }
+@@ -452,7 +477,13 @@ already_AddRefed<Promise> PaymentRequest::HasEnrolledInstrument(
+     ErrorResult& aRv) {
+   RefPtr<Promise> p = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (ShouldGatePrismPaymentQuery(*profile, GetOwnerWindow())) {
++      p->MaybeResolve(false);
++      return p.forget();
++    }
++  }
+   return HasEnrolledInstrumentInternal(p.forget(), aRv);
+ }
+diff --git a/dom/payments/PaymentRequestManager.cpp b/dom/payments/PaymentRequestManager.cpp
+index 3000293..4000293
+--- a/dom/payments/PaymentRequestManager.cpp
++++ b/dom/payments/PaymentRequestManager.cpp
+@@ -22,4 +22,29 @@
+ #include "mozilla/dom/PaymentRequestManager.h"
+ #include "mozilla/dom/PaymentRequest.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismPaymentScopeToken(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& rawScope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : rawScope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString token("prism_payment_");
++  token.Append(sanitized);
++  return token;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -310,6 +335,10 @@ nsresult PaymentRequestManager::CanMakePayment(const nsAString& aRequestId) {
+   RefPtr<PaymentRequest> request = GetPaymentRequestById(aRequestId);
+   if (!request) {
+     return NS_ERROR_FAILURE;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const nsAutoCString scopeToken = BuildPrismPaymentScopeToken(*profile);
++    return RespondProfileScopedCanMakePaymentFalse(request, scopeToken);
++  }
+   return CanMakePaymentInternal(request);
+ }

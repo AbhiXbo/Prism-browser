@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 389/390] dom/media/webaudio: isolate Web Audio AudioContext sinkId and AudioSinkInfo per active Prism profile and origin
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/AudioContext.cpp b/dom/media/webaudio/AudioContext.cpp
+index 3000389..4000389
+--- a/dom/media/webaudio/AudioContext.cpp
++++ b/dom/media/webaudio/AudioContext.cpp
+@@ -34,4 +34,34 @@
+ #include "AudioContext.h"
+ #include "AudioSinkInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/media/prism_media_devices.h"
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++namespace {
++
++bool IsPrismIsolatedAudioSinkId(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aOrigin,
++    std::string_view aRequestedSinkId) {
++  if (aRequestedSinkId.empty()) {
++    return true;
++  }
++  const std::uint64_t sinkSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.audio_seed, 0x574153494E4B4944ULL,
++      prism::seed_domain::kWebAudio);
++  for (std::uint32_t slot = 0; slot < 4u; ++slot) {
++    const std::string expected = prism::media_devices::GenerateDeviceId(
++        sinkSeed, aOrigin, slot,
++        prism::media_devices::DeviceKind::kAudioOutput);
++    if (aRequestedSinkId == expected) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1124,6 +1154,24 @@ already_AddRefed<Promise> AudioContext::SetSinkId(
+     const OwningStringOrAudioSinkOptions& aSinkId, ErrorResult& aRv) {
+   RefPtr<Promise> promise = Promise::Create(GetOwnerGlobal(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && aSinkId.IsString()) {
++    nsAutoCString originUtf8;
++    if (nsCOMPtr<nsIPrincipal> principal = GetParentObject()
++                                               ? GetParentObject()->PrincipalOrNull()
++                                               : nullptr) {
++      principal->GetOriginNoSuffix(originUtf8);
++    }
++    NS_ConvertUTF16toUTF8 sinkUtf8(aSinkId.GetAsString());
++    if (!IsPrismIsolatedAudioSinkId(
++            *profile, std::string_view(originUtf8.get(), originUtf8.Length()),
++            std::string_view(sinkUtf8.get(), sinkUtf8.Length()))) {
++      promise->MaybeRejectWithNotFoundError(
++          "AudioContext.setSinkId: sinkId does not belong to active Prism "
++          "profile origin partition.");
++      return promise.forget();
++    }
++  }
+   return SetSinkIdInternal(aSinkId, promise.forget(), aRv);
+diff --git a/dom/media/webaudio/AudioSinkInfo.cpp b/dom/media/webaudio/AudioSinkInfo.cpp
+index 3000489..4000489
+--- a/dom/media/webaudio/AudioSinkInfo.cpp
++++ b/dom/media/webaudio/AudioSinkInfo.cpp
+@@ -14,4 +14,6 @@
+ #include "AudioSinkInfo.h"
+ #include "mozilla/dom/AudioSinkInfoBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -42,3 +44,8 @@ AudioSinkType AudioSinkInfo::Type() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (mType != AudioSinkType::None) {
++      return AudioSinkType::None;
++    }
++  }
+   return mType;
+ }
+ 

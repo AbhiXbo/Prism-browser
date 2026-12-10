@@ -1,0 +1,57 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 444/445] blink/bluetooth: enforce Web Bluetooth GATT server and characteristic access guard for isolated Prism profiles
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_server.cc b/third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_server.cc
+index a000447..b000447
+--- a/third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_server.cc
++++ b/third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_server.cc
+@@ -16,4 +16,5 @@
+ #include "third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_server.h"
+ #include "third_party/blink/renderer/modules/bluetooth/bluetooth_error.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -134,5 +135,16 @@ ScriptPromise<BluetoothRemoteGATTServer> BluetoothRemoteGATTServer::connect(
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Block GATT server connections under an active Prism profile so
++      // host BLE peripherals, service UUIDs, and hardware addresses
++      // cannot be probed across isolated browsing profiles.
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kSecurityError,
++          "Web Bluetooth GATT access is disabled for isolated profiles.");
++      return EmptyPromise();
++    }
++  }
+   if (!GetExecutionContext()) {
+     return EmptyPromise();
+   }
+diff --git a/third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_characteristic.cc b/third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_characteristic.cc
+index a000448..b000448
+--- a/third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_characteristic.cc
++++ b/third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_characteristic.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/modules/bluetooth/bluetooth_remote_gatt_characteristic.h"
+ #include "third_party/blink/renderer/modules/bluetooth/bluetooth_error.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -162,5 +163,15 @@ ScriptPromise<NotShared<DOMDataView>> BluetoothRemoteGATTCharacteristic::readValue(
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Reject GATT characteristic reads while an isolated Prism
++      // profile is active to prevent host peripheral state leakage.
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kSecurityError,
++          "Web Bluetooth GATT characteristic reads are restricted.");
++      return EmptyPromise();
++    }
++  }
+   if (!GetGatt()->connected()) {
+     return ScriptPromise<NotShared<DOMDataView>>::RejectWithDOMException(
+         script_state,

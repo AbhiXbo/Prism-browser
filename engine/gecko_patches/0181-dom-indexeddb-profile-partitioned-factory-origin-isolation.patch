@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 181/185] dom/indexedDB: enforce IndexedDB factory profile-partitioned origin isolation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/indexedDB/IDBFactory.cpp b/dom/indexedDB/IDBFactory.cpp
+index 3000181..4000181
+--- a/dom/indexedDB/IDBFactory.cpp
++++ b/dom/indexedDB/IDBFactory.cpp
+@@ -38,4 +38,30 @@
+ #include "IDBFactory.h"
+ #include "IDBDatabase.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismIdbFactoryOriginScope(
++    const prism::PrismRuntimeProfile& aProfile) {
++  const std::string& rawScope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  nsAutoCString sanitized;
++  for (const char ch : rawScope) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      sanitized.Append(ch);
++    }
++  }
++  if (sanitized.IsEmpty()) {
++    sanitized.AssignLiteral("default");
++  }
++  nsAutoCString scope("prism_idb_origin_");
++  scope.Append(sanitized);
++  scope.AppendLiteral("::");
++  return scope;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -520,6 +546,12 @@ already_AddRefed<Promise> IDBFactory::Databases(ErrorResult& aRv) {
+   if (!mGlobal) {
+     aRv.ThrowInvalidStateError("IDBFactory global unavailable");
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const nsAutoCString originScope =
++        BuildPrismIdbFactoryOriginScope(*profile);
++    const nsAutoString widePrefix = NS_ConvertUTF8toUTF16(originScope);
++    return DatabasesFilteredByPrefixInternal(widePrefix, aRv);
++  }
+   return DatabasesInternal(aRv);
+ }
+@@ -564,7 +596,13 @@ nsresult IDBFactory::BuildOriginPartitionKey(
+     const nsACString& aOrigin, nsACString& aOutPartitionKey) const {
+   if (aOrigin.IsEmpty()) {
+     return NS_ERROR_DOM_INDEXEDDB_NOT_ALLOWED_ERR;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString scoped = BuildPrismIdbFactoryOriginScope(*profile);
++    scoped.Append(aOrigin);
++    aOutPartitionKey.Assign(scoped);
++    return NS_OK;
++  }
+   aOutPartitionKey.Assign(aOrigin);
+   return NS_OK;
+ }
+diff --git a/dom/indexedDB/IndexedDatabaseManager.cpp b/dom/indexedDB/IndexedDatabaseManager.cpp
+index 3000281..4000281
+--- a/dom/indexedDB/IndexedDatabaseManager.cpp
++++ b/dom/indexedDB/IndexedDatabaseManager.cpp
+@@ -28,4 +28,6 @@
+ #include "IndexedDatabaseManager.h"
+ #include "nsIFile.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::dom::indexedDB {
+@@ -712,7 +714,26 @@ nsresult IndexedDatabaseManager::EnsureOriginDirectoryScope(
+     const nsACString& aOriginKey, nsACString& aOutScopedDir) const {
+   if (aOriginKey.IsEmpty()) {
+     return NS_ERROR_DOM_INDEXEDDB_NOT_ALLOWED_ERR;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string& rawScope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    nsAutoCString sanitized;
++    for (const char ch : rawScope) {
++      if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++          (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++        sanitized.Append(ch);
++      }
++    }
++    if (sanitized.IsEmpty()) {
++      sanitized.AssignLiteral("default");
++    }
++    aOutScopedDir.AssignLiteral("prism_idb_origin_");
++    aOutScopedDir.Append(sanitized);
++    aOutScopedDir.AppendLiteral("::");
++    aOutScopedDir.Append(aOriginKey);
++    return NS_OK;
++  }
+   aOutScopedDir.Assign(aOriginKey);
+   return NS_OK;
+ }

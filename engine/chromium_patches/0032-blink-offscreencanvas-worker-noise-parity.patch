@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 32/34] blink/offscreencanvas: guarantee deterministic readback noise parity across OffscreenCanvas and Worker realms
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
+index 1000054..2000054 100644
+--- a/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
+@@ -22,5 +22,7 @@
+ #include "third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.h"
+ #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -418,6 +420,30 @@ ImageData* OffscreenCanvasRenderingContext2D::getImageData(
+   ImageData* image_data =
+       BaseRenderingContext2D::getImageDataInternal(sx, sy, sw, sh, settings,
+                                                    exception_state);
++  if (image_data && has_rendered_primitives_) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const std::uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->canvas_seed, prism::seed_domain::kCanvas2D);
++      auto* bytes = image_data->data()->Data();
++      const std::size_t byte_len = image_data->data()->byteLength();
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(bytes, byte_len),
++          static_cast<std::uint32_t>(image_data->width()),
++          static_cast<std::uint32_t>(image_data->height()),
++          static_cast<std::size_t>(image_data->width()) * 4u};
++      auto* exec_ctx = GetTopExecutionContext();
++      const bool in_worker = exec_ctx && exec_ctx->IsWorkerGlobalScope();
++      const auto surface = in_worker
++                               ? prism::canvas::CanvasSurface::kWebWorker
++                               : prism::canvas::CanvasSurface::kOffscreenCanvas;
++      std::string origin_str = "null";
++      if (exec_ctx && exec_ctx->GetSecurityOrigin()) {
++        origin_str = exec_ctx->GetSecurityOrigin()->ToString().Utf8();
++      }
++      prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(view, seed, origin_str, surface);
++    }
++  }
+   return image_data;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+index 1000055..2000055 100644
+--- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -34,5 +34,7 @@
+ #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -512,9 +514,37 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
+   scoped_refptr<StaticBitmapImage> snapshot =
+       GetImage(FlushReason::kToBlob);
+   if (!snapshot) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                       "OffscreenCanvas is detached.");
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    SkPixmap pixmap;
++    if (auto paint_image = snapshot->PaintImageForCurrentFrame();
++        paint_image.GetSwSkImage() &&
++        paint_image.GetSwSkImage()->peekPixels(&pixmap) &&
++        pixmap.colorType() == kRGBA_8888_SkColorType) {
++      const std::uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->canvas_seed, prism::seed_domain::kCanvas2D);
++      const std::size_t byte_len =
++          pixmap.rowBytes() * static_cast<std::size_t>(pixmap.height());
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(
++              static_cast<std::uint8_t*>(pixmap.writable_addr()), byte_len),
++          static_cast<std::uint32_t>(pixmap.width()),
++          static_cast<std::uint32_t>(pixmap.height()),
++          pixmap.rowBytes()};
++      auto* exec_ctx = ExecutionContext::From(script_state);
++      const auto surface = (exec_ctx && exec_ctx->IsWorkerGlobalScope())
++                               ? prism::canvas::CanvasSurface::kWebWorker
++                               : prism::canvas::CanvasSurface::kOffscreenCanvas;
++      std::string origin_str = "null";
++      if (exec_ctx && exec_ctx->GetSecurityOrigin()) {
++        origin_str = exec_ctx->GetSecurityOrigin()->ToString().Utf8();
++      }
++      prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(view, seed, origin_str, surface);
++    }
++  }
+   return EncodeImageInBackground(script_state, std::move(snapshot), options);
+ }

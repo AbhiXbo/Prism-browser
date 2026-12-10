@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 559/560] blink/cache_storage: enforce FPI Vary header isolation on CacheStorage match and matchAll
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/cache_storage/cache.cc b/third_party/blink/renderer/modules/cache_storage/cache.cc
+index a00055c..b00055c
+--- a/third_party/blink/renderer/modules/cache_storage/cache.cc
++++ b/third_party/blink/renderer/modules/cache_storage/cache.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/modules/cache_storage/cache.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_cache_query_options.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
+ 
+ namespace blink {
+@@ -432,5 +434,20 @@ ScriptPromise<IDLAny> Cache::match(ScriptState* script_state,
+     const CacheQueryOptions* options,
+     ExceptionState& exception_state) {
++  mojom::blink::CacheQueryOptionsPtr query_options =
++      ToMojomCacheQueryOptions(options);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      ExecutionContext* context = ExecutionContext::From(script_state);
++      const bool is_first_party =
++          context && !context->GetStorageKey().origin().opaque() &&
++          context->GetStorageKey().IsFirstPartyContext();
++      // Disallow ignoreVary bypass in cross-site FPI contexts so Vary header
++      // differences cannot be probed across partitioned cache entries.
++      if (!is_first_party && query_options) {
++        query_options->ignore_vary = false;
++      }
++    }
++  }
+   return MatchImpl(script_state, request,
+-                   ToMojomCacheQueryOptions(options), exception_state);
++                   std::move(query_options), exception_state);
+ }
+@@ -454,5 +471,19 @@ ScriptPromise<IDLSequence<Response>> Cache::matchAll(
+     const CacheQueryOptions* options,
+     ExceptionState& exception_state) {
++  mojom::blink::CacheQueryOptionsPtr query_options =
++      ToMojomCacheQueryOptions(options);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      ExecutionContext* context = ExecutionContext::From(script_state);
++      const bool is_first_party =
++          context && !context->GetStorageKey().origin().opaque() &&
++          context->GetStorageKey().IsFirstPartyContext();
++      // Enforce strict Vary matching in matchAll under cross-site FPI.
++      if (!is_first_party && query_options) {
++        query_options->ignore_vary = false;
++      }
++    }
++  }
+   return MatchAllImpl(script_state, request,
+-                      ToMojomCacheQueryOptions(options), exception_state);
++                      std::move(query_options), exception_state);
+ }
+
+diff --git a/content/browser/cache_storage/cache_storage_cache.cc b/content/browser/cache_storage/cache_storage_cache.cc
+index a00055d..b00055d
+--- a/content/browser/cache_storage/cache_storage_cache.cc
++++ b/content/browser/cache_storage/cache_storage_cache.cc
+@@ -44,4 +44,6 @@
+ #include "content/browser/cache_storage/cache_storage_cache.h"
+ #include "net/http/http_vary_data.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace content {
+@@ -1624,6 +1626,31 @@ bool CacheStorageCache::VaryMatches(
+     const base::flat_map<std::string, std::string>& request_headers,
+     const base::flat_map<std::string, std::string>& cached_request_headers,
+     const base::flat_map<std::string, std::string>& response_headers) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Partition CacheStorage Vary matching by FPI storage key so responses
++      // carrying Vary: Origin or Vary: Sec-Fetch-Site never match across
++      // distinct top-level sites or opaque origins.
++      if (storage_key_.origin().opaque()) {
++        return false;
++      }
++      auto vary_it = response_headers.find("vary");
++      if (vary_it != response_headers.end() &&
++          !storage_key_.IsFirstPartyContext()) {
++        const std::string_view vary_val(vary_it->second);
++        if (vary_val.find('*') != std::string_view::npos) {
++          return false;
++        }
++        auto origin_req = request_headers.find("origin");
++        auto origin_cached = cached_request_headers.find("origin");
++        if (origin_req != request_headers.end() &&
++            origin_cached != cached_request_headers.end() &&
++            origin_req->second != origin_cached->second) {
++          return false;
++        }
++      }
++    }
++  }
+   auto vary_iter = response_headers.find("vary");
+   if (vary_iter == response_headers.end()) {
+     return true;

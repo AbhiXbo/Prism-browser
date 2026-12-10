@@ -1,0 +1,131 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 733/735] dom/reporting: enforce First-Party Isolation partitioning on Attribution Reporting source header parsing and per-origin rate-limit budgets
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/reporting/AttributionHeaderParser.cpp b/dom/reporting/AttributionHeaderParser.cpp
+index 3000733..4000733
+--- a/dom/reporting/AttributionHeaderParser.cpp
++++ b/dom/reporting/AttributionHeaderParser.cpp
+@@ -20,4 +20,42 @@
+ #include "AttributionHeaderParser.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool HasAttributionSourceHeaderFpiBoundary(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString BuildAttributionSourceHeaderScopeTag(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aReportingOrigin,
++    const nsACString& aDestinationSite) {
++  nsAutoCString tag;
++  tag.AssignLiteral("prism_ar_src_fpi:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  tag.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  tag.Append('|');
++  tag.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  tag.Append('|');
++  tag.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  tag.Append('|');
++  tag.Append(aReportingOrigin);
++  tag.Append('|');
++  tag.Append(aDestinationSite);
++  return tag;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -136,5 +174,18 @@ nsresult AttributionHeaderParser::ParseRegisterSourceHeader(
+     const OriginAttributes& aOriginAttributes,
+     const nsACString& aReportingOrigin, const nsACString& aDestinationSite,
+     const nsACString& aHeaderPayload, nsACString& aOutPartitionScopeTag) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasAttributionSourceHeaderFpiBoundary(aOriginAttributes) ||
++          aReportingOrigin.IsEmpty() || aDestinationSite.IsEmpty()) {
++        aOutPartitionScopeTag.Truncate();
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      aOutPartitionScopeTag = BuildAttributionSourceHeaderScopeTag(
++          *profile, aOriginAttributes, aReportingOrigin, aDestinationSite);
++      return ParseRegisterSourcePayloadScoped(aHeaderPayload,
++                                              aOutPartitionScopeTag);
++    }
++  }
+   return ParseRegisterSourcePayload(aHeaderPayload, aOutPartitionScopeTag);
+ }
+diff --git a/dom/reporting/AttributionRateLimitTable.cpp b/dom/reporting/AttributionRateLimitTable.cpp
+index 3000833..4000833
+--- a/dom/reporting/AttributionRateLimitTable.cpp
++++ b/dom/reporting/AttributionRateLimitTable.cpp
+@@ -18,4 +18,39 @@
+ #include "AttributionRateLimitTable.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool HasRateLimitFpiBoundary(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString BuildPartitionedRateLimitBucketKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aReportingOrigin) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_ar_rl:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  key.Append('|');
++  key.Append(aReportingOrigin);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -104,5 +139,15 @@ nsresult AttributionRateLimitTable::CheckAndRecordSourceBudget(
+     const OriginAttributes& aOriginAttributes,
+     const nsACString& aReportingOrigin, uint32_t aMaxSourcesPerWindow) {
+   nsAutoCString bucketKey(aReportingOrigin);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasRateLimitFpiBoundary(aOriginAttributes) ||
++          aReportingOrigin.IsEmpty()) {
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      bucketKey = BuildPartitionedRateLimitBucketKey(
++          *profile, aOriginAttributes, aReportingOrigin);
++    }
++  }
+   return RecordSourceBudgetByBucketKey(bucketKey, aMaxSourcesPerWindow);
+ }

@@ -1,0 +1,60 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 161/165] blink/frame+content: enforce NavigatorConcurrentHardware::hardwareConcurrency profile-anchored core count
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+index a000136..b000136 100644
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -6,12 +6,26 @@
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+ #include "third_party/blink/public/platform/platform.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const unsigned raw_cores =
++        profile->cpu_cores > 0
++            ? static_cast<unsigned>(profile->cpu_cores)
++            : (is_mobile ? 4u : 8u);
++    const unsigned clamped = std::clamp(raw_cores, 2u, 64u);
++    return (clamped % 2u == 0u) ? clamped : (clamped - 1u);
++  }
+   return static_cast<unsigned>(Platform::Current()->NumberOfProcessors());
+ }
+ 
+ }  // namespace blink
+diff --git a/content/renderer/renderer_blink_platform_impl.cc b/content/renderer/renderer_blink_platform_impl.cc
+index a000137..b000137 100644
+--- a/content/renderer/renderer_blink_platform_impl.cc
++++ b/content/renderer/renderer_blink_platform_impl.cc
+@@ -44,6 +44,8 @@
+ #include "content/renderer/renderer_blink_platform_impl.h"
+ #include "base/system/sys_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace content {
+ 
+@@ -418,6 +420,18 @@ size_t RendererBlinkPlatformImpl::NumberOfProcessors() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const unsigned raw_cores =
++        profile->cpu_cores > 0
++            ? static_cast<unsigned>(profile->cpu_cores)
++            : (is_mobile ? 4u : 8u);
++    const unsigned clamped = std::clamp(raw_cores, 2u, 64u);
++    return static_cast<size_t>((clamped % 2u == 0u) ? clamped : (clamped - 1u));
++  }
+   return static_cast<size_t>(base::SysInfo::NumberOfProcessors());
+ }
+ 
+ }  // namespace content

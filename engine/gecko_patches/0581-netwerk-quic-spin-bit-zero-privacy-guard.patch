@@ -1,0 +1,96 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 581/585] netwerk/protocol/http: force QUIC RFC 9000 latency spin bit to zero under active Prism profile to prevent passive RTT tracking
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/QuicSocketControl.cpp b/netwerk/protocol/http/QuicSocketControl.cpp
+index 3000581..4000581
+--- a/netwerk/protocol/http/QuicSocketControl.cpp
++++ b/netwerk/protocol/http/QuicSocketControl.cpp
+@@ -24,4 +24,34 @@
+ #include "QuicSocketControl.h"
+ #include "nsSocketTransportService2.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++// RFC 9000 Section 17.4: Bit 5 (0x20) of the 1-RTT short header first byte
++// carries the optional latency spin bit. Forcing it to 0 prevents passive
++// on-path observers from measuring client RTT or correlating QUIC flows.
++constexpr uint8_t kPrismQuicShortHeaderSpinBitMask = 0x20u;
++
++[[nodiscard]] bool IsPrismQuicSpinBitGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool ResolvePrismQuicSpinBitSetting(bool aRequested) noexcept {
++  if (IsPrismQuicSpinBitGuardActive()) {
++    return false;
++  }
++  return aRequested;
++}
++
++[[nodiscard]] uint8_t ClearPrismQuicSpinBitFlag(uint8_t aHeaderByte) noexcept {
++  return static_cast<uint8_t>(aHeaderByte &
++                              ~kPrismQuicShortHeaderSpinBitMask);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -312,5 +342,12 @@ nsresult QuicSocketControl::SetQuicSpinBitEnabled(bool aEnabled) {
+   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+   bool effectiveEnabled = aEnabled;
++  effectiveEnabled = ResolvePrismQuicSpinBitSetting(effectiveEnabled);
++  if (IsPrismQuicSpinBitGuardActive()) {
++    mShortHeaderFlags = ClearPrismQuicSpinBitFlag(mShortHeaderFlags);
++  }
++  if (!effectiveEnabled) {
++    mLastObservedSpinBit = false;
++  }
+   mQuicSpinBitEnabled = effectiveEnabled;
+   return ApplyTransportSpinBitConfig(effectiveEnabled);
+ }
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000681..4000681
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -44,4 +44,23 @@
+ #include "Http3Session.h"
+ #include "QuicSocketControl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint8_t kPrismHttp3QuicSpinBitMask = 0x20u;
++
++[[nodiscard]] bool IsPrismHttp3SpinBitZeroEnforced() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint8_t MaskPrismHttp3SpinBit(uint8_t aFlags) noexcept {
++  return static_cast<uint8_t>(aFlags & ~kPrismHttp3QuicSpinBitMask);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -782,4 +801,10 @@ uint8_t Http3Session::BuildShortHeaderPacketFlags(uint8_t aBaseFlags) const {
+   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+   uint8_t flags = aBaseFlags;
++  if (IsPrismHttp3SpinBitZeroEnforced()) {
++    flags = MaskPrismHttp3SpinBit(flags);
++  }
++  if (mSocketControl && IsPrismHttp3SpinBitZeroEnforced()) {
++    mSocketControl->SetQuicSpinBitEnabled(false);
++  }
+   return flags;
+ }

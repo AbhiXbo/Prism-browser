@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 401/405] dom/canvas: anchor WebGL UNMASKED_VENDOR_WEBGL and UNMASKED_RENDERER_WEBGL to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/WebGLContextState.cpp b/dom/canvas/WebGLContextState.cpp
+index 3000401..4000401
+--- a/dom/canvas/WebGLContextState.cpp
++++ b/dom/canvas/WebGLContextState.cpp
+@@ -28,4 +28,52 @@
+ #include "WebGLContext.h"
+ #include "WebGLExtensions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++struct PrismWebGLRendererAnchor {
++  std::string_view vendor;
++  std::string_view renderer;
++};
++
++PrismWebGLRendererAnchor ResolvePrismWebGLRendererAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  std::string_view fallbackVendor = "Google Inc. (NVIDIA)";
++  std::string_view fallbackRenderer =
++      "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0)";
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      fallbackVendor = "Apple Inc.";
++      fallbackRenderer = "Apple M2";
++      break;
++    case prism::OsFamily::kIOS:
++      fallbackVendor = "Apple Inc.";
++      fallbackRenderer = "Apple GPU";
++      break;
++    case prism::OsFamily::kLinux:
++      fallbackVendor = "AMD";
++      fallbackRenderer = "AMD Radeon Graphics (radeonsi, navi22, ACO)";
++      break;
++    case prism::OsFamily::kAndroid:
++      fallbackVendor = "Qualcomm";
++      fallbackRenderer = "Adreno (TM) 740";
++      break;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      break;
++  }
++  const std::string_view vendor =
++      !aProfile.webgl_vendor.empty() ? std::string_view(aProfile.webgl_vendor)
++                                     : fallbackVendor;
++  const std::string_view renderer =
++      !aProfile.webgl_renderer.empty()
++          ? std::string_view(aProfile.webgl_renderer)
++          : fallbackRenderer;
++  return {vendor, renderer};
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -214,9 +262,17 @@ Maybe<std::string> WebGLContext::GetString(GLenum aPname) const {
+   switch (aPname) {
+     case LOCAL_GL_UNMASKED_VENDOR_WEBGL:
++      if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++        const auto anchor = ResolvePrismWebGLRendererAnchor(*profile);
++        return Some(std::string(anchor.vendor));
++      }
+       return Some(mUnmaskedVendor);
+     case LOCAL_GL_UNMASKED_RENDERER_WEBGL:
++      if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++        const auto anchor = ResolvePrismWebGLRendererAnchor(*profile);
++        return Some(std::string(anchor.renderer));
++      }
+       return Some(mUnmaskedRenderer);
+     default:
+       break;
+   }
+ }
+diff --git a/dom/canvas/WebGLExtensionDebugRendererInfo.cpp b/dom/canvas/WebGLExtensionDebugRendererInfo.cpp
+index 3000501..4000501
+--- a/dom/canvas/WebGLExtensionDebugRendererInfo.cpp
++++ b/dom/canvas/WebGLExtensionDebugRendererInfo.cpp
+@@ -16,4 +16,6 @@
+ #include "WebGLExtensions.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace mozilla {
+@@ -42,5 +44,13 @@ bool WebGLExtensionDebugRendererInfo::IsSupported(const WebGLContext* aWebgl) {
+   if (!aWebgl) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const bool hasAnchor =
++        !profile->webgl_vendor.empty() || !profile->webgl_renderer.empty() ||
++        profile->os_family_enum != prism::OsFamily::kUnknown;
++    if (hasAnchor) {
++      return true;
++    }
++  }
+   return !aWebgl->ShouldResistFingerprinting(RFPTarget::WebGLRenderInfo);
+ }

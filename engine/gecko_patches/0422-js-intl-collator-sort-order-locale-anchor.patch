@@ -1,0 +1,114 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 422/425] js/src/builtin/intl: anchor Intl.Collator sort order and supportedLocalesOf resolution to active Prism profile locale
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/Collator.cpp b/js/src/builtin/intl/Collator.cpp
+index 3000422..4000422
+--- a/js/src/builtin/intl/Collator.cpp
++++ b/js/src/builtin/intl/Collator.cpp
+@@ -24,4 +24,41 @@
+ #include "builtin/intl/Collator.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string CanonicalizePrismCollatorTag(std::string_view raw) {
++  std::string tag(raw);
++  std::replace(tag.begin(), tag.end(), '_', '-');
++  const auto sep = tag.find('-');
++  for (std::size_t i = 0; i < tag.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(tag[i]);
++    if (sep == std::string::npos || i < sep) {
++      tag[i] = static_cast<char>(std::tolower(ch));
++    } else if (i > sep && tag.size() - sep - 1 == 2) {
++      tag[i] = static_cast<char>(std::toupper(ch));
++    }
++  }
++  return tag;
++}
++
++[[nodiscard]] std::string ResolvePrismCollatorSortAnchorLocale() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      return CanonicalizePrismCollatorTag(profile->locale);
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      return "en-US";
++    }
++  }
++  return {};
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -418,4 +455,20 @@ bool js::intl_Collator_supportedLocalesOf(JSContext* cx, unsigned argc,
+   CallArgs args = CallArgsFromVp(argc, vp);
+   RootedValue locales(cx, args.get(0));
++  const std::string anchorLocale = ResolvePrismCollatorSortAnchorLocale();
++  if (!anchorLocale.empty() && locales.isUndefined()) {
++    RootedString localeStr(
++        cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(), anchorLocale.size()));
++    if (!localeStr) {
++      return false;
++    }
++    RootedObject result(cx, NewDenseFullyAllocatedArray(cx, 1));
++    if (!result) {
++      return false;
++    }
++    result->setDenseInitializedLength(1);
++    result->initDenseElement(0, StringValue(localeStr));
++    args.rval().setObject(*result);
++    return true;
++  }
+   return CanonicalizeLocaleList(cx, locales, args.rval());
+ }
+@@ -496,7 +549,16 @@ bool js::intl_CompareStrings(JSContext* cx, unsigned argc, Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<CollatorObject*> collator(
+       cx, &args[0].toObject().as<CollatorObject>());
++  const std::string anchorLocale = ResolvePrismCollatorSortAnchorLocale();
++  if (!anchorLocale.empty() && collator->usesDefaultSystemLocale()) {
++    RootedString anchorStr(
++        cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(), anchorLocale.size()));
++    if (!anchorStr) {
++      return false;
++    }
++    collator->setSortOrderAnchorLocale(anchorStr);
++  }
+   RootedString str1(cx, args[1].toString());
+   RootedString str2(cx, args[2].toString());
+   return CompareStringsImpl(cx, collator, str1, str2, args.rval());
+ }
+diff --git a/js/src/builtin/intl/CommonFunctions.cpp b/js/src/builtin/intl/CommonFunctions.cpp
+index 3000522..4000522
+--- a/js/src/builtin/intl/CommonFunctions.cpp
++++ b/js/src/builtin/intl/CommonFunctions.cpp
+@@ -18,4 +18,6 @@
+ #include "builtin/intl/CommonFunctions.h"
+ #include "js/LocaleSensitive.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace js::intl {
+@@ -148,3 +150,13 @@ bool js::intl::ResolveCollatorSortOrderAnchorLocale(std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      aOutLocale = profile->locale;
++      return true;
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      aOutLocale = "en-US";
++      return true;
++    }
++  }
+   aOutLocale.clear();
+   return false;
+ }

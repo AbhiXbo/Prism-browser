@@ -1,0 +1,155 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 18/18] dom/webauthn + dom/midi + dom/vr: isolate WebAuthn credentials per profile and default-deny hardware buses
+License: MIT OR Apache-2.0
+
+diff --git a/dom/webauthn/WebAuthnManager.cpp b/dom/webauthn/WebAuthnManager.cpp
+index 3000018..4000018 100644
+--- a/dom/webauthn/WebAuthnManager.cpp
++++ b/dom/webauthn/WebAuthnManager.cpp
+@@ -29,8 +29,19 @@
+ #include "mozilla/dom/WebAuthnManager.h"
+ #include "mozilla/dom/WebAuthnTransactionChild.h"
+ #include "mozilla/dom/Promise.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webauthn_fido2/prism_webauthn_fido2_guard.h"
+ 
+ namespace mozilla::dom {
+ 
++namespace {
++
++prism::webauthn_fido2::WebAuthnFido2Guard& GetProfileWebAuthnGuard() {
++  static prism::webauthn_fido2::WebAuthnFido2Guard guard;
++  return guard;
++}
++
++}  // namespace
++
+ already_AddRefed<Promise> WebAuthnManager::MakeCredential(
+     nsPIDOMWindowInner* aParent, const PublicKeyCredentialCreationOptions& aOptions,
+@@ -312,6 +323,26 @@ already_AddRefed<Promise> WebAuthnManager::MakeCredential(
+   if (NS_WARN_IF(aRv.Failed())) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::webauthn_fido2::MakeCredentialRequest req;
++    req.profile_id = profile->profile_id;
++    req.rp_id = NS_ConvertUTF16toUTF8(aOptions.mRp.mId.WasPassed()
++                                          ? aOptions.mRp.mId.Value()
++                                          : aOptions.mRp.mName)
++                    .get();
++    req.user_present = true;
++    req.user_verified = false;
++    req.uv_policy = prism::webauthn_fido2::UserVerificationPolicy::kPreferred;
++    req.rk_policy = prism::webauthn_fido2::ResidentKeyPolicy::kPreferred;
++
++    const auto result = GetProfileWebAuthnGuard().MakeCredential(req);
++    if (!result.Ok()) {
++      p->MaybeReject(NS_ERROR_DOM_NOT_ALLOWED_ERR);
++      return p.forget();
++    }
++    return ResolveVirtualMakeCredential(p, result.credential_id_hex,
++                                        result.aaguid, result.sign_count);
++  }
+   return MakeCredentialInternal(p, aParent, aOptions, aRv);
+ }
+ 
+@@ -428,5 +459,23 @@ already_AddRefed<Promise> WebAuthnManager::GetAssertion(
+   if (NS_WARN_IF(aRv.Failed())) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::webauthn_fido2::GetAssertionRequest req;
++    req.profile_id = profile->profile_id;
++    req.rp_id = aOptions.mRpId.WasPassed()
++                    ? NS_ConvertUTF16toUTF8(aOptions.mRpId.Value()).get()
++                    : std::string();
++    req.user_present = true;
++    req.user_verified = false;
++    req.uv_policy = prism::webauthn_fido2::UserVerificationPolicy::kPreferred;
++
++    const auto result = GetProfileWebAuthnGuard().GetAssertion(req);
++    if (!result.Ok()) {
++      p->MaybeReject(NS_ERROR_DOM_NOT_ALLOWED_ERR);
++      return p.forget();
++    }
++    return ResolveVirtualGetAssertion(p, result.credential_id_hex,
++                                      result.signature_hex, result.sign_count);
++  }
+   return GetAssertionInternal(p, aParent, aOptions, aRv);
+ }
+diff --git a/dom/midi/MIDIAccessManager.cpp b/dom/midi/MIDIAccessManager.cpp
+index 3000028..4000028 100644
+--- a/dom/midi/MIDIAccessManager.cpp
++++ b/dom/midi/MIDIAccessManager.cpp
+@@ -20,6 +20,8 @@
+ #include "mozilla/dom/MIDIAccessManager.h"
+ #include "mozilla/dom/Promise.h"
+ #include "nsIPrincipal.h"
++#include "prism/hardware_bus/prism_nfc_serial_midi_guard.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+ 
+@@ -118,5 +120,23 @@ already_AddRefed<Promise> MIDIAccessManager::RequestMIDIAccess(
+   if (NS_WARN_IF(aRv.Failed())) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString originUtf8;
++    if (Document* doc = aWindow->GetExtantDoc()) {
++      if (nsIPrincipal* principal = doc->NodePrincipal()) {
++        principal->GetOrigin(originUtf8);
++      }
++    }
++    prism::hardware_bus::HardwareBusIsolationGuard busGuard(
++        prism::hardware_bus::BusPolicyMode::kBlockAll);
++    const auto decision = busGuard.EvaluateRequest(
++        profile->profile_id,
++        std::string_view(originUtf8.BeginReading(), originUtf8.Length()),
++        prism::hardware_bus::BusSurface::kWebMidi, false, true);
++    if (!decision.allowed) {
++      p->MaybeReject(NS_ERROR_DOM_SECURITY_ERR);
++      return p.forget();
++    }
++  }
+   return RequestMIDIAccessInternal(p, aWindow, aOptions, aRv);
+ }
+diff --git a/dom/vr/XRSystem.cpp b/dom/vr/XRSystem.cpp
+index 3000038..4000038 100644
+--- a/dom/vr/XRSystem.cpp
++++ b/dom/vr/XRSystem.cpp
+@@ -19,6 +19,8 @@
+ #include "mozilla/dom/XRSystem.h"
+ #include "mozilla/dom/Promise.h"
+ #include "nsIPrincipal.h"
++#include "prism/hardware_bus/prism_nfc_serial_midi_guard.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+ 
+@@ -148,5 +150,25 @@ already_AddRefed<Promise> XRSystem::IsSessionSupported(
+   if (NS_WARN_IF(aRv.Failed())) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString originUtf8;
++    if (nsPIDOMWindowInner* window = GetOwner()) {
++      if (Document* doc = window->GetExtantDoc()) {
++        if (nsIPrincipal* principal = doc->NodePrincipal()) {
++          principal->GetOrigin(originUtf8);
++        }
++      }
++    }
++    prism::hardware_bus::HardwareBusIsolationGuard busGuard(
++        prism::hardware_bus::BusPolicyMode::kBlockAll);
++    const auto decision = busGuard.EvaluateRequest(
++        profile->profile_id,
++        std::string_view(originUtf8.BeginReading(), originUtf8.Length()),
++        prism::hardware_bus::BusSurface::kWebXr, false, true);
++    if (!decision.allowed) {
++      p->MaybeResolve(false);
++      return p.forget();
++    }
++  }
+   return IsSessionSupportedInternal(p, aMode, aRv);
+ }

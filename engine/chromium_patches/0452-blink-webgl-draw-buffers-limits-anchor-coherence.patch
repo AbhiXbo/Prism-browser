@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 452/455] blink/webgl: anchor WebGL draw buffers and color attachment limits to active profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000453..b000453
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_framebuffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -1940,5 +1943,33 @@ ScriptValue WebGL2RenderingContextBase::getParameter(
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor WebGL2 multiple-render-target (MRT) ceilings so host discrete
++    // GPUs supporting 16 draw buffers or color attachments do not diverge
++    // from the active OS/GPU profile tier.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    GLint anchored_ceiling = 0;
++    switch (pname) {
++      case GL_MAX_DRAW_BUFFERS:
++      case GL_MAX_COLOR_ATTACHMENTS:
++        anchored_ceiling = is_mobile ? 4 : 8;
++        break;
++      case GL_MAX_DUAL_SOURCE_DRAW_BUFFERS_EXT:
++        anchored_ceiling = 1;
++        break;
++      default:
++        break;
++    }
++    if (anchored_ceiling > 0) {
++      GLint driver_value = 0;
++      ContextGL()->GetIntegerv(pname, &driver_value);
++      const GLint clamped =
++          driver_value > 0 ? std::min(driver_value, anchored_ceiling)
++                           : anchored_ceiling;
++      return WebGLAny(script_state, clamped);
++    }
++  }
+   return WebGLRenderingContextBase::getParameter(script_state, pname);
+ }
+@@ -2618,7 +2649,21 @@ void WebGL2RenderingContextBase::drawBuffers(
+     const Vector<GLenum>& buffers) {
+   if (isContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Enforce the anchored GL_MAX_DRAW_BUFFERS bound before forwarding to the
++    // GPU command buffer so oversized drawBuffers probes yield identical
++    // GL_INVALID_VALUE errors across host drivers.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const std::size_t anchored_max_draw_buffers = is_mobile ? 4u : 8u;
++    if (buffers.size() > anchored_max_draw_buffers) {
++      SynthesizeGLError(GL_INVALID_VALUE, "drawBuffers",
++                        "buffers length exceeds anchored MAX_DRAW_BUFFERS");
++      return;
++    }
++  }
+   ContextGL()->DrawBuffersEXT(static_cast<GLsizei>(buffers.size()),
+                               buffers.data());
+ }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_draw_buffers.cc b/third_party/blink/renderer/modules/webgl/webgl_draw_buffers.cc
+index a000454..b000454
+--- a/third_party/blink/renderer/modules/webgl/webgl_draw_buffers.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_draw_buffers.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_draw_buffers.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
+ 
+ namespace blink {
+@@ -48,7 +50,21 @@ void WebGLDrawBuffers::drawBuffersWEBGL(const Vector<GLenum>& buffers) {
+   WebGLRenderingContextBase* context = scoped.Context();
+   if (scoped.IsLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Keep WebGL1 WEBGL_draw_buffers extension validation aligned with the
++    // anchored WebGL2 MAX_DRAW_BUFFERS ceiling for the active profile.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const std::size_t anchored_max_draw_buffers = is_mobile ? 4u : 8u;
++    if (buffers.size() > anchored_max_draw_buffers) {
++      context->SynthesizeGLError(
++          GL_INVALID_VALUE, "drawBuffersWEBGL",
++          "buffers length exceeds anchored MAX_DRAW_BUFFERS");
++      return;
++    }
++  }
+   context->ContextGL()->DrawBuffersEXT(static_cast<GLsizei>(buffers.size()),
+                                        buffers.data());
+ }

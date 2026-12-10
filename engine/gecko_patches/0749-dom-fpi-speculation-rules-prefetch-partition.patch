@@ -1,0 +1,143 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 749/750] dom/base + netwerk/protocol/http: partition Speculation Rules prefetch response cache, Referrer-Policy, and Sec-Speculation-Tags under First-Party Isolation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/SpeculationRulesPrefetchCache.cpp b/dom/base/SpeculationRulesPrefetchCache.cpp
+index 3000749..4000749
+--- a/dom/base/SpeculationRulesPrefetchCache.cpp
++++ b/dom/base/SpeculationRulesPrefetchCache.cpp
+@@ -24,4 +24,57 @@
+ #include "mozilla/dom/SpeculationRulesPrefetchCache.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++#include <string_view>
++
++namespace {
++
++constexpr size_t kPrismMaxSpeculationPrefetchEntriesPerPartition = 16u;
++
++[[nodiscard]] bool IsPrismPrefetchCacheFpiActive(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] bool HasPrefetchFpiPartition(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty();
++}
++
++nsAutoCString BuildSpeculationPrefetchCacheKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs,
++    const nsACString& aTargetUrlSpec,
++    const nsACString& aReferrerOrigin) {
++  const std::string_view scope = !aProfile.profile_id.empty()
++                                     ? std::string_view(aProfile.profile_id)
++                                     : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_prefetch_cache:");
++  key.Append(scope.data(), static_cast<uint32_t>(scope.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttrs.mUserContextId);
++  key.Append('|');
++  key.AppendInt(aOriginAttrs.mPrivateBrowsingId);
++  key.Append('|');
++  key.Append(aReferrerOrigin);
++  key.Append('|');
++  key.Append(aTargetUrlSpec);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -174,9 +227,24 @@ nsresult SpeculationRulesPrefetchCache::LookupPrefetchEntry(
+     const nsACString& aTargetUrlSpec,
+     const nsACString& aReferrerOrigin,
+     const OriginAttributes& aOriginAttrs,
+     PrefetchCacheEntry** aOutEntry) {
+   if (aTargetUrlSpec.IsEmpty() || !aOutEntry) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (IsPrismPrefetchCacheFpiActive(aOriginAttrs)) {
++    if (!HasPrefetchFpiPartition(aOriginAttrs)) {
++      *aOutEntry = nullptr;
++      return NS_ERROR_NOT_AVAILABLE;
++    }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (GetPartitionEntryCount(aOriginAttrs) >
++          kPrismMaxSpeculationPrefetchEntriesPerPartition) {
++        PruneOldestPartitionPrefetchEntry(aOriginAttrs);
++      }
++      const nsAutoCString cacheKey = BuildSpeculationPrefetchCacheKey(
++          *profile, aOriginAttrs, aTargetUrlSpec, aReferrerOrigin);
++      return LookupPrefetchEntryByPartitionKey(cacheKey, aOutEntry);
++    }
++  }
+   return LookupPrefetchEntryInternal(aTargetUrlSpec, aOriginAttrs, aOutEntry);
+ }
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000849..4000849
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -88,4 +88,28 @@
+ #include "nsHttpChannel.h"
+ #include "nsHttpRequestHead.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldEnforcePrefetchHeaderIsolation(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++void SanitizeCrossSitePrefetchHeaders(nsHttpRequestHead& aRequestHead) {
++  (void)aRequestHead.ClearHeader(nsHttp::Sec_Speculation_Tags);
++  (void)aRequestHead.ClearHeader(nsHttp::Cookie);
++  (void)aRequestHead.ClearHeader(nsHttp::Authorization);
++  (void)aRequestHead.SetHeader(nsHttp::Sec_Purpose, "prefetch"_ns);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -6412,7 +6436,17 @@ nsresult nsHttpChannel::ApplySpeculationPrefetchPartitionPolicy(
+     const OriginAttributes& aOriginAttrs, bool aIsCrossSitePrefetch) {
+   if (!mIsSpeculationPrefetch) {
+     return NS_OK;
+   }
++  if (ShouldEnforcePrefetchHeaderIsolation(aOriginAttrs)) {
++    if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++        aOriginAttrs.mPartitionKey.IsEmpty()) {
++      return NS_ERROR_DOM_SECURITY_ERR;
++    }
++    if (aIsCrossSitePrefetch) {
++      SanitizeCrossSitePrefetchHeaders(mRequestHead);
++      mReferrerPolicy = ReferrerPolicy::Strict_origin_when_cross_origin;
++    }
++  }
+   return ApplyDefaultSpeculationPrefetchPolicy(aOriginAttrs,
+                                                aIsCrossSitePrefetch);
+ }

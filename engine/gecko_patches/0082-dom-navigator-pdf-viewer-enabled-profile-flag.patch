@@ -1,0 +1,61 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 82/84] dom/base: gate navigator.pdfViewerEnabled and PDF MimeTypeArray exposure on active Prism profile flag
+License: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000082..4000082 100644
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -42,4 +42,5 @@
+ #include "Navigator.h"
+ #include "nsMimeTypeArray.h"
++#include "prism/plugins/prism_pdf_plugin_mime.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
+ 
+@@ -1620,4 +1621,22 @@ bool Navigator::PdfViewerEnabled() {
+   if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::plugins::PdfPluginConfig cfg;
++    cfg.chromium_milestone = prism::plugins::kMaxChromiumMilestone;
++    const bool isMobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    cfg.os = isMobile ? (profile->os_family_enum == prism::OsFamily::kIOS
++                             ? prism::plugins::OperatingSystem::kIOS
++                             : prism::plugins::OperatingSystem::kAndroid)
++                      : (profile->os_family_enum == prism::OsFamily::kMacOS
++                             ? prism::plugins::OperatingSystem::kMacOS
++                             : (profile->os_family_enum == prism::OsFamily::kLinux
++                                    ? prism::plugins::OperatingSystem::kLinux
++                                    : prism::plugins::OperatingSystem::kWindows));
++    cfg.form_factor = isMobile ? prism::plugins::FormFactor::kMobile
++                               : prism::plugins::FormFactor::kDesktop;
++    cfg.always_open_pdf_externally = false;
++    cfg.pdf_viewer_extension_available = !isMobile;
++    return prism::plugins::PrismPdfPluginMime::compute_pdf_viewer_enabled(cfg);
+   }
+   return PdfViewerEnabledInternal();
+ }
+diff --git a/dom/base/nsMimeTypeArray.cpp b/dom/base/nsMimeTypeArray.cpp
+index 3000182..4000182 100644
+--- a/dom/base/nsMimeTypeArray.cpp
++++ b/dom/base/nsMimeTypeArray.cpp
+@@ -28,4 +28,5 @@
+ #include "nsMimeTypeArray.h"
+ #include "mozilla/dom/Navigator.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -188,5 +189,13 @@ void nsMimeTypeArray::EnsureMimeTypes() {
+   if (!mMimeTypes.IsEmpty()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    if (isMobile) {
++      return;
++    }
++  }
+   PopulateStandardPdfMimeTypes();
+ }

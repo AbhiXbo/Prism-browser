@@ -1,0 +1,60 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 381/385] blink/screen_enumeration: isolate multi-monitor ScreenDetails topology and Screen.isExtended per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/screen_enumeration/screen_details.cc b/third_party/blink/renderer/modules/screen_enumeration/screen_details.cc
+index a0002e0..b0002e0
+--- a/third_party/blink/renderer/modules/screen_enumeration/screen_details.cc
++++ b/third_party/blink/renderer/modules/screen_enumeration/screen_details.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/screen_enumeration/screen_details.h"
+ #include "third_party/blink/renderer/modules/screen_enumeration/screen_detailed.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
+ 
+ namespace blink {
+@@ -64,5 +66,21 @@ const HeapVector<Member<ScreenDetailed>>& ScreenDetails::screens() const {
+   if (screens_.empty()) {
+     return screens_;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && screens_.size() > 1U) {
++      // Expose only the primary profile-anchored display so secondary
++      // monitor topology cannot be enumerated across tabs or origins.
++      for (const auto& candidate : screens_) {
++        if (candidate && candidate->isPrimary()) {
++          primary_only_cache_.clear();
++          primary_only_cache_.push_back(candidate);
++          return primary_only_cache_;
++        }
++      }
++      primary_only_cache_.clear();
++      primary_only_cache_.push_back(screens_.front());
++      return primary_only_cache_;
++    }
++  }
+   return screens_;
+ }
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index a0002e1..b0002e1
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/frame/screen.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -132,5 +133,12 @@ bool Screen::isExtended() const {
+   if (!DomWindow()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Suppress multi-display detection on window.screen.isExtended
++      // so active profiles present a consistent single-display topology.
++      return false;
++    }
++  }
+   return GetScreenInfo().is_extended;
+ }

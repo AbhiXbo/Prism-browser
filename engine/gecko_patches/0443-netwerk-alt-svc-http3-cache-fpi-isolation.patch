@@ -1,0 +1,84 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 443/445] netwerk/protocol/http: enforce First-Party Isolation (FPI) and active Prism profile partitioning for Alt-Svc HTTP/3 cache and connection-info keys
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/nsHttpConnectionInfo.cpp b/netwerk/protocol/http/nsHttpConnectionInfo.cpp
+index 3000443..4000443
+--- a/netwerk/protocol/http/nsHttpConnectionInfo.cpp
++++ b/netwerk/protocol/http/nsHttpConnectionInfo.cpp
+@@ -22,4 +22,29 @@
+ #include "nsHttpConnectionInfo.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++void AppendPrismAltSvcHttp3PartitionSuffix(
++    nsACString& aHashKey,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view scopeId = !profile->profile_id.empty()
++                                         ? std::string_view(profile->profile_id)
++                                         : std::string_view(profile->anchor_id);
++    if (scopeId.empty()) {
++      return;
++    }
++    aHashKey.AppendLiteral("^prism_h3=");
++    aHashKey.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++    aHashKey.AppendLiteral("^fpd=");
++    aHashKey.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++    aHashKey.AppendLiteral("^pk=");
++    aHashKey.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -216,5 +241,6 @@ void nsHttpConnectionInfo::BuildHashKey() {
+   if (mIsHttp3) {
+     mHashKey.AppendLiteral("[H3]");
++    AppendPrismAltSvcHttp3PartitionSuffix(mHashKey, mOriginAttributes);
+   }
+   mHashKey.Append(mOrigin);
+ }
+diff --git a/netwerk/protocol/http/AltSvcTransaction.cpp b/netwerk/protocol/http/AltSvcTransaction.cpp
+index 3000543..4000543
+--- a/netwerk/protocol/http/AltSvcTransaction.cpp
++++ b/netwerk/protocol/http/AltSvcTransaction.cpp
+@@ -18,4 +18,23 @@
+ #include "AltSvcTransaction.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldRejectAltSvcHttp3Upgrade(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++        return true;
++      }
++      return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++             aOriginAttributes.mPartitionKey.IsEmpty();
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -148,5 +167,9 @@ nsresult AltSvcTransaction::OnHeadersAvailable(
+     nsIHttpChannel* aChannel,
+     const OriginAttributes& aOriginAttributes) {
++  if (ShouldRejectAltSvcHttp3Upgrade(aOriginAttributes)) {
++    mValidated = false;
++    return NS_ERROR_ABORT;
++  }
+   if (!aChannel) {
+     return NS_ERROR_INVALID_ARG;
+   }

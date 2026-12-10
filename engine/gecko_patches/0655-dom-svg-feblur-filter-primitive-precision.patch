@@ -1,0 +1,144 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 655/655] dom/svg + gfx/2d: enforce float32 precision coherence for SVG feGaussianBlur and feDisplacementMap filter primitives
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/svg/SVGFEGaussianBlurElement.cpp b/dom/svg/SVGFEGaussianBlurElement.cpp
+index 3000655..4000655
+--- a/dom/svg/SVGFEGaussianBlurElement.cpp
++++ b/dom/svg/SVGFEGaussianBlurElement.cpp
+@@ -20,4 +20,31 @@
+ #include "mozilla/dom/SVGFEGaussianBlurElement.h"
+ #include "mozilla/gfx/Filters.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismSvgBlurStdDevGrid = 32.0f;  // 1/32 px float32 step
++constexpr float kPrismSvgBlurStdDevCeiling = 128.0f;
++
++[[nodiscard]] bool IsPrismSvgFilterPrecisionActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismSvgBlurStdDev(float aStdDev) noexcept {
++  if (!std::isfinite(aStdDev) || aStdDev <= 0.0f) {
++    return 0.0f;
++  }
++  const float clamped = std::min(aStdDev, kPrismSvgBlurStdDevCeiling);
++  const float q =
++      std::round(clamped * kPrismSvgBlurStdDevGrid) / kPrismSvgBlurStdDevGrid;
++  return (q <= 0.0f) ? 0.0f : q;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -106,10 +133,14 @@ FilterPrimitiveDescription
+ SVGFEGaussianBlurElement::GetPrimitiveDescription(
+     nsSVGFilterInstance* aInstance, const IntRect& aFilterSubregion,
+     const nsTArray<bool>& aInputsAreTainted,
+     nsTArray<RefPtr<SourceSurface>>& aInputImages) {
+   float stdX = mNumberPairAttributes[STD_DEV].GetAnimValue(nsSVGNumberPair::eFirst);
+   float stdY = mNumberPairAttributes[STD_DEV].GetAnimValue(nsSVGNumberPair::eSecond);
++  if (IsPrismSvgFilterPrecisionActive()) {
++    stdX = QuantizePrismSvgBlurStdDev(stdX);
++    stdY = QuantizePrismSvgBlurStdDev(stdY);
++  }
+   GaussianBlurAttributes atts;
+   atts.mStdDeviation = Size(stdX, stdY);
+   return FilterPrimitiveDescription(AsVariant(std::move(atts)));
+ }
+diff --git a/gfx/2d/Blur.cpp b/gfx/2d/Blur.cpp
+index 3000755..4000755
+--- a/gfx/2d/Blur.cpp
++++ b/gfx/2d/Blur.cpp
+@@ -24,4 +24,24 @@
+ #include "Blur.h"
+ #include "mozilla/gfx/Tools.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismBlurKernelF32Step = 64.0f;
++constexpr float kPrismBlurSigmaMax = 128.0f;
++
++[[nodiscard]] float CanonicalizePrismBlurSigmaF32(float aSigma) noexcept {
++  if (!std::isfinite(aSigma) || aSigma <= 0.0f) {
++    return 0.0f;
++  }
++  const float clamped = std::min(aSigma, kPrismBlurSigmaMax);
++  const float snapped =
++      std::round(clamped * kPrismBlurKernelF32Step) / kPrismBlurKernelF32Step;
++  return (snapped <= 0.0f) ? 0.0f : snapped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -542,4 +562,12 @@ IntSize AlphaBoxBlur::CalculateBlurRadius(const Point& aStdDeviation) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const float sx = CanonicalizePrismBlurSigmaF32(aStdDeviation.x);
++      const float sy = CanonicalizePrismBlurSigmaF32(aStdDeviation.y);
++      return IntSize(static_cast<int32_t>(std::floor(sx * 3.0f * kSqrt2Pi / 4.0f + 0.5f)),
++                     static_cast<int32_t>(std::floor(sy * 3.0f * kSqrt2Pi / 4.0f + 0.5f)));
++    }
++  }
+   return IntSize(
+       static_cast<int32_t>(std::floor(aStdDeviation.x * 3.0f * kSqrt2Pi / 4.0f + 0.5f)),
+       static_cast<int32_t>(std::floor(aStdDeviation.y * 3.0f * kSqrt2Pi / 4.0f + 0.5f)));
+ }
+diff --git a/dom/svg/SVGFilterInstance.cpp b/dom/svg/SVGFilterInstance.cpp
+index 3000855..4000855
+--- a/dom/svg/SVGFilterInstance.cpp
++++ b/dom/svg/SVGFilterInstance.cpp
+@@ -22,4 +22,23 @@
+ #include "SVGFilterInstance.h"
+ #include "mozilla/gfx/Filters.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismFilterPrimitiveF32Grid = 64.0f;
++
++[[nodiscard]] float QuantizePrismFilterPrimitiveF32(float aValue) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aValue, -4096.0f, 4096.0f);
++  const float q = std::round(clamped * kPrismFilterPrimitiveF32Grid) /
++                  kPrismFilterPrimitiveF32Grid;
++  return (q == 0.0f) ? 0.0f : q;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -318,3 +337,17 @@ void SVGFilterInstance::NormalizePrimitiveAttributes(
+     gfx::FilterPrimitiveDescription& aDesc) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (aDesc.Attributes().is<gfx::GaussianBlurAttributes>()) {
++        auto& blur = aDesc.Attributes().as<gfx::GaussianBlurAttributes>();
++        blur.mStdDeviation.width =
++            QuantizePrismFilterPrimitiveF32(blur.mStdDeviation.width);
++        blur.mStdDeviation.height =
++            QuantizePrismFilterPrimitiveF32(blur.mStdDeviation.height);
++      } else if (aDesc.Attributes().is<gfx::DisplacementMapAttributes>()) {
++        auto& disp = aDesc.Attributes().as<gfx::DisplacementMapAttributes>();
++        disp.mScale = QuantizePrismFilterPrimitiveF32(disp.mScale);
++      }
++    }
++  }
+   ApplyPrimitiveSubregionBounds(aDesc);
+ }

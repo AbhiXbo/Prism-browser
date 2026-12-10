@@ -1,0 +1,125 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 728/730] gfx/thebes: clamp COLRv1 color glyph palette resolution and CPAL palette entries to bundled OS font registry under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/COLRFonts.cpp b/gfx/thebes/COLRFonts.cpp
+index 3000728..4000728
+--- a/gfx/thebes/COLRFonts.cpp
++++ b/gfx/thebes/COLRFonts.cpp
+@@ -20,4 +20,42 @@
+ #include "COLRFonts.h"
+ #include "gfxFontEntry.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint16_t kPrismColrV1MaxBundledPaletteIndex = 1u;
++constexpr uint16_t kPrismColrV1MaxPaletteEntries = 256u;
++
++[[nodiscard]] bool IsPrismColrV1PaletteClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsBundledColrV1FamilyName(
++    std::string_view aFamilyName) noexcept {
++  return aFamilyName == "Twemoji Mozilla" ||
++         aFamilyName == "Noto Color Emoji" ||
++         aFamilyName == "Segoe UI Emoji" ||
++         aFamilyName == "Apple Color Emoji";
++}
++
++[[nodiscard]] uint16_t ClampPrismColrV1PaletteIndex(
++    uint16_t aRequestedIndex,
++    uint16_t aAvailablePalettes) noexcept {
++  if (aAvailablePalettes == 0) {
++    return 0;
++  }
++  const uint16_t maxAllowed =
++      std::min<uint16_t>(aAvailablePalettes - 1u,
++                         kPrismColrV1MaxBundledPaletteIndex);
++  return std::min(aRequestedIndex, maxAllowed);
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -218,8 +256,22 @@ bool COLRFonts::ResolveColorGlyphPaletteV1(
+     const gfxFontEntry* aFontEntry,
+     uint16_t aPaletteIndex,
+     nsTArray<sRGBColor>& aOutPalette) {
++  if (IsPrismColrV1PaletteClampActive() && aFontEntry) {
++    const nsCString family = aFontEntry->FamilyName();
++    if (!IsBundledColrV1FamilyName(
++            std::string_view(family.get(), family.Length()))) {
++      aOutPalette.Clear();
++      return false;
++    }
++    aPaletteIndex = ClampPrismColrV1PaletteIndex(
++        aPaletteIndex, aFontEntry->GetCPALPaletteCount());
++  }
+   if (!aFontEntry || !aFontEntry->ReadCPALPalette(aPaletteIndex, aOutPalette)) {
+     return false;
+   }
++  if (IsPrismColrV1PaletteClampActive() &&
++      aOutPalette.Length() > kPrismColrV1MaxPaletteEntries) {
++    aOutPalette.TruncateLength(kPrismColrV1MaxPaletteEntries);
++  }
+   return true;
+ }
+diff --git a/gfx/thebes/gfxFontEntry.cpp b/gfx/thebes/gfxFontEntry.cpp
+index 3000828..4000828
+--- a/gfx/thebes/gfxFontEntry.cpp
++++ b/gfx/thebes/gfxFontEntry.cpp
+@@ -28,4 +28,30 @@
+ #include "gfxFontEntry.h"
+ #include "COLRFonts.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismCpalChannelQuantStep = 1.0f / 255.0f;
++
++[[nodiscard]] bool IsPrismCpalPaletteAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float CanonicalizePrismCpalChannel(float aChannel) noexcept {
++  if (!std::isfinite(aChannel)) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aChannel, 0.0f, 1.0f);
++  return std::nearbyintf(clamped / kPrismCpalChannelQuantStep) *
++         kPrismCpalChannelQuantStep;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1684,6 +1710,14 @@ bool gfxFontEntry::ReadCPALPalette(uint16_t aPaletteIndex,
+                                    nsTArray<gfx::sRGBColor>& aOutColors) const {
+   if (!LoadCPALTableColors(aPaletteIndex, aOutColors)) {
+     return false;
+   }
++  if (IsPrismCpalPaletteAnchorActive()) {
++    for (gfx::sRGBColor& color : aOutColors) {
++      color.r = CanonicalizePrismCpalChannel(color.r);
++      color.g = CanonicalizePrismCpalChannel(color.g);
++      color.b = CanonicalizePrismCpalChannel(color.b);
++      color.a = CanonicalizePrismCpalChannel(color.a);
++    }
++  }
+   return true;
+ }

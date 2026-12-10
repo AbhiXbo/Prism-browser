@@ -1,0 +1,96 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 324/325] dom/base: enforce ScreenOrientation letterbox step rounding and event transition guard
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/ScreenOrientation.cpp b/dom/base/ScreenOrientation.cpp
+index 3000324..4000324
+--- a/dom/base/ScreenOrientation.cpp
++++ b/dom/base/ScreenOrientation.cpp
+@@ -28,4 +28,37 @@
+ #include "mozilla/dom/ScreenOrientation.h"
+ #include "nsScreen.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++uint32_t RoundPrismLetterboxStep(uint32_t aValue, uint32_t aStep,
++                                 uint32_t aMinVal, uint32_t aMaxVal) noexcept {
++  const uint32_t clamped = std::clamp<uint32_t>(aValue, aMinVal, aMaxVal);
++  const uint32_t stepped = (clamped / aStep) * aStep;
++  return std::max<uint32_t>(aMinVal, stepped);
++}
++
++mozilla::dom::OrientationType ComputeLetterboxSteppedOrientation(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint32_t aViewportWidth, uint32_t aViewportHeight) noexcept {
++  const double dpr = (aProfile.dpr > 0.0) ? aProfile.dpr : 1.0;
++  const uint32_t maxCssW = std::max<uint32_t>(
++      400U, static_cast<uint32_t>(
++                std::floor(static_cast<double>(aProfile.screen_width) / dpr)));
++  const uint32_t maxCssH = std::max<uint32_t>(
++      300U, static_cast<uint32_t>(
++                std::floor(static_cast<double>(aProfile.screen_height) / dpr)));
++  const uint32_t steppedW =
++      RoundPrismLetterboxStep(aViewportWidth, 200U, 200U, maxCssW);
++  const uint32_t steppedH =
++      RoundPrismLetterboxStep(aViewportHeight, 100U, 100U, maxCssH);
++  return (steppedH > steppedW) ? mozilla::dom::OrientationType::Portrait_primary
++                               : mozilla::dom::OrientationType::Landscape_primary;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -486,4 +519,23 @@ void ScreenOrientation::Notify(
+     const hal::ScreenConfiguration& aConfiguration) {
+   MOZ_ASSERT(NS_IsMainThread());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->screen_width > 0 && profile->screen_height > 0) {
++      const auto& rect = aConfiguration.rect();
++      const OrientationType steppedType = ComputeLetterboxSteppedOrientation(
++          *profile, static_cast<uint32_t>(std::max<int32_t>(0, rect.Width())),
++          static_cast<uint32_t>(std::max<int32_t>(0, rect.Height())));
++      if (steppedType == mType) {
++        return;
++      }
++      mType = steppedType;
++      mAngle = (steppedType == OrientationType::Landscape_primary &&
++                (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                 profile->os_family_enum == prism::OsFamily::kIOS))
++                   ? 90u
++                   : 0u;
++      DispatchChangeEvent();
++      return;
++    }
++  }
+   HandlePlatformScreenConfigurationChange(aConfiguration);
+ }
+diff --git a/dom/base/nsGlobalWindowOuter.cpp b/dom/base/nsGlobalWindowOuter.cpp
+index 3000424..4000424
+--- a/dom/base/nsGlobalWindowOuter.cpp
++++ b/dom/base/nsGlobalWindowOuter.cpp
+@@ -42,4 +42,7 @@
+ #include "nsGlobalWindowOuter.h"
+ #include "mozilla/dom/ScreenOrientation.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -5410,4 +5413,12 @@ void nsGlobalWindowOuter::OnLetterboxViewportStepUpdated(
+     uint32_t aRoundedWidth, uint32_t aRoundedHeight) {
+   MOZ_ASSERT(NS_IsMainThread());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint32_t steppedW =
++        std::max<uint32_t>(200U, (aRoundedWidth / 200U) * 200U);
++    const uint32_t steppedH =
++        std::max<uint32_t>(100U, (aRoundedHeight / 100U) * 100U);
++    SyncScreenOrientationToSteppedBounds(steppedW, steppedH);
++    return;
++  }
+   SyncScreenOrientationToSteppedBounds(aRoundedWidth, aRoundedHeight);
+ }

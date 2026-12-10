@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 662/665] dom/media/webrtc: coarsen RTCIceCandidatePairStats::currentRoundTripTime under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsapi/RTCStatsReport.cpp b/dom/media/webrtc/jsapi/RTCStatsReport.cpp
+index 3000662..4000662
+--- a/dom/media/webrtc/jsapi/RTCStatsReport.cpp
++++ b/dom/media/webrtc/jsapi/RTCStatsReport.cpp
+@@ -22,4 +22,46 @@
+ #include "mozilla/dom/RTCStatsReportBinding.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismIceRttRfpStepSec = 0.005;
++constexpr double kPrismIceRttDefaultStepSec = 0.002;
++constexpr double kPrismIceRttMaxSec = 60.0;
++
++[[nodiscard]] bool IsPrismIceCandidatePairRttGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismIceRttSeconds(double aRawSeconds,
++                                               bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawSeconds) || aRawSeconds <= 0.0) {
++    return 0.0;
++  }
++  const double clamped = std::min(aRawSeconds, kPrismIceRttMaxSec);
++  const double step =
++      aRfpEnabled ? kPrismIceRttRfpStepSec : kPrismIceRttDefaultStepSec;
++  return std::floor(clamped / step) * step;
++}
++
++void SanitizePrismIceCandidatePairRtt(
++    mozilla::dom::RTCIceCandidatePairStats& aStats,
++    bool aRfpEnabled) noexcept {
++  if (aStats.mCurrentRoundTripTime.WasPassed()) {
++    aStats.mCurrentRoundTripTime.Value() = CoarsenPrismIceRttSeconds(
++        aStats.mCurrentRoundTripTime.Value(), aRfpEnabled);
++  }
++  if (aStats.mTotalRoundTripTime.WasPassed()) {
++    aStats.mTotalRoundTripTime.Value() = CoarsenPrismIceRttSeconds(
++        aStats.mTotalRoundTripTime.Value(), aRfpEnabled);
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -186,4 +228,9 @@ void RTCStatsReport::AppendIceCandidatePairStats(
+     const RTCIceCandidatePairStats& aStats) {
+   RTCIceCandidatePairStats sanitized = aStats;
++  const bool rfpEnabled = nsContentUtils::ShouldResistFingerprinting(
++      GetParentObject(), RFPTarget::WebRTCStats);
++  if (rfpEnabled || IsPrismIceCandidatePairRttGuardActive()) {
++    SanitizePrismIceCandidatePairRtt(sanitized, rfpEnabled);
++  }
+   mIceCandidatePairStats.AppendElement(std::move(sanitized));
+ }
+diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+index 3000762..4000762
+--- a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
++++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+@@ -36,4 +36,33 @@
+ #include "PeerConnectionImpl.h"
+ #include "mozilla/dom/RTCStatsReportBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismPeerConnIceRttRfpStepSec = 0.005;
++constexpr double kPrismPeerConnIceRttDefaultStepSec = 0.002;
++constexpr double kPrismPeerConnIceRttMaxSec = 60.0;
++
++[[nodiscard]] bool ShouldCoarsenPrismPeerConnectionRtt() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePrismPeerConnRttSec(double aRawSec,
++                                                 bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawSec) || aRawSec <= 0.0) {
++    return 0.0;
++  }
++  const double clamped = std::min(aRawSec, kPrismPeerConnIceRttMaxSec);
++  const double step = aRfpEnabled ? kPrismPeerConnIceRttRfpStepSec
++                                  : kPrismPeerConnIceRttDefaultStepSec;
++  return std::floor(clamped / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -3412,5 +3441,13 @@ void PeerConnectionImpl::PopulateIceCandidatePairRttStats(
+     dom::RTCIceCandidatePairStats& aOutStats, double aCurrentRttSec,
+     double aTotalRttSec) const {
++  const bool rfpEnabled = ShouldResistFingerprinting();
++  if (rfpEnabled || ShouldCoarsenPrismPeerConnectionRtt()) {
++    aOutStats.mCurrentRoundTripTime.Construct(
++        QuantizePrismPeerConnRttSec(aCurrentRttSec, rfpEnabled));
++    aOutStats.mTotalRoundTripTime.Construct(
++        QuantizePrismPeerConnRttSec(aTotalRttSec, rfpEnabled));
++    return;
++  }
+   aOutStats.mCurrentRoundTripTime.Construct(aCurrentRttSec);
+   aOutStats.mTotalRoundTripTime.Construct(aTotalRttSec);
+ }

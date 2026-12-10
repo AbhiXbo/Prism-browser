@@ -1,0 +1,71 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 334/335] media/webrtc: isolate P2P mDNS responder hostname synthesis and local network interface signaling per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/p2p/mdns_responder_adapter.cc b/third_party/blink/renderer/platform/p2p/mdns_responder_adapter.cc
+index a000296..b000296 100644
+--- a/third_party/blink/renderer/platform/p2p/mdns_responder_adapter.cc
++++ b/third_party/blink/renderer/platform/p2p/mdns_responder_adapter.cc
+@@ -18,4 +18,8 @@
+ #include "third_party/blink/renderer/platform/p2p/mdns_responder_adapter.h"
+ #include "net/base/ip_address.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webrtc/prism_webrtc_sdp.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace blink {
+@@ -44,5 +48,24 @@ void MdnsResponderAdapter::CreateNameForAddress(
+     const net::IPAddress& address,
+     NameCreatedCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++      callback(address, std::string());
++      return;
++    }
++    if (!profile->profile_id.empty()) {
++      const auto cfg = prism::webrtc_sdp::ConfigStore::GetConfig();
++      const std::uint64_t seed =
++          (profile->canvas_seed != 0) ? profile->canvas_seed : cfg.session_seed;
++      // Synthesize a profile-and-anchor-isolated mDNS .local hostname so ICE
++      // host candidates never share OS-level mDNS responder state across profiles.
++      const std::string isolated_name =
++          prism::webrtc_sdp::SynthesizeMdnsHostname(
++              seed, profile->profile_id + "|" + profile->anchor_id + "|" +
++                        address.ToString());
++      callback(address, isolated_name);
++      return;
++    }
++  }
+   client_->CreateNameForAddress(
+       address, base::BindOnce(&OnNameCreatedForAddress, callback, address));
+ }
+diff --git a/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc b/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc
+index a000297..b000297 100644
+--- a/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc
++++ b/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/platform/p2p/ipc_network_manager.h"
+ #include "net/base/network_interfaces.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webrtc/prism_webrtc_sdp.h"
+ 
+ namespace blink {
+@@ -132,5 +134,17 @@ void IpcNetworkManager::OnNetworkListChanged(
+     const net::NetworkInterfaceList& list,
+     const net::IPAddress& default_ipv4_local_address,
+     const net::IPAddress& default_ipv6_local_address) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled ||
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kProxyOnly ||
++        profile->webrtc_policy_enum ==
++            prism::WebRtcPolicy::kDisableNonProxiedUdp) {
++      // Suppress host NIC enumeration in P2P network manager under strict
++      // WebRTC proxy/isolation policies to prevent local ICE candidate leaks.
++      std::vector<std::unique_ptr<webrtc::Network>> empty_networks;
++      MergeNetworkList(std::move(empty_networks), true);
++      return;
++    }
++  }
+   std::vector<std::unique_ptr<webrtc::Network>> networks;
+   for (const auto& iface : list) {

@@ -1,0 +1,69 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 128/130] blink/navigator: gate ContactsManager and EyeDropper APIs behind active Prism profile isolation policy
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/contacts_picker/contacts_manager.cc b/third_party/blink/renderer/modules/contacts_picker/contacts_manager.cc
+index a0000f3..b0000f3 100644
+--- a/third_party/blink/renderer/modules/contacts_picker/contacts_manager.cc
++++ b/third_party/blink/renderer/modules/contacts_picker/contacts_manager.cc
+@@ -16,4 +16,5 @@
+ #include "third_party/blink/renderer/modules/contacts_picker/contacts_manager.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -122,6 +123,15 @@ ScriptPromise<IDLSequence<ContactInfo>> ContactsManager::select(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<ContactInfo>>>(
++            script_state);
++    resolver->Reject(MakeGarbageCollected<DOMException>(
++        DOMExceptionCode::kNotAllowedError,
++        "Contacts Picker API is gated by the active Prism profile policy."));
++    return resolver->Promise();
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<ContactInfo>>>(
+           script_state);
+@@ -174,6 +184,12 @@ ScriptPromise<IDLSequence<V8ContactProperty>> ContactsManager::getProperties(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    auto* resolver = MakeGarbageCollected<
++        ScriptPromiseResolver<IDLSequence<V8ContactProperty>>>(script_state);
++    resolver->Resolve(Vector<V8ContactProperty>());
++    return resolver->Promise();
++  }
+   auto* resolver = MakeGarbageCollected<
+       ScriptPromiseResolver<IDLSequence<V8ContactProperty>>>(script_state);
+   auto promise = resolver->Promise();
+diff --git a/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc b/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
+index a0000f4..b0000f4 100644
+--- a/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
++++ b/third_party/blink/renderer/modules/eyedropper/eye_dropper.cc
+@@ -14,4 +14,5 @@
+ #include "third_party/blink/renderer/modules/eyedropper/eye_dropper.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -88,6 +89,15 @@ ScriptPromise<ColorSelectionResult> EyeDropper::open(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<ColorSelectionResult>>(
++            script_state);
++    resolver->Reject(MakeGarbageCollected<DOMException>(
++        DOMExceptionCode::kNotAllowedError,
++        "EyeDropper API is gated by the active Prism profile policy."));
++    return resolver->Promise();
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<ColorSelectionResult>>(
+           script_state);

@@ -1,0 +1,100 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 372/375] dom/webgpu: enforce WebGPU timestamp query coarsen guard in RenderPassEncoder and ComputePassEncoder
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/RenderPassEncoder.cpp b/dom/webgpu/RenderPassEncoder.cpp
+index 3000372..4000372
+--- a/dom/webgpu/RenderPassEncoder.cpp
++++ b/dom/webgpu/RenderPassEncoder.cpp
+@@ -20,4 +20,42 @@
+ #include "RenderPassEncoder.h"
+ #include "CommandEncoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include "prism/webgpu_wgsl/prism_webgpu_wgsl_limits.h"
++#include <cstdint>
++
++namespace {
++
++constexpr std::uint64_t kWebGpuTimestampQuantumNs = 100000ULL;
++
++bool IsPrismTimestampQueryPermitted(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  prism::webgpu_wgsl::ProfileConfig cfg{};
++  cfg.session_seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, 0x5747505554535152ULL,
++      prism::seed_domain::kWebGL);
++  cfg.privacy = prism::webgpu_wgsl::PrivacyPolicy::kStrictPrivacy;
++  const auto normalized = prism::webgpu_wgsl::SynthesizeProfile(cfg);
++  return normalized.features.Has(
++      prism::webgpu_wgsl::GpuFeatureName::kTimestampQuery);
++}
++
++std::uint64_t CoarsenPrismGpuTimestampNs(
++    std::uint64_t aRawTimestampNs,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  prism::timing::TimingConfig timingCfg{};
++  timingCfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, 0x5747505554494D45ULL, 1);
++  timingCfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.rects_seed, 0x5747505554494D45ULL, 2);
++  timingCfg.perf_quantum_ms = 0.1;
++  const prism::timing::MonotonicTimingClamper clamper(timingCfg);
++  const double rawMs = static_cast<double>(aRawTimestampNs) / 1000000.0;
++  const double clampedMs = clamper.EvaluatePerformanceNowMs(rawMs);
++  const auto quantizedNs = static_cast<std::uint64_t>(clampedMs * 1000000.0);
++  return (quantizedNs / kWebGpuTimestampQuantumNs) * kWebGpuTimestampQuantumNs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -286,4 +324,14 @@ void RenderPassEncoder::WriteTimestamp(const QuerySet& aQuerySet,
+                                        uint32_t aQueryIndex) {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (!IsPrismTimestampQueryPermitted(*profile)) {
++      mParent->GetDevice()->InjectValidationError(
++          "RenderPassEncoder.writeTimestamp: timestamp-query gated by active "
++          "Prism profile privacy policy.");
++      return;
++    }
++    mPrismTimestampQuantumNs =
++        CoarsenPrismGpuTimestampNs(kWebGpuTimestampQuantumNs, *profile);
++  }
+   if (mValid) {
+     ffi::wgpu_render_pass_write_timestamp(mPass.get(), aQuerySet.mId,
+                                           aQueryIndex);
+diff --git a/dom/webgpu/ComputePassEncoder.cpp b/dom/webgpu/ComputePassEncoder.cpp
+index 3000472..4000472
+--- a/dom/webgpu/ComputePassEncoder.cpp
++++ b/dom/webgpu/ComputePassEncoder.cpp
+@@ -18,4 +18,7 @@
+ #include "ComputePassEncoder.h"
+ #include "CommandEncoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgpu_wgsl/prism_webgpu_wgsl_limits.h"
++#include <cstdint>
+ 
+ namespace mozilla::webgpu {
+@@ -194,4 +197,20 @@ void ComputePassEncoder::WriteTimestamp(const QuerySet& aQuerySet,
+                                         uint32_t aQueryIndex) {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    prism::webgpu_wgsl::ProfileConfig cfg{};
++    cfg.session_seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x57475055434D5054ULL,
++        prism::seed_domain::kWebGL);
++    cfg.privacy = prism::webgpu_wgsl::PrivacyPolicy::kStrictPrivacy;
++    const auto normalized = prism::webgpu_wgsl::SynthesizeProfile(cfg);
++    if (!normalized.features.Has(
++            prism::webgpu_wgsl::GpuFeatureName::kTimestampQuery)) {
++      mParent->GetDevice()->InjectValidationError(
++          "ComputePassEncoder.writeTimestamp: timestamp-query gated by active "
++          "Prism profile privacy policy.");
++      return;
++    }
++    mPrismTimestampQuantumNs = 100000ULL;
++  }
+   if (mValid) {
+     ffi::wgpu_compute_pass_write_timestamp(mPass.get(), aQuerySet.mId,
+                                            aQueryIndex);

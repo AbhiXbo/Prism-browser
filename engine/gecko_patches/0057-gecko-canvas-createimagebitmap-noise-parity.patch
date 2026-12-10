@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 57/62] dom/canvas: enforce seeded CanvasFarbler parity on createImageBitmap from HTMLCanvasElement
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ImageBitmap.cpp b/dom/canvas/ImageBitmap.cpp
+index 3000057..4000057 100644
+--- a/dom/canvas/ImageBitmap.cpp
++++ b/dom/canvas/ImageBitmap.cpp
+@@ -34,5 +34,52 @@
+ #include "mozilla/dom/HTMLCanvasElement.h"
+ #include "mozilla/dom/ImageBitmap.h"
++#include "mozilla/gfx/2D.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <span>
++
++namespace {
++
++void ApplyPrismCreateImageBitmapNoise(mozilla::gfx::DataSourceSurface* aSurface,
++                                      nsIPrincipal* aPrincipal) noexcept {
++  if (!aSurface) {
++    return;
++  }
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile || profile->canvas_seed == 0) {
++    return;
++  }
++  mozilla::gfx::DataSourceSurface::ScopedMap map(
++      aSurface, mozilla::gfx::DataSourceSurface::READ_WRITE);
++  if (!map.IsMapped()) {
++    return;
++  }
++  const mozilla::gfx::IntSize size = aSurface->GetSize();
++  if (size.width <= 0 || size.height <= 0 || map.GetStride() <= 0) {
++    return;
++  }
++  const uint64_t canvasSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      profile->canvas_seed, prism::seed_domain::kCanvas2D);
++  nsAutoCString originUtf8;
++  if (aPrincipal) {
++    aPrincipal->GetOrigin(originUtf8);
++  }
++  const size_t stride = static_cast<size_t>(map.GetStride());
++  prism::canvas::MutablePixelBufferView view{
++      std::span<uint8_t>(map.GetData(),
++                         stride * static_cast<size_t>(size.height)),
++      static_cast<uint32_t>(size.width),
++      static_cast<uint32_t>(size.height),
++      stride,
++  };
++  prism::canvas::CanvasFarbler farbler;
++  (void)farbler.FarbleInPlace(
++      view, canvasSeed,
++      std::string_view(originUtf8.BeginReading(), originUtf8.Length()),
++      prism::canvas::CanvasSurface::kMainThreadCanvas);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+ 
+@@ -528,7 +575,18 @@ already_AddRefed<ImageBitmap> ImageBitmap::CreateFromHTMLCanvasElement(
+   RefPtr<gfx::DataSourceSurface> dataSurface =
+       aCanvas.GetSurfaceSnapshotForImageBitmap();
+   if (!dataSurface) {
+     return nullptr;
+   }
++  if (!aCanvas.HasDirectPutImageDataOnly()) {
++    RefPtr<gfx::DataSourceSurface> writableSurface =
++        gfx::Factory::CreateDataSourceSurfaceWithStride(
++            dataSurface->GetSize(), dataSurface->GetFormat(),
++            dataSurface->Stride(), false);
++    if (writableSurface &&
++        gfx::Factory::CopyDataSourceSurface(dataSurface, writableSurface)) {
++      ApplyPrismCreateImageBitmapNoise(writableSurface, aCanvas.NodePrincipal());
++      dataSurface = writableSurface.forget();
++    }
++  }
+   return CreateInternal(aGlobal, dataSurface, aError);
+ }
+diff --git a/dom/html/HTMLCanvasElement.cpp b/dom/html/HTMLCanvasElement.cpp
+index 3000157..4000157 100644
+--- a/dom/html/HTMLCanvasElement.cpp
++++ b/dom/html/HTMLCanvasElement.cpp
+@@ -26,5 +26,6 @@
+ #include "mozilla/dom/HTMLCanvasElement.h"
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+ 
+@@ -1120,4 +1121,14 @@ already_AddRefed<gfx::DataSourceSurface>
+ HTMLCanvasElement::GetSurfaceSnapshotForImageBitmap() {
+   return GetSurfaceSnapshotInternal();
+ }
++
++bool HTMLCanvasElement::HasDirectPutImageDataOnly() const {
++  if (!prism::PrismProfileLoader::GetActive()) {
++    return false;
++  }
++  if (mCurrentContextType == CanvasContextType::Canvas2D && mCurrentContext) {
++    return mCurrentContext->HasDirectPutImageDataOnly();
++  }
++  return false;
++}
+ }  // namespace mozilla::dom

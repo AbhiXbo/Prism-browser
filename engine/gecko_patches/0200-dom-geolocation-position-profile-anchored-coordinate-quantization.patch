@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 200/200] dom/geolocation: enforce GeolocationPosition profile-anchored coordinate quantization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/geolocation/GeolocationCoordinates.cpp b/dom/geolocation/GeolocationCoordinates.cpp
+index 3000200..4000200
+--- a/dom/geolocation/GeolocationCoordinates.cpp
++++ b/dom/geolocation/GeolocationCoordinates.cpp
+@@ -18,4 +18,44 @@
+ #include "mozilla/dom/GeolocationCoordinates.h"
+ #include "mozilla/dom/GeolocationCoordinatesBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <string>
++
++namespace {
++
++constexpr double kPrismCoordGridDeg = 0.001;
++constexpr double kPrismMinAccuracyMeters = 100.0;
++
++uint64_t DerivePrismGeoAnchorHash(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string& scope =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  uint64_t hash = 14695981039346656037ULL ^ aProfile.canvas_seed;
++  constexpr uint64_t kPrime = 1099511628211ULL;
++  for (const char ch : scope) {
++    hash ^= static_cast<uint64_t>(static_cast<unsigned char>(ch));
++    hash *= kPrime;
++  }
++  return hash;
++}
++
++double QuantizePrismCoordinate(double aValue, uint64_t aAnchorBits,
++                               double aMinVal, double aMaxVal) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0;
++  }
++  const double quantized = std::round(aValue / kPrismCoordGridDeg) *
++                           kPrismCoordGridDeg;
++  // Deterministic sub-grid offset in [-0.00025, +0.00025] degrees anchored to
++  // the active profile so identical exit regions remain profile-consistent.
++  const int32_t bucket = static_cast<int32_t>(aAnchorBits % 11ULL) - 5;
++  const double offset = static_cast<double>(bucket) * 0.00005;
++  return std::clamp(quantized + offset, aMinVal, aMaxVal);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -42,4 +82,11 @@ double GeolocationCoordinates::Latitude() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t anchor = DerivePrismGeoAnchorHash(*profile);
++    return QuantizePrismCoordinate(mCoords->Latitude(), anchor, -90.0, 90.0);
++  }
+   return mCoords->Latitude();
+ }
+@@ -52,4 +99,11 @@ double GeolocationCoordinates::Longitude() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t anchor = DerivePrismGeoAnchorHash(*profile) >> 17u;
++    return QuantizePrismCoordinate(mCoords->Longitude(), anchor, -180.0, 180.0);
++  }
+   return mCoords->Longitude();
+ }
+@@ -66,4 +120,10 @@ double GeolocationCoordinates::Accuracy() const {
++  if (prism::PrismProfileLoader::GetActive()) {
++    const double rawAccuracy = mCoords->Accuracy();
++    return std::isfinite(rawAccuracy)
++               ? std::max(rawAccuracy, kPrismMinAccuracyMeters)
++               : kPrismMinAccuracyMeters;
++  }
+   return mCoords->Accuracy();
+ }
+diff --git a/dom/geolocation/GeolocationPosition.cpp b/dom/geolocation/GeolocationPosition.cpp
+index 3000300..4000300
+--- a/dom/geolocation/GeolocationPosition.cpp
++++ b/dom/geolocation/GeolocationPosition.cpp
+@@ -16,4 +16,15 @@
+ #include "mozilla/dom/GeolocationPosition.h"
+ #include "mozilla/dom/GeolocationPositionBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismGeoTimestampQuantumMs = 100ULL;
++
++DOMTimeStamp QuantizePrismGeoTimestamp(DOMTimeStamp aTimestampMs) noexcept {
++  return (aTimestampMs / kPrismGeoTimestampQuantumMs) *
++         kPrismGeoTimestampQuantumMs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -44,4 +55,8 @@ DOMTimeStamp GeolocationPosition::Timestamp() const {
++  if (prism::PrismProfileLoader::GetActive()) {
++    return QuantizePrismGeoTimestamp(mTimestamp);
++  }
+   return mTimestamp;
+ }

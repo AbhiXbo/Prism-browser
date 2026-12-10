@@ -1,0 +1,84 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 331/335] skia/fonts: isolate Skia font fallback and typeface creation to active Prism cross-OS font whitelist
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+index a000290..b000290 100644
+--- a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+@@ -34,4 +34,8 @@
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
+ #include "third_party/blink/renderer/platform/fonts/font_face_creation_params.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
+ 
+ namespace blink {
+@@ -198,6 +202,29 @@ sk_sp<SkTypeface> FontCache::CreateTypeface(
+     const FontDescription& font_description,
+     const FontFaceCreationParams& creation_params,
+     std::string& name) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->os_family_enum != prism::OsFamily::kUnknown) {
++      const auto target_os =
++          (profile->os_family_enum == prism::OsFamily::kMacOS)
++              ? prism::fonts::TargetOS::kMacOS15Sequoia
++          : (profile->os_family_enum == prism::OsFamily::kLinux)
++              ? prism::fonts::TargetOS::kUbuntuLinux
++          : (profile->os_family_enum == prism::OsFamily::kAndroid)
++              ? prism::fonts::TargetOS::kAndroid15
++              : prism::fonts::TargetOS::kWindows11;
++      const std::string requested_family = creation_params.Family().Utf8();
++      if (!requested_family.empty() &&
++          !prism::fonts::IsFontAllowed(target_os, requested_family, true)) {
++        // Reject host-only typeface lookups outside the active Prism target OS
++        // whitelist and redirect to the canonical catalog fallback family.
++        const auto catalog = prism::fonts::GetSystemFontCatalog(target_os);
++        if (!catalog.empty()) {
++          name.assign(catalog.front().data(), catalog.front().size());
++        }
++        return nullptr;
++      }
++    }
++  }
+   if (creation_params.CreationType() == kCreateFontByFciIdAndTtcIndex) {
+     return CreateTypefaceFromUniqueName(creation_params);
+   }
+diff --git a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc b/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
+index a000291..b000291 100644
+--- a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
++++ b/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/platform/fonts/font_fallback_list.h"
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -162,5 +165,24 @@ scoped_refptr<FontData> FontFallbackList::GetFontData(
+     const FontDescription& font_description) {
+   const FontFamily* curr_family = font_family_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->os_family_enum != prism::OsFamily::kUnknown) {
++      const auto target_os =
++          (profile->os_family_enum == prism::OsFamily::kMacOS)
++              ? prism::fonts::TargetOS::kMacOS15Sequoia
++          : (profile->os_family_enum == prism::OsFamily::kLinux)
++              ? prism::fonts::TargetOS::kUbuntuLinux
++          : (profile->os_family_enum == prism::OsFamily::kAndroid)
++              ? prism::fonts::TargetOS::kAndroid15
++              : prism::fonts::TargetOS::kWindows11;
++      // Skip non-whitelisted host families in the CSS fallback list so Skia
++      // glyph fallback remains strictly isolated to the target OS font set.
++      while (curr_family && !curr_family->FamilyName().empty() &&
++             !prism::fonts::IsFontAllowed(
++                 target_os, curr_family->FamilyName().Utf8(), true)) {
++        curr_family = curr_family->Next();
++      }
++    }
++  }
+   if (!curr_family) {
+     return nullptr;
+   }

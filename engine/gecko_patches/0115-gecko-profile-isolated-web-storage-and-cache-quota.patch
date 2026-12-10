@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 115/115] dom/quota + dom/localstorage: isolate Web Storage and QuotaManager storage roots and per-origin quota ceilings per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/dom/quota/ActorsParent.cpp b/dom/quota/ActorsParent.cpp
+index 3000115..4000115 100644
+--- a/dom/quota/ActorsParent.cpp
++++ b/dom/quota/ActorsParent.cpp
+@@ -44,4 +44,39 @@
+ #include "mozilla/dom/quota/QuotaManager.h"
+ #include "nsIFile.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++nsAutoString SanitizePrismStorageProfileId(std::string_view aProfileId) {
++  nsAutoCString clean;
++  for (const char ch : aProfileId) {
++    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
++        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
++      clean.Append(ch);
++    }
++  }
++  if (clean.IsEmpty()) {
++    clean.AssignLiteral("default");
++  }
++  return NS_ConvertUTF8toUTF16(clean);
++}
++
++uint64_t ResolvePrismProfileQuotaLimitBytes(prism::OsFamily aOsFamily) {
++  switch (aOsFamily) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return 512ULL * 1024ULL * 1024ULL;
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    default:
++      return 2ULL * 1024ULL * 1024ULL * 1024ULL;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::quota {
+@@ -3210,5 +3245,17 @@ nsresult QuotaManager::EnsureStorageAndOriginIsInitializedInternal(
+   nsCOMPtr<nsIFile> storageDir;
+   nsresult rv = mBasePath->Clone(getter_AddRefs(storageDir));
+   NS_ENSURE_SUCCESS(rv, rv);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->profile_id.empty()) {
++    const nsAutoString segment =
++        SanitizePrismStorageProfileId(profile->profile_id);
++    rv = storageDir->Append(u"prism_profiles"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = storageDir->Append(segment);
++    NS_ENSURE_SUCCESS(rv, rv);
++    rv = storageDir->Append(u"storage"_ns);
++    NS_ENSURE_SUCCESS(rv, rv);
++    (void)storageDir->Create(nsIFile::DIRECTORY_TYPE, 0700);
++  }
+   rv = storageDir->Append(u"storage"_ns);
+   NS_ENSURE_SUCCESS(rv, rv);
+@@ -3490,3 +3537,8 @@ uint64_t QuotaManager::GetGroupLimit() const {
+   uint64_t limit = CalculateGroupLimitInternal();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t profileCap =
++        ResolvePrismProfileQuotaLimitBytes(profile->os_family_enum);
++    limit = std::min(limit, profileCap);
++  }
+   return limit;
+ }
+diff --git a/dom/localstorage/ActorsParent.cpp b/dom/localstorage/ActorsParent.cpp
+index 3000215..4000215 100644
+--- a/dom/localstorage/ActorsParent.cpp
++++ b/dom/localstorage/ActorsParent.cpp
+@@ -26,4 +26,5 @@
+ #include "mozilla/dom/localstorage/ActorsParent.h"
+ #include "mozilla/dom/quota/QuotaManager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom::localstorage {
+@@ -612,3 +613,6 @@ uint64_t LocalStorageManager::GetOriginQuotaBytes() const {
+   uint64_t quota = GetDefaultOriginQuotaBytes();
++  if (prism::PrismProfileLoader::GetActive()) {
++    return 5ULL * 1024ULL * 1024ULL;
++  }
+   return quota;
+ }

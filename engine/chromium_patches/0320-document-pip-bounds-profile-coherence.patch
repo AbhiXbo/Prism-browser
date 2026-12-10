@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 320/320] document_picture_in_picture: enforce profile-coherent Document Picture-in-Picture window bounds and DPR envelope per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/picture_in_picture/document_picture_in_picture_window_controller_impl.cc b/chrome/browser/picture_in_picture/document_picture_in_picture_window_controller_impl.cc
+index a000282..b000282 100644
+--- a/chrome/browser/picture_in_picture/document_picture_in_picture_window_controller_impl.cc
++++ b/chrome/browser/picture_in_picture/document_picture_in_picture_window_controller_impl.cc
+@@ -22,4 +22,7 @@
+ #include "chrome/browser/picture_in_picture/document_picture_in_picture_window_controller_impl.h"
+ #include "content/public/browser/web_contents.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
+ 
+ namespace content {
+@@ -194,6 +197,24 @@ void DocumentPictureInPictureWindowControllerImpl::SetChildWebContents(
+     content::WebContents* child_contents) {
+   child_contents_ = child_contents;
+   if (!child_contents_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->screen_width > 0 &&
++        profile->screen_height > 0) {
++      const std::string doc_pip_scope =
++          "prism_doc_pip:" + profile->profile_id + "|" + profile->anchor_id;
++      (void)doc_pip_scope;
++      // Clamp Document PiP bounds to the active Prism profile display envelope
++      // so host monitor work-area geometry cannot leak through PiP sizing.
++      const int max_w = std::max(300, static_cast<int>(profile->screen_width / 2));
++      const int max_h = std::max(200, static_cast<int>(profile->screen_height / 2));
++      gfx::Rect bounds = child_contents_->GetContainerBounds();
++      bounds.set_width(std::min(bounds.width(), max_w));
++      bounds.set_height(std::min(bounds.height(), max_h));
++      child_contents_->Resize(bounds);
++    }
++  }
+   NotifyWindowOpened();
+ }
+diff --git a/third_party/blink/renderer/modules/document_picture_in_picture/document_picture_in_picture.cc b/third_party/blink/renderer/modules/document_picture_in_picture/document_picture_in_picture.cc
+index a000283..b000283 100644
+--- a/third_party/blink/renderer/modules/document_picture_in_picture/document_picture_in_picture.cc
++++ b/third_party/blink/renderer/modules/document_picture_in_picture/document_picture_in_picture.cc
+@@ -24,4 +24,6 @@
+ #include "third_party/blink/renderer/modules/document_picture_in_picture/document_picture_in_picture.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_document_picture_in_picture_options.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -88,6 +90,23 @@ ScriptPromise<DOMWindow> DocumentPictureInPicture::requestWindow(
+   if (!window) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && options) {
++    if (!profile->profile_id.empty() && profile->screen_width > 0 &&
++        profile->screen_height > 0) {
++      const uint32_t max_w =
++          std::max<uint32_t>(300u, profile->screen_width / 2u);
++      const uint32_t max_h =
++          std::max<uint32_t>(200u, profile->screen_height / 2u);
++      if (options->hasWidth() && options->width() > max_w) {
++        options->setWidth(max_w);
++      }
++      if (options->hasHeight() && options->height() > max_h) {
++        options->setHeight(max_h);
++      }
++    }
++  }
+   return PictureInPictureControllerImpl::From(*window)
+       .CreateDocumentPictureInPictureWindow(script_state, *window, options,
+                                             exception_state);

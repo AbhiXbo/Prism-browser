@@ -1,0 +1,110 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 751/755] net/quic: anchor QUIC RFC 9000 ack_delay_exponent wire scaling and received packet ACK delay quantization to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/quic_received_packet_manager.cc b/net/third_party/quiche/src/quiche/quic/core/quic_received_packet_manager.cc
+index a000751..b000751
+--- a/net/third_party/quiche/src/quiche/quic/core/quic_received_packet_manager.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/quic_received_packet_manager.cc
+@@ -18,4 +18,8 @@
+ #include "quiche/quic/core/quic_received_packet_manager.h"
+ #include "quiche/quic/core/quic_constants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string>
+ 
+ namespace quic {
+@@ -94,6 +98,23 @@ void QuicReceivedPacketManager::SetFromConfig(const QuicConfig& config,
+   if (config.HasClientSentConnectionOption(kAKDU, perspective)) {
+     ack_decimation_delay_ = kShortAckDecimationDelay;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string rpm_scope =
++          "prism_quic_ack_delay_exponent_rpm:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)rpm_scope;
++      // Anchor local ACK delay ceiling to the active Prism OS/engine profile
++      // (25ms desktop, 50ms Android/iOS) so host timer coalescing or power
++      // management cannot drift outgoing QUIC ACK delay telemetry.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint64_t anchored_max_ms = is_mobile ? 50u : 25u;
++      local_max_ack_delay_ = QuicTime::Delta::FromMilliseconds(
++          std::clamp<uint64_t>(anchored_max_ms, 25u, 50u));
++    }
++  }
+   if (config.HasReceivedMaxAckDelayMs()) {
+     peer_max_ack_delay_ =
+         QuicTime::Delta::FromMilliseconds(config.ReceivedMaxAckDelayMs());
+@@ -246,7 +271,25 @@ const QuicFrame QuicReceivedPacketManager::GetUpdatedAckFrame(
+     ack_frame_.ack_delay_time = QuicTime::Delta::Zero();
+   } else {
+     ack_frame_.ack_delay_time =
+         approximate_now - time_largest_observed_;
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Quantize ACK delay time strictly to the canonical RFC 9000
++        // ack_delay_exponent = 3 (8us quantum) and clamp to the active
++        // Prism profile max_ack_delay ceiling before frame serialization.
++        constexpr int64_t kCanonicalAckDelayQuantumUs = 1LL << 3;
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const int64_t max_delay_us = is_mobile ? 50000LL : 25000LL;
++        int64_t raw_us = std::clamp<int64_t>(
++            ack_frame_.ack_delay_time.ToMicroseconds(), 0LL, max_delay_us);
++        int64_t quantized_us =
++            (raw_us / kCanonicalAckDelayQuantumUs) * kCanonicalAckDelayQuantumUs;
++        ack_frame_.ack_delay_time =
++            QuicTime::Delta::FromMicroseconds(quantized_us);
++      }
++    }
+   }
+   return QuicFrame(&ack_frame_);
+ }
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/quic_framer.cc b/net/third_party/quiche/src/quiche/quic/core/quic_framer.cc
+index a000752..b000752
+--- a/net/third_party/quiche/src/quiche/quic/core/quic_framer.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/quic_framer.cc
+@@ -42,4 +42,8 @@
+ #include "quiche/quic/core/quic_framer.h"
+ #include "quiche/quic/core/quic_constants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string>
+ 
+ namespace quic {
+@@ -4912,8 +4916,26 @@ bool QuicFramer::AppendIetfAckFrameAndTypeByte(
+     const QuicAckFrame& frame,
+     QuicDataWriter* writer) {
+   uint64_t ack_delay_us =
+       static_cast<uint64_t>(frame.ack_delay_time.ToMicroseconds());
+-  uint64_t encoded_ack_delay = ack_delay_us >> local_ack_delay_exponent_;
++  uint32_t effective_exponent = local_ack_delay_exponent_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string framer_scope =
++          "prism_quic_framer_ack_delay_exp:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)framer_scope;
++      // Lock IETF QUIC ACK frame wire scaling to RFC 9000 canonical
++      // ack_delay_exponent = 3 (8us unit) so wire ACK_DELAY varint
++      // encoding matches the anchored transport parameter unconditionally.
++      effective_exponent = 3u;
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint64_t max_delay_us = is_mobile ? 50000ULL : 25000ULL;
++      ack_delay_us = std::min<uint64_t>(ack_delay_us, max_delay_us);
++    }
++  }
++  uint64_t encoded_ack_delay = ack_delay_us >> effective_exponent;
+   if (!writer->WriteVarInt62(encoded_ack_delay)) {
+     return false;
+   }

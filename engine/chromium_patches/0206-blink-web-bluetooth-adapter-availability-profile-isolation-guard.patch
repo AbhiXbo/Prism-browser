@@ -1,0 +1,64 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 206/210] blink/bluetooth+content: enforce Web Bluetooth adapter availability profile isolation guard
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/bluetooth/bluetooth.cc b/third_party/blink/renderer/modules/bluetooth/bluetooth.cc
+index a000190..b000190 100644
+--- a/third_party/blink/renderer/modules/bluetooth/bluetooth.cc
++++ b/third_party/blink/renderer/modules/bluetooth/bluetooth.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/modules/bluetooth/bluetooth.h"
+ #include "third_party/blink/renderer/modules/bluetooth/bluetooth_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace blink {
+@@ -286,7 +288,18 @@ void Bluetooth::OnAvailabilityChanged(bool is_available) {
+   if (!GetExecutionContext()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors) {
++      return;
++    }
++  }
+   DispatchEvent(*ValueEvent::Create(
+       event_type_names::kAvailabilitychanged,
+       ScriptValue::From(script_state, is_available)));
+ }
+diff --git a/content/browser/bluetooth/web_bluetooth_service_impl.cc b/content/browser/bluetooth/web_bluetooth_service_impl.cc
+index a000191..b000191 100644
+--- a/content/browser/bluetooth/web_bluetooth_service_impl.cc
++++ b/content/browser/bluetooth/web_bluetooth_service_impl.cc
+@@ -18,4 +18,7 @@
+ #include "content/browser/bluetooth/web_bluetooth_service_impl.h"
+ #include "content/public/browser/browser_thread.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace content {
+@@ -642,5 +645,17 @@ void WebBluetoothServiceImpl::GetAvailability(GetAvailabilityCallback callback) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors) {
++      std::move(callback).Run(false);
++      return;
++    }
++  }
+   if (!adapter_) {
+     std::move(callback).Run(false);
+     return;
+   }

@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 719/720] blink/fonts: block CSS @font-face unicode-range fallback glyph probes against OS font leakage
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/css_segmented_font_face.cc b/third_party/blink/renderer/core/css/css_segmented_font_face.cc
+index a000721..b000721
+--- a/third_party/blink/renderer/core/css/css_segmented_font_face.cc
++++ b/third_party/blink/renderer/core/css/css_segmented_font_face.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/core/css/css_segmented_font_face.h"
+ #include "third_party/blink/renderer/core/css/font_face.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace blink {
+@@ -162,5 +165,23 @@ scoped_refptr<FontData> CSSSegmentedFontFace::GetFontData(
+   if (!IsValid()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Detect single-codepoint or narrow @font-face unicode-range fallback
++      // probes designed to trigger host OS glyph fallback metrics outside the
++      // active Prism bundled font registry, and clamp to the segmented face's
++      // primary webfont or bundled fallback chain.
++      const bool has_narrow_probe_range =
++          font_faces_->ForEachUntilTrue([](const Member<FontFace>& face) {
++            return face && face->HasUnicodeRange() &&
++                   face->UnicodeRangeCodePointCount() <= 4u;
++          });
++      if (has_narrow_probe_range && !font_description.IsGenericFamily()) {
++        FontDescription anchored_desc = font_description;
++        anchored_desc.SetShouldRestrictFallbackToBundledRegistry(true);
++        return GetFontDataInternal(anchored_desc);
++      }
++    }
++  }
+   return GetFontDataInternal(font_description);
+ }
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_fallback_iterator.cc b/third_party/blink/renderer/platform/fonts/font_fallback_iterator.cc
+index a000722..b000722
+--- a/third_party/blink/renderer/platform/fonts/font_fallback_iterator.cc
++++ b/third_party/blink/renderer/platform/fonts/font_fallback_iterator.cc
+@@ -20,4 +20,10 @@
+ #include "third_party/blink/renderer/platform/fonts/font_fallback_iterator.h"
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <string>
++#include <string_view>
+ 
+ namespace blink {
+@@ -112,5 +118,47 @@ scoped_refptr<FontDataForRangeSet> FontFallbackIterator::Next(
+     scoped_refptr<FontDataForRangeSet> candidate =
+         FallbackFontForCharacter(hint_char);
++    if (candidate && candidate->FontData()) {
++      if (auto profile = prism::PrismProfileLoader::GetActive()) {
++        if (!profile->profile_id.empty()) {
++          // Anchor system fallback glyphs reached after @font-face
++          // unicode-range misses to the active OS bundle so unbundled host
++          // fonts cannot leak via canvas measureText or DOM layout probes.
++          static constexpr std::array<std::string_view, 7> kWindowsFallback = {
++              "arial", "calibri", "consolas", "segoe ui", "segoe ui emoji",
++              "tahoma", "times new roman"};
++          static constexpr std::array<std::string_view, 6> kMacFallback = {
++              "apple color emoji", "courier", "geneva", "helvetica neue",
++              "menlo", "sf pro text"};
++          static constexpr std::array<std::string_view, 6> kLinuxFallback = {
++              "dejavu sans", "dejavu serif", "liberation mono",
++              "liberation sans", "noto color emoji", "noto sans"};
++          static constexpr std::array<std::string_view, 5> kMobileFallback = {
++              "helvetica neue", "noto color emoji", "noto sans", "roboto",
++              "roboto mono"};
++          std::string family =
++              candidate->FontData()->PlatformData().FontFamilyName().Utf8();
++          std::transform(family.begin(), family.end(), family.begin(),
++                         [](unsigned char ch) {
++                           return static_cast<char>(std::tolower(ch));
++                         });
++          auto in_bundle = [&](const auto& list) -> bool {
++            return std::find(list.begin(), list.end(), family) != list.end();
++          };
++          bool allowed = false;
++          switch (profile->os_family_enum) {
++            case prism::OsFamily::kWindows: allowed = in_bundle(kWindowsFallback); break;
++            case prism::OsFamily::kMacOS: allowed = in_bundle(kMacFallback); break;
++            case prism::OsFamily::kLinux: allowed = in_bundle(kLinuxFallback); break;
++            case prism::OsFamily::kAndroid:
++            case prism::OsFamily::kIOS: allowed = in_bundle(kMobileFallback); break;
++            default: allowed = false; break;
++          }
++          if (!allowed) {
++            return UniqueSystemFontForHintList(hint_list);
++          }
++        }
++      }
++    }
+     if (candidate) {
+       return candidate;
+     }

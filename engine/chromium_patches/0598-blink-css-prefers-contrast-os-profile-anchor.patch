@@ -1,0 +1,55 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 598/600] blink/css: clamp prefers-contrast OS preference propagation to active profile anchor in Page and MediaValues
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/page/page.cc b/third_party/blink/renderer/core/page/page.cc
+index a00059f..b00059f
+--- a/third_party/blink/renderer/core/page/page.cc
++++ b/third_party/blink/renderer/core/page/page.cc
+@@ -42,4 +42,5 @@
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -1184,4 +1185,13 @@ void Page::SetPreferredContrast(
+     mojom::blink::PreferredContrast preferred_contrast) {
++  mojom::blink::PreferredContrast effective_contrast = preferred_contrast;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp OS-level PreferredContrast transitions to the active profile
++      // anchor (no-preference) so host accessibility contrast toggles cannot
++      // trigger cross-origin CSS prefers-contrast media query invalidations.
++      effective_contrast = mojom::blink::PreferredContrast::kNoPreference;
++    }
++  }
+-  GetSettings().SetPreferredContrast(preferred_contrast);
++  GetSettings().SetPreferredContrast(effective_contrast);
+   ColorSchemeChanged();
+ }
+
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index a0005a0..b0005a0
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -24,4 +24,5 @@
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -342,5 +343,13 @@ mojom::blink::PreferredContrast MediaValues::CalculatePreferredContrast(
+     LocalFrame* frame) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor static MediaValues prefers-contrast resolution to the active
++      // OS profile baseline (no-preference) so preload scanners and computed
++      // media queries never observe host high-contrast or custom contrast.
++      return mojom::blink::PreferredContrast::kNoPreference;
++    }
++  }
+   DCHECK(frame);
+   if (const Settings* settings = frame->GetSettings()) {
+     return settings->GetPreferredContrast();
+   }

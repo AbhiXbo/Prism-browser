@@ -1,0 +1,133 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 611/615] netwerk/protocol/http + netwerk/socket/neqo_glue: anchor QUIC ack_delay_exponent and max_ack_delay transport parameters to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000611..4000611
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -48,4 +48,50 @@
+ #include "Http3Session.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint8_t kPrismQuicMinAckDelayExponent = 3u;
++constexpr uint8_t kPrismQuicMaxAckDelayExponent = 4u;
++constexpr uint8_t kPrismQuicRfc9000MaxExponent = 20u;
++constexpr uint64_t kPrismQuicDesktopMaxAckDelayMs = 25ULL;
++constexpr uint64_t kPrismQuicMobileMaxAckDelayMs = 30ULL;
++constexpr uint64_t kPrismQuicMaxAckDelayCeilingMs = 40ULL;
++constexpr uint64_t kPrismQuicRfc9000MaxAckDelayLimitMs = 16383ULL;
++constexpr uint64_t kPrismQuicAckDelaySalt = 0x5155494341434B44ULL;
++
++[[nodiscard]] bool IsPrismQuicAckDelayAnchorActive(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++void ResolvePrismQuicAckDelayParams(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint8_t& aOutExponent,
++    uint64_t& aOutMaxAckDelayMs) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, kPrismQuicAckDelaySalt,
++      static_cast<uint64_t>(aProfile.os_family_enum));
++  // RFC 9000 default ack_delay_exponent is 3; keep within engine-coherent 3..4.
++  const uint8_t exponentCandidate =
++      isMobile ? static_cast<uint8_t>(kPrismQuicMinAckDelayExponent + (seed & 1ULL))
++               : kPrismQuicMinAckDelayExponent;
++  aOutExponent = std::clamp(exponentCandidate, kPrismQuicMinAckDelayExponent,
++                            kPrismQuicMaxAckDelayExponent);
++
++  const uint64_t baseDelayMs =
++      isMobile ? kPrismQuicMobileMaxAckDelayMs : kPrismQuicDesktopMaxAckDelayMs;
++  // Deterministic 5ms buckets within the OS/engine ACK delay envelope.
++  const uint64_t bucketOffsetMs = ((seed >> 4U) % 3ULL) * 5ULL;
++  aOutMaxAckDelayMs = std::clamp(baseDelayMs + bucketOffsetMs,
++                                 kPrismQuicDesktopMaxAckDelayMs,
++                                 kPrismQuicMaxAckDelayCeilingMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -780,7 +826,18 @@ nsresult Http3Session::ConfigureAckDelayTransportParams(
+     uint8_t aAckDelayExponent, uint64_t aMaxAckDelayMs) {
+   uint8_t effectiveExponent =
+       std::min(aAckDelayExponent, kPrismQuicRfc9000MaxExponent);
+   uint64_t effectiveMaxAckDelayMs =
+       std::min(aMaxAckDelayMs, kPrismQuicRfc9000MaxAckDelayLimitMs);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (IsPrismQuicAckDelayAnchorActive(*profile)) {
++      uint8_t anchoredExponent = kPrismQuicMinAckDelayExponent;
++      uint64_t anchoredMaxDelayMs = kPrismQuicDesktopMaxAckDelayMs;
++      ResolvePrismQuicAckDelayParams(*profile, anchoredExponent,
++                                     anchoredMaxDelayMs);
++      effectiveExponent = anchoredExponent;
++      effectiveMaxAckDelayMs = anchoredMaxDelayMs;
++      return ApplyNeqoAckDelayParams(effectiveExponent, effectiveMaxAckDelayMs);
++    }
++  }
+   return ApplyNeqoAckDelayParams(effectiveExponent, effectiveMaxAckDelayMs);
+ }
+diff --git a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+index 3000711..4000711
+--- a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
++++ b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+@@ -24,4 +24,38 @@
+ #include "NeqoHttp3Conn.h"
+ #include "mozilla/net/neqo_glue_ffi_generated.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint8_t kPrismNeqoDefaultAckDelayExponent = 3u;
++constexpr uint8_t kPrismNeqoMaxAckDelayExponent = 4u;
++constexpr uint64_t kPrismNeqoMinMaxAckDelayMs = 25ULL;
++constexpr uint64_t kPrismNeqoMaxAckDelayMs = 40ULL;
++constexpr uint64_t kPrismNeqoAckDelaySalt = 0x4E45514F41434B44ULL;
++
++void ResolveNeqoAnchoredAckDelay(const prism::PrismRuntimeProfile& aProfile,
++                                 uint8_t& aOutExponent,
++                                 uint64_t& aOutMaxDelayMs) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, kPrismNeqoAckDelaySalt,
++      static_cast<uint64_t>(aProfile.os_family_enum));
++  aOutExponent = isMobile
++                     ? std::clamp<uint8_t>(
++                           static_cast<uint8_t>(kPrismNeqoDefaultAckDelayExponent +
++                                                (seed & 1ULL)),
++                           kPrismNeqoDefaultAckDelayExponent,
++                           kPrismNeqoMaxAckDelayExponent)
++                     : kPrismNeqoDefaultAckDelayExponent;
++  const uint64_t baseMs = isMobile ? 30ULL : 25ULL;
++  aOutMaxDelayMs = std::clamp(baseMs + (((seed >> 4U) % 3ULL) * 5ULL),
++                              kPrismNeqoMinMaxAckDelayMs,
++                              kPrismNeqoMaxAckDelayMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -215,5 +249,10 @@ nsresult NeqoHttp3Conn::InitTransportAckDelayParams(uint8_t aExponent,
+                                                     uint64_t aMaxDelayMs) {
+   uint8_t exponent = aExponent;
+   uint64_t maxDelayMs = aMaxDelayMs;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      ResolveNeqoAnchoredAckDelay(*profile, exponent, maxDelayMs);
++    }
++  }
+   return neqo_http3conn_set_ack_delay_params(mConn, exponent, maxDelayMs);
+ }

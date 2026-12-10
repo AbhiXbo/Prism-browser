@@ -1,0 +1,120 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 652/655] blink/webrtc: anchor RTCRtpReceiver::getCapabilities header extensions canonical order per Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
+index a000653..b000653
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
+@@ -28,4 +28,10 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_capabilities.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webrtc_codec/prism_webrtc_codec_caps.h"
++#include <algorithm>
++#include <cstddef>
++#include <string>
++#include <unordered_map>
+ 
+ namespace blink {
+@@ -364,4 +370,44 @@ RTCRtpCapabilities* RTCRtpReceiver::getCapabilities(const String& kind) {
+     capabilities->setHeaderExtensions(header_extensions);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor RTCRtpReceiver::getCapabilities() RTP header extension ordering
++      // to the active Prism OS/media profile so receiver capability enumeration
++      // cannot leak host hardware encoder/decoder or platform build variations.
++      const auto media_kind = prism::webrtc_codec::ParseMediaKind(kind.Utf8());
++      if (media_kind.has_value()) {
++        prism::webrtc_codec::ProfileConfig cfg;
++        cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                     ? prism::webrtc_codec::TargetOs::kMacOS
++                 : (profile->os_family_enum == prism::OsFamily::kLinux)
++                     ? prism::webrtc_codec::TargetOs::kLinux
++                 : (profile->os_family_enum == prism::OsFamily::kAndroid)
++                     ? prism::webrtc_codec::TargetOs::kAndroid
++                 : (profile->os_family_enum == prism::OsFamily::kIOS)
++                     ? prism::webrtc_codec::TargetOs::kIOS
++                     : prism::webrtc_codec::TargetOs::kWindows;
++        cfg.enforce_profile_coherence = true;
++        const auto canonical = prism::webrtc_codec::GetSenderCapabilities(
++            *media_kind, prism::webrtc_codec::NormalizeProfile(cfg));
++        std::unordered_map<std::string, std::size_t> rank_map;
++        rank_map.reserve(canonical.header_extensions.size());
++        for (std::size_t i = 0; i < canonical.header_extensions.size(); ++i) {
++          rank_map.emplace(canonical.header_extensions[i].uri, i);
++        }
++        auto ordered_extensions = capabilities->headerExtensions();
++        std::stable_sort(
++            ordered_extensions.begin(), ordered_extensions.end(),
++            [&rank_map](const Member<RTCRtpHeaderExtensionCapability>& a,
++                        const Member<RTCRtpHeaderExtensionCapability>& b) {
++              const auto it_a = rank_map.find(a->uri().Utf8());
++              const auto it_b = rank_map.find(b->uri().Utf8());
++              const std::size_t ra = (it_a != rank_map.end()) ? it_a->second : rank_map.size();
++              const std::size_t rb = (it_b != rank_map.end()) ? it_b->second : rank_map.size();
++              return ra < rb;
++            });
++        capabilities->setHeaderExtensions(std::move(ordered_extensions));
++      }
++    }
++  }
+   return capabilities;
+ }
+
+diff --git a/third_party/webrtc/pc/peer_connection_factory.cc b/third_party/webrtc/pc/peer_connection_factory.cc
+index a000654..b000654
+--- a/third_party/webrtc/pc/peer_connection_factory.cc
++++ b/third_party/webrtc/pc/peer_connection_factory.cc
+@@ -26,4 +26,9 @@
+ #include "pc/peer_connection_factory.h"
+ #include "api/rtp_parameters.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webrtc_codec/prism_webrtc_codec_caps.h"
++#include <algorithm>
++#include <cstddef>
++#include <unordered_map>
+ 
+ namespace webrtc {
+@@ -298,4 +303,39 @@ RtpCapabilities PeerConnectionFactory::GetRtpReceiverCapabilities(
+   RtpCapabilities caps =
+       media_engine()->GetRtpReceiverCapabilities(kind);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const auto media_kind = (kind == cricket::MEDIA_TYPE_AUDIO)
++                                  ? prism::webrtc_codec::MediaKind::kAudio
++                                  : prism::webrtc_codec::MediaKind::kVideo;
++      prism::webrtc_codec::ProfileConfig cfg;
++      cfg.os = (profile->os_family_enum == prism::OsFamily::kMacOS)
++                   ? prism::webrtc_codec::TargetOs::kMacOS
++               : (profile->os_family_enum == prism::OsFamily::kLinux)
++                   ? prism::webrtc_codec::TargetOs::kLinux
++               : (profile->os_family_enum == prism::OsFamily::kAndroid)
++                   ? prism::webrtc_codec::TargetOs::kAndroid
++               : (profile->os_family_enum == prism::OsFamily::kIOS)
++                   ? prism::webrtc_codec::TargetOs::kIOS
++                   : prism::webrtc_codec::TargetOs::kWindows;
++      cfg.enforce_profile_coherence = true;
++      const auto canonical = prism::webrtc_codec::GetSenderCapabilities(
++          media_kind, prism::webrtc_codec::NormalizeProfile(cfg));
++      std::unordered_map<std::string, std::size_t> rank_map;
++      rank_map.reserve(canonical.header_extensions.size());
++      for (std::size_t i = 0; i < canonical.header_extensions.size(); ++i) {
++        rank_map.emplace(canonical.header_extensions[i].uri, i);
++      }
++      std::stable_sort(
++          caps.header_extensions.begin(), caps.header_extensions.end(),
++          [&rank_map](const RtpHeaderExtensionCapability& a,
++                      const RtpHeaderExtensionCapability& b) {
++            const auto it_a = rank_map.find(a.uri);
++            const auto it_b = rank_map.find(b.uri);
++            const std::size_t ra = (it_a != rank_map.end()) ? it_a->second : rank_map.size();
++            const std::size_t rb = (it_b != rank_map.end()) ? it_b->second : rank_map.size();
++            return ra < rb;
++          });
++    }
++  }
+   return caps;
+ }

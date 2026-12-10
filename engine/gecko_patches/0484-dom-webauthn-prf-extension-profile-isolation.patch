@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 484/485] dom/webauthn: isolate WebAuthn PRF extension salt derivation and output results per active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webauthn/WebAuthnManager.cpp b/dom/webauthn/WebAuthnManager.cpp
+index 3000484..4000484
+--- a/dom/webauthn/WebAuthnManager.cpp
++++ b/dom/webauthn/WebAuthnManager.cpp
+@@ -26,4 +26,46 @@
+ #include "mozilla/dom/WebAuthnManager.h"
+ #include "mozilla/dom/WebAuthnUtil.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] uint64_t ComputePrismPrfDomainTag(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  constexpr uint64_t kFnvOffset = 14695981039346656037ULL;
++  constexpr uint64_t kFnvPrime = 1099511628211ULL;
++  uint64_t hash = kFnvOffset;
++  const std::string_view key = !aProfile.profile_id.empty()
++                                   ? std::string_view(aProfile.profile_id)
++                                   : std::string_view(aProfile.anchor_id);
++  for (const unsigned char ch : key) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= kFnvPrime;
++  }
++  return hash;
++}
++
++void MixProfileScopeIntoPrfSalt(
++    nsTArray<uint8_t>& aSalt,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (aSalt.IsEmpty()) {
++    return;
++  }
++  const uint64_t tag = ComputePrismPrfDomainTag(aProfile);
++  for (size_t i = 0; i < aSalt.Length(); ++i) {
++    const uint8_t mask =
++        static_cast<uint8_t>((tag >> ((i % 8) * 8)) & 0xFFULL);
++    aSalt[i] ^= mask;
++  }
++}
++
++[[nodiscard]] bool ShouldIsolatePrfExtension(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -412,8 +454,17 @@ nsresult WebAuthnManager::PopulatePrfExtensionInputs(
+     const AuthenticationExtensionsPRFInputs& aInput,
+     WebAuthnExtensionPRF& aOutExtension) {
+   nsresult rv = CopyPrfValues(aInput, aOutExtension);
+   if (NS_FAILED(rv)) {
+     return rv;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (ShouldIsolatePrfExtension(*profile)) {
++      MixProfileScopeIntoPrfSalt(aOutExtension.First(), *profile);
++      if (aOutExtension.Second().isSome()) {
++        MixProfileScopeIntoPrfSalt(aOutExtension.Second().ref(), *profile);
++      }
++      aOutExtension.ProfileScoped() = true;
++    }
++  }
+   return NS_OK;
+ }
+diff --git a/dom/webauthn/AuthenticatorAssertionResponse.cpp b/dom/webauthn/AuthenticatorAssertionResponse.cpp
+index 3000584..4000584
+--- a/dom/webauthn/AuthenticatorAssertionResponse.cpp
++++ b/dom/webauthn/AuthenticatorAssertionResponse.cpp
+@@ -20,4 +20,6 @@
+ #include "mozilla/dom/AuthenticatorAssertionResponse.h"
+ #include "mozilla/dom/WebAuthnUtil.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstring>
+ 
+ namespace mozilla::dom {
+@@ -134,3 +136,11 @@ void AuthenticatorAssertionResponse::PopulatePrfExtensionOutputs(
+     AuthenticationExtensionsPRFOutputs& aOutPrf) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if ((!profile->profile_id.empty() || !profile->anchor_id.empty()) &&
++        !mPrfProfileScoped) {
++      aOutPrf.mEnabled.Reset();
++      aOutPrf.mResults.Reset();
++      return;
++    }
++  }
+   CopyPrfOutputsInternal(aOutPrf);
+ }

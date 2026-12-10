@@ -1,0 +1,72 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 410/410] blink/webgpu: enforce GPUAdapter.info and GPUDevice.adapterInfo OS-anchor metadata coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index a00040e..b00040e
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -26,4 +26,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgpu/prism_webgpu_adapter.h"
++#include <string_view>
+ 
+ namespace blink {
+@@ -184,3 +187,35 @@ GPUAdapterInfo* GPUAdapter::info() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor synchronous GPUAdapter.info attributes to the active OS profile
++    // so vendor, architecture, and description match WebGL and UA-CH metadata.
++    String vendor = "intel";
++    String architecture = "gen-12lp";
++    String device = "";
++    String description = "";
++    switch (profile->os_family_enum) {
++      case prism::OsFamily::kMacOS:
++      case prism::OsFamily::kIOS:
++        vendor = "apple";
++        architecture = "metal-3";
++        break;
++      case prism::OsFamily::kAndroid:
++        vendor = "qualcomm";
++        architecture = "adreno-7xx";
++        break;
++      case prism::OsFamily::kLinux:
++        vendor = "mesa";
++        architecture = "gen-12lp";
++        break;
++      case prism::OsFamily::kWindows:
++      default:
++        vendor = "intel";
++        architecture = "gen-12lp";
++        break;
++    }
++    return MakeGarbageCollected<GPUAdapterInfo>(
++        vendor, architecture, device, description,
++        /*subgroup_min_size=*/16u, /*subgroup_max_size=*/32u,
++        /*is_fallback_adapter=*/false);
++  }
+   return adapter_info_.Get();
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_device.cc b/third_party/blink/renderer/modules/webgpu/gpu_device.cc
+index a00040f..b00040f
+--- a/third_party/blink/renderer/modules/webgpu/gpu_device.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_device.cc
+@@ -30,4 +30,6 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -246,3 +248,8 @@ GPUAdapterInfo* GPUDevice::adapterInfo() const {
++  if (prism::PrismProfileLoader::GetActive() && adapter_) {
++    // Delegate GPUDevice.adapterInfo to the OS-anchored GPUAdapter::info()
++    // snapshot so adapter and device metadata remain strictly coherent.
++    return adapter_->info();
++  }
+   return adapter_info_.Get();
+ }
+ 

@@ -1,0 +1,60 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 445/445] blink/file_system_access: enforce profile sandbox boundary on directory picker and directory handle lookups
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/file_system_access/global_file_system_access.cc b/third_party/blink/renderer/modules/file_system_access/global_file_system_access.cc
+index a000449..b000449
+--- a/third_party/blink/renderer/modules/file_system_access/global_file_system_access.cc
++++ b/third_party/blink/renderer/modules/file_system_access/global_file_system_access.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/modules/file_system_access/global_file_system_access.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -214,6 +215,16 @@ ScriptPromise<FileSystemDirectoryHandle> GlobalFileSystemAccess::showDirectoryPicker(
+     ScriptState* script_state,
+     LocalDOMWindow& window,
+     const DirectoryPickerOptions* options,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce profile sandbox boundary by preventing host directory
++      // picker exposure when an isolated Prism profile is active.
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kSecurityError,
++          "Directory picker access is restricted inside isolated profiles.");
++      return EmptyPromise();
++    }
++  }
+   VerifyIsAllowedToShowFilePicker(window, exception_state);
+   if (exception_state.HadException()) {
+diff --git a/third_party/blink/renderer/modules/file_system_access/file_system_directory_handle.cc b/third_party/blink/renderer/modules/file_system_access/file_system_directory_handle.cc
+index a000450..b000450
+--- a/third_party/blink/renderer/modules/file_system_access/file_system_directory_handle.cc
++++ b/third_party/blink/renderer/modules/file_system_access/file_system_directory_handle.cc
+@@ -16,4 +16,5 @@
+ #include "third_party/blink/renderer/modules/file_system_access/file_system_directory_handle.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -118,6 +119,18 @@ ScriptPromise<FileSystemFileHandle> FileSystemDirectoryHandle::getFileHandle(
+     ScriptState* script_state,
+     const String& name,
+     const FileSystemGetFileOptions* options,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Reject path traversal or host-separator tokens before IPC so
++      // directory handle resolution stays strictly within the profile sandbox.
++      if (name.empty() || name == "." || name == ".." ||
++          name.Contains('/') || name.Contains('\\')) {
++        exception_state.ThrowTypeError(
++            "Invalid file handle name for isolated profile sandbox.");
++        return EmptyPromise();
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<FileSystemFileHandle>>(

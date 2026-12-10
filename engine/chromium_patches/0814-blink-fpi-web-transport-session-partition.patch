@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 814/815] blink/fpi: enforce First-Party Isolation site and top-frame partitioning on Blink WebTransport session creation and browser connector handshakes
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webtransport/web_transport.cc b/third_party/blink/renderer/modules/webtransport/web_transport.cc
+index a000814a..b000814a
+--- a/third_party/blink/renderer/modules/webtransport/web_transport.cc
++++ b/third_party/blink/renderer/modules/webtransport/web_transport.cc
+@@ -34,4 +34,8 @@
+ #include "third_party/blink/renderer/modules/webtransport/web_transport.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <vector>
+ 
+ namespace blink {
+@@ -1124,6 +1128,37 @@ void WebTransport::Init(const String& url,
+   if (!url_.IsValid() || !url_.ProtocolIs("https")) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kSyntaxError,
+                                       "The URL is invalid.");
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string wt_fpi_scope =
++          "prism_blink_fpi_webtransport_session:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)wt_fpi_scope;
++      // Enforce strict First-Party Isolation on Blink WebTransport sessions:
++      // reject sessions initiated from opaque or cross-site execution contexts
++      // targeting a different site, and disable pooled HTTP/3 session sharing.
++      ExecutionContext* context = GetExecutionContext();
++      const SecurityOrigin* context_origin =
++          context ? context->GetSecurityOrigin() : nullptr;
++      scoped_refptr<const SecurityOrigin> target_origin =
++          SecurityOrigin::Create(url_);
++      if (!context_origin || context_origin->IsOpaque() || !target_origin ||
++          !context_origin->IsSameSiteWith(target_origin.get())) {
++        exception_state.ThrowSecurityError(
++            "WebTransport session blocked by First-Party Isolation policy.");
++        return;
++      }
++      if (options.hasAllowPooling() && options.allowPooling()) {
++        // Never allow pooled WebTransport sessions across contexts under FPI.
++        allow_pooling_ = false;
++      }
++    }
++  }
+   auto* execution_context = GetExecutionContext();
+   if (!execution_context || execution_context->IsContextDestroyed()) {
+     return;
+   }
+
+diff --git a/content/browser/webtransport/web_transport_connector_impl.cc b/content/browser/webtransport/web_transport_connector_impl.cc
+index a000814b..b000814b
+--- a/content/browser/webtransport/web_transport_connector_impl.cc
++++ b/content/browser/webtransport/web_transport_connector_impl.cc
+@@ -22,4 +22,7 @@
+ #include "content/browser/webtransport/web_transport_connector_impl.h"
+ #include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <utility>
+ 
+ namespace content {
+@@ -118,6 +121,31 @@ void WebTransportConnectorImpl::Connect(
+     const GURL& url,
+     std::vector<network::mojom::WebTransportCertificateFingerprintPtr>
+         fingerprints,
+     mojo::PendingRemote<network::mojom::WebTransportHandshakeClient>
+         handshake_client) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string conn_fpi_scope =
++          "prism_content_fpi_webtransport:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)conn_fpi_scope;
++      // Require a non-empty, non-transient NetworkAnonymizationKey whose
++      // top-frame site matches both the initiating origin and WebTransport URL
++      // before forwarding the session handshake to the network service.
++      const net::NetworkAnonymizationKey& nak = network_anonymization_key_;
++      if (nak.IsEmpty() || nak.IsTransient() ||
++          !nak.GetTopFrameSite().has_value()) {
++        return;
++      }
++      const net::SchemefulSite& top_site = nak.GetTopFrameSite().value();
++      if (net::SchemefulSite(origin_) != top_site ||
++          net::SchemefulSite(url) != top_site) {
++        return;
++      }
++    }
++  }
+   RenderProcessHost* process = RenderProcessHost::FromID(process_id_);
+   if (!process) {
+     return;
+   }

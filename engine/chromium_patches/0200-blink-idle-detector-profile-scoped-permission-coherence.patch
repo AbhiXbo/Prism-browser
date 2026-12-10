@@ -1,0 +1,67 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 200/200] blink/idle+content: enforce IdleDetector profile-scoped permission coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/idle/idle_detector.cc b/third_party/blink/renderer/modules/idle/idle_detector.cc
+index a000184..b000184 100644
+--- a/third_party/blink/renderer/modules/idle/idle_detector.cc
++++ b/third_party/blink/renderer/modules/idle/idle_detector.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/modules/idle/idle_detector.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_idle_options.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace blink {
+@@ -228,5 +230,18 @@ void IdleDetector::Update(mojom::blink::IdleStatePtr state,
+                           bool is_overridden_by_devtools) {
+   DCHECK(receiver_.is_bound());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    if (profile->profile_id.empty() || cfg.force_suppress_sensors) {
++      state_ = mojom::blink::IdleState::New(
++          mojom::blink::UserIdleState::kActive,
++          mojom::blink::ScreenIdleState::kUnlocked);
++      Clear();
++      return;
++    }
++  }
+   if (!state_ || !state_->Equals(*state)) {
+     state_ = std::move(state);
+     DispatchEvent(*Event::Create(event_type_names::kChange));
+diff --git a/content/browser/idle/idle_manager_impl.cc b/content/browser/idle/idle_manager_impl.cc
+index a000185..b000185 100644
+--- a/content/browser/idle/idle_manager_impl.cc
++++ b/content/browser/idle/idle_manager_impl.cc
+@@ -18,4 +18,7 @@
+ #include "content/browser/idle/idle_manager_impl.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace content {
+@@ -78,6 +81,20 @@ void IdleManagerImpl::AddMonitor(
+     mojo::PendingRemote<blink::mojom::IdleMonitor> monitor,
+     AddMonitorCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    if (profile->profile_id.empty() || cfg.force_suppress_sensors ||
++        !render_frame_host().IsActive() ||
++        !render_frame_host().HasTransientUserActivation()) {
++      monitor.reset();
++      std::move(callback).Run(
++          blink::mojom::IdleManagerError::kPermissionDisabled, nullptr);
++      return;
++    }
++  }
+   if (!HasPermission()) {
+     std::move(callback).Run(
+         blink::mojom::IdleManagerError::kPermissionDisabled, nullptr);

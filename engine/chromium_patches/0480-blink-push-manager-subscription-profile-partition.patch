@@ -1,0 +1,119 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 480/480] blink/push_messaging: partition PushManager subscriptions and PushSubscription endpoint access per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/push_messaging/push_manager.cc b/third_party/blink/renderer/modules/push_messaging/push_manager.cc
+index a000489..b000489
+--- a/third_party/blink/renderer/modules/push_messaging/push_manager.cc
++++ b/third_party/blink/renderer/modules/push_messaging/push_manager.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/push_messaging/push_manager.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -116,7 +119,33 @@ ScriptPromise<PushSubscription> PushManager::subscribe(
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
+   if (!execution_context) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_push_sub_mu;
++      static std::string g_last_push_profile_scope;
++      const std::string active_scope =
++          "prism_push_mgr:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_push_sub_mu);
++        if (!g_last_push_profile_scope.empty() &&
++            g_last_push_profile_scope != active_scope) {
++          profile_switched = true;
++        }
++        g_last_push_profile_scope = active_scope;
++      }
++      // Require a non-opaque origin and prevent push subscription creation
++      // from leaking across a Prism profile partition boundary.
++      if (profile_switched || !execution_context->GetSecurityOrigin() ||
++          execution_context->GetSecurityOrigin()->IsOpaque()) {
++        exception_state.ThrowDOMException(
++            DOMExceptionCode::kNotAllowedError,
++            "Push subscription blocked by active Prism profile partition.");
++        return EmptyPromise();
++      }
++    }
++  }
+   if (!registration_->active()) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kAbortError,
+@@ -184,6 +213,27 @@ ScriptPromise<IDLNullable<PushSubscription>> PushManager::getSubscription(
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLNullable<PushSubscription>>>(
+           script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_push_get_mu;
++      static std::string g_last_push_get_scope;
++      const std::string active_scope =
++          "prism_push_mgr:" + profile->profile_id + "|" + profile->anchor_id;
++      bool scope_mismatch = false;
++      {
++        std::lock_guard<std::mutex> lock(g_push_get_mu);
++        if (!g_last_push_get_scope.empty() &&
++            g_last_push_get_scope != active_scope) {
++          scope_mismatch = true;
++        }
++        g_last_push_get_scope = active_scope;
++      }
++      if (scope_mismatch) {
++        resolver->Resolve(nullptr);
++        return resolver->Promise();
++      }
++    }
++  }
+   GetPushMessagingService(ExecutionContext::From(script_state))
+       ->GetSubscription(
+           registration_->RegistrationId(),
+diff --git a/third_party/blink/renderer/modules/push_messaging/push_subscription.cc b/third_party/blink/renderer/modules/push_messaging/push_subscription.cc
+index a000490..b000490
+--- a/third_party/blink/renderer/modules/push_messaging/push_subscription.cc
++++ b/third_party/blink/renderer/modules/push_messaging/push_subscription.cc
+@@ -14,4 +14,7 @@
+ #include "third_party/blink/renderer/modules/push_messaging/push_subscription.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -72,5 +75,28 @@ ScriptPromise<IDLBoolean> PushSubscription::unsubscribe(
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLBoolean>>(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_push_unsub_mu;
++      static std::string g_last_push_unsub_scope;
++      const std::string active_scope =
++          "prism_push_sub:" + profile->profile_id + "|" + profile->anchor_id;
++      bool scope_mismatch = false;
++      {
++        std::lock_guard<std::mutex> lock(g_push_unsub_mu);
++        if (!g_last_push_unsub_scope.empty() &&
++            g_last_push_unsub_scope != active_scope) {
++          scope_mismatch = true;
++        }
++        g_last_push_unsub_scope = active_scope;
++      }
++      // Refuse cross-profile unsubscription requests against a stale
++      // PushSubscription handle created under a different Prism profile.
++      if (scope_mismatch) {
++        resolver->Resolve(false);
++        return resolver->Promise();
++      }
++    }
++  }
+   if (!service_worker_registration_) {
+     resolver->Resolve(false);
+     return resolver->Promise();

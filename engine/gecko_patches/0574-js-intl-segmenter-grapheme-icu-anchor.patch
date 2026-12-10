@@ -1,0 +1,136 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 574/575] intl/components + js/src/builtin/intl: enforce Intl.Segmenter grapheme/word/sentence locale and ICU version anchor coherence under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/intl/components/src/Segmenter.cpp b/intl/components/src/Segmenter.cpp
+index 3000574..4000574
+--- a/intl/components/src/Segmenter.cpp
++++ b/intl/components/src/Segmenter.cpp
+@@ -18,4 +18,56 @@
+ #include "mozilla/intl/Segmenter.h"
+ #include "mozilla/intl/ICU4CGlue.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string CanonicalizePrismSegmenterTag(
++    std::string_view aRaw) {
++  std::string tag(aRaw);
++  std::replace(tag.begin(), tag.end(), '_', '-');
++  const auto extPos = tag.find("-u-");
++  if (extPos != std::string::npos) {
++    tag.erase(extPos);
++  }
++  const auto privPos = tag.find("-x-");
++  if (privPos != std::string::npos) {
++    tag.erase(privPos);
++  }
++  const auto sep = tag.find('-');
++  for (std::size_t i = 0; i < tag.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(tag[i]);
++    if (sep == std::string::npos || i < sep) {
++      tag[i] = static_cast<char>(std::tolower(ch));
++    } else if (i > sep && tag.size() - sep - 1 == 2) {
++      tag[i] = static_cast<char>(std::toupper(ch));
++    }
++  }
++  return tag;
++}
++
++[[nodiscard]] bool ResolvePrismIcuSegmenterLocale(
++    std::string_view aRequestedLocale, std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (aRequestedLocale.empty() || aRequestedLocale == "und" ||
++          aRequestedLocale == "root") {
++        aOutLocale = !profile->locale.empty()
++                         ? CanonicalizePrismSegmenterTag(profile->locale)
++                         : "en-US";
++      } else {
++        aOutLocale = CanonicalizePrismSegmenterTag(aRequestedLocale);
++      }
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::intl {
+@@ -112,4 +164,8 @@ Result<UniquePtr<Segmenter>, ICUError> Segmenter::TryCreate(
+     std::string_view aLocale, const SegmenterOptions& aOptions) {
+   std::string effectiveLocale(aLocale);
++  std::string prismLocale;
++  if (ResolvePrismIcuSegmenterLocale(aLocale, prismLocale)) {
++    effectiveLocale = prismLocale;
++  }
+   return CreateSegmenterWithLocale(effectiveLocale, aOptions);
+ }
+diff --git a/js/src/builtin/intl/Segmenter.cpp b/js/src/builtin/intl/Segmenter.cpp
+index 3000674..4000674
+--- a/js/src/builtin/intl/Segmenter.cpp
++++ b/js/src/builtin/intl/Segmenter.cpp
+@@ -24,4 +24,37 @@
+ #include "builtin/intl/Segmenter.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool ResolvePrismSegmenterRuntimeLocale(
++    std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      std::string tag(profile->locale);
++      std::replace(tag.begin(), tag.end(), '_', '-');
++      aOutLocale = tag;
++      return true;
++    }
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutLocale = "en-US";
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsPrismCanonicalWordBreakGranularity(
++    mozilla::intl::SegmenterGranularity aGranularity) noexcept {
++  return aGranularity == mozilla::intl::SegmenterGranularity::Grapheme ||
++         aGranularity == mozilla::intl::SegmenterGranularity::Word ||
++         aGranularity == mozilla::intl::SegmenterGranularity::Sentence;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -418,5 +451,18 @@ bool js::intl_CreateSegmentIterator(JSContext* cx, unsigned argc, Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<SegmenterObject*> segmenter(
+       cx, &args[0].toObject().as<SegmenterObject>());
++  std::string anchorLocale;
++  if (ResolvePrismSegmenterRuntimeLocale(anchorLocale) &&
++      IsPrismCanonicalWordBreakGranularity(segmenter->granularity())) {
++    if (segmenter->requestedLocaleAscii().empty()) {
++      RootedString locStr(cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(),
++                                                    anchorLocale.size()));
++      if (!locStr) {
++        return false;
++      }
++      segmenter->setAnchorIcuLocale(locStr);
++    }
++    segmenter->setUseCanonicalIcuBreakRules(true);
++  }
+   return CreateSegmentIteratorImpl(cx, segmenter, args[1], args.rval());
+ }

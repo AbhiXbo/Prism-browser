@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 666/670] blink/webaudio: enforce deterministic float32 equal-power panning curve in StereoPannerNode
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/stereo_panner.cc b/third_party/blink/renderer/platform/audio/stereo_panner.cc
+index a000666..b000666
+--- a/third_party/blink/renderer/platform/audio/stereo_panner.cc
++++ b/third_party/blink/renderer/platform/audio/stereo_panner.cc
+@@ -18,5 +18,7 @@
+ #include "third_party/blink/renderer/platform/audio/stereo_panner.h"
+ #include <algorithm>
+ #include <cmath>
++#include <cstdint>
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -94,6 +96,58 @@ void StereoPanner::PanWithSampleAccurateValues(const AudioBus* input_bus,
+   const float* source_r =
+       number_of_input_channels > 1 ? input_bus->Channel(1)->Data() : source_l;
+   float* destination_l = output_bus->Channel(0)->MutableData();
+   float* destination_r = output_bus->Channel(1)->MutableData();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Evaluate the WebAudio StereoPannerNode equal-power panning curve in
++      // non-contracted IEEE-754 float64 and round gain/output samples onto a
++      // deterministic float32 grid so x86 FMA/AVX and ARM NEON match bit-for-bit.
++      constexpr double kHalfPi = 1.57079632679489661923;
++      constexpr float kSampleQuantum = 1e-6f;
++      constexpr float kSubnormalFloor = 1e-30f;
++      auto no_fma_mul = [](double a, double b) -> double {
++        volatile double prod = a * b;
++        return prod;
++      };
++      auto quantize_f32 = [&](double v) -> float {
++        float f = static_cast<float>(v);
++        if (!std::isfinite(f) || std::fabs(f) < kSubnormalFloor) {
++          return 0.0f;
++        }
++        float q = std::nearbyintf(f / kSampleQuantum) * kSampleQuantum;
++        return (q == 0.0f) ? 0.0f : q;
++      };
++      for (uint32_t i = 0; i < frames_to_process; ++i) {
++        double pan = static_cast<double>(pan_values[i]);
++        if (!std::isfinite(pan)) {
++          pan = 0.0;
++        }
++        pan = std::clamp(pan, -1.0, 1.0);
++        const double x = (number_of_input_channels == 1)
++                             ? no_fma_mul(pan + 1.0, 0.5)
++                             : (pan <= 0.0 ? pan + 1.0 : pan);
++        const double angle = no_fma_mul(x, kHalfPi);
++        const double gain_l = std::cos(angle);
++        const double gain_r = std::sin(angle);
++        const double in_l = static_cast<double>(source_l[i]);
++        const double in_r = static_cast<double>(source_r[i]);
++        double out_l = 0.0;
++        double out_r = 0.0;
++        if (number_of_input_channels == 1) {
++          out_l = no_fma_mul(in_l, gain_l);
++          out_r = no_fma_mul(in_l, gain_r);
++        } else if (pan <= 0.0) {
++          out_l = in_l + no_fma_mul(in_r, gain_l);
++          out_r = no_fma_mul(in_r, gain_r);
++        } else {
++          out_l = no_fma_mul(in_l, gain_l);
++          out_r = in_r + no_fma_mul(in_l, gain_r);
++        }
++        destination_l[i] = quantize_f32(out_l);
++        destination_r[i] = quantize_f32(out_r);
++      }
++      return;
++    }
++  }
+   int n = frames_to_process;
+   while (n--) {
+
+diff --git a/third_party/blink/renderer/modules/webaudio/stereo_panner_handler.cc b/third_party/blink/renderer/modules/webaudio/stereo_panner_handler.cc
+index a000667..b000667
+--- a/third_party/blink/renderer/modules/webaudio/stereo_panner_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/stereo_panner_handler.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/stereo_panner_handler.h"
+ #include "third_party/blink/renderer/platform/audio/stereo_panner.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -78,6 +81,22 @@ void StereoPannerHandler::Process(uint32_t frames_to_process) {
+   if (pan_->HasSampleAccurateValues() && pan_->IsAudioRate()) {
+     float* pan_values = sample_accurate_pan_values_.Data();
+     pan_->CalculateSampleAccurateValues(pan_values, frames_to_process);
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Canonicalize sample-accurate pan values to deterministic IEEE-754
++        // float32 in [-1.0f, 1.0f] with zero denormals or negative zero.
++        constexpr float kSubnormalFloor = 1e-30f;
++        for (uint32_t i = 0; i < frames_to_process; ++i) {
++          float p = pan_values[i];
++          if (!std::isfinite(p) || std::fabs(p) < kSubnormalFloor) {
++            p = 0.0f;
++          } else {
++            p = std::clamp(p, -1.0f, 1.0f);
++          }
++          pan_values[i] = (p == 0.0f) ? 0.0f : p;
++        }
++      }
++    }
+     stereo_panner_->PanWithSampleAccurateValues(
+         input_bus, output_bus, pan_values, frames_to_process);
+   } else {

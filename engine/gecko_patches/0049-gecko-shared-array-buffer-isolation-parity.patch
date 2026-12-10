@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 49/50] dom/base + js/src/builtin: enforce SharedArrayBuffer cross-origin isolation parity and Atomics.wait timeout quantization
+License: MIT OR Apache-2.0
+
+diff --git a/dom/base/Document.cpp b/dom/base/Document.cpp
+index 3000049..4000049 100644
+--- a/dom/base/Document.cpp
++++ b/dom/base/Document.cpp
+@@ -64,6 +64,9 @@
+ #include "mozilla/dom/Document.h"
+ #include "nsGlobalWindowInner.h"
+ #include "nsIPrincipal.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include "prism/wasm_simd/prism_wasm_simd_threads.h"
+ 
+ namespace mozilla::dom {
+ 
+@@ -16240,3 +16243,30 @@ bool Document::IsSharedArrayBufferEnabled() const {
+   const bool coi = CrossOriginIsolated();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    nsAutoCString originUtf8;
++    if (nsIPrincipal* principal = NodePrincipal()) {
++      principal->GetOrigin(originUtf8);
++    }
++    prism::wasm_simd::OriginContext originCtx;
++    originCtx.origin_key =
++        std::string_view(originUtf8.BeginReading(), originUtf8.Length());
++    originCtx.session_nonce = profile->canvas_seed;
++    originCtx.is_secure_context = IsSecureContext();
++    originCtx.is_cross_origin_isolated = coi;
++    originCtx.is_main_thread = true;
++    prism::wasm_simd::HostHardwareHints hints;
++    hints.host_logical_cores = profile->cpu_cores;
++    hints.host_available_memory_bytes =
++        static_cast<uint64_t>(profile->device_memory_gb > 0.0
++                                  ? profile->device_memory_gb
++                                  : 8.0) *
++        1024ULL * 1024ULL * 1024ULL;
++    const auto env = prism::wasm_simd::BuildNormalizedEnvelope(
++        prism::wasm_simd::ProfileTier::kBalanced, originCtx, hints);
++    if (!coi || !prism::wasm_simd::IsFeatureEnabled(
++                    prism::wasm_simd::WasmFeature::kSharedArrayBuffer, env)) {
++      return false;
++    }
++    return true;
++  }
+   return coi;
+ }
+diff --git a/js/src/builtin/AtomicsObject.cpp b/js/src/builtin/AtomicsObject.cpp
+index 3000149..4000149 100644
+--- a/js/src/builtin/AtomicsObject.cpp
++++ b/js/src/builtin/AtomicsObject.cpp
+@@ -34,6 +34,9 @@
+ #include "builtin/AtomicsObject.h"
+ #include "vm/JSContext.h"
+ #include "vm/SharedArrayObject.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/wasm_simd/prism_wasm_simd_threads.h"
++#include <optional>
+ 
+ using namespace js;
+ 
+@@ -918,5 +921,33 @@ static bool AtomicsWaitImpl(JSContext* cx, HandleValue objv,
+                             HandleValue indexv, HandleValue valuev,
+                             HandleValue timeoutv, bool isAsync,
+                             MutableHandleValue rval) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::wasm_simd::OriginContext originCtx;
++    originCtx.origin_key = profile->profile_id;
++    originCtx.session_nonce = profile->canvas_seed;
++    originCtx.is_secure_context = true;
++    originCtx.is_cross_origin_isolated = true;
++    originCtx.is_main_thread = !isAsync;
++    prism::wasm_simd::HostHardwareHints hints;
++    hints.host_logical_cores = profile->cpu_cores;
++    const auto env = prism::wasm_simd::BuildNormalizedEnvelope(
++        prism::wasm_simd::ProfileTier::kBalanced, originCtx, hints);
++    const auto feature = isAsync
++                             ? prism::wasm_simd::WasmFeature::kAtomicsWaitAsync
++                             : prism::wasm_simd::WasmFeature::kAtomicsWait;
++    if (!prism::wasm_simd::IsFeatureEnabled(feature, env)) {
++      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
++                                JSMSG_ATOMICS_WAIT_NOT_ALLOWED);
++      return false;
++    }
++    if (timeoutv.isNumber()) {
++      const int64_t rawUs = static_cast<int64_t>(timeoutv.toNumber() * 1000.0);
++      const auto quantizedUs =
++          prism::wasm_simd::QuantizeAtomicsWaitTimeoutUs(rawUs, env.atomics);
++      if (quantizedUs.has_value()) {
++        timeoutv.setDouble(static_cast<double>(*quantizedUs) / 1000.0);
++      }
++    }
++  }
+   return AtomicsWaitInternal(cx, objv, indexv, valuev, timeoutv, isAsync, rval);
+ }

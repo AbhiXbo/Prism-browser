@@ -1,0 +1,60 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 210/210] blink/device_posture+content: enforce Device Posture API profile-anchored fold state coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/device_posture/device_posture.cc b/third_party/blink/renderer/modules/device_posture/device_posture.cc
+index a000198..b000198 100644
+--- a/third_party/blink/renderer/modules/device_posture/device_posture.cc
++++ b/third_party/blink/renderer/modules/device_posture/device_posture.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/device_posture/device_posture.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
+ 
+ namespace blink {
+@@ -64,5 +66,16 @@ void DevicePosture::OnPostureChanged(
+   DCHECK(GetExecutionContext());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto preset =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    if (metrics.width > 0 && metrics.height > 0) {
++      posture = mojom::blink::DevicePostureType::kContinuous;
++    }
++  }
+   if (posture_ == posture) {
+     return;
+   }
+   posture_ = posture;
+diff --git a/content/browser/device_posture/device_posture_provider_impl.cc b/content/browser/device_posture/device_posture_provider_impl.cc
+index a000199..b000199 100644
+--- a/content/browser/device_posture/device_posture_provider_impl.cc
++++ b/content/browser/device_posture/device_posture_provider_impl.cc
+@@ -16,4 +16,6 @@
+ #include "content/browser/device_posture/device_posture_provider_impl.h"
+ #include "third_party/blink/public/mojom/device_posture/device_posture_provider.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
+ 
+ namespace content {
+@@ -52,4 +54,16 @@ void DevicePostureProviderImpl::AddListenerAndGetCurrentPosture(
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto preset =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    if (metrics.width > 0 && metrics.height > 0) {
++      std::move(callback).Run(blink::mojom::DevicePostureType::kContinuous);
++      return;
++    }
++  }
+   posture_clients_.Add(std::move(client));
+   std::move(callback).Run(current_posture_);
+ }

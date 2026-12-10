@@ -1,0 +1,89 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 447/450] blink/speculation_rules: enforce First-Party Isolation on speculation rules prefetch parsing and prefetch service dispatch
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/speculation_rules/speculation_rule_set.cc b/third_party/blink/renderer/core/speculation_rules/speculation_rule_set.cc
+index a000453..b000453
+--- a/third_party/blink/renderer/core/speculation_rules/speculation_rule_set.cc
++++ b/third_party/blink/renderer/core/speculation_rules/speculation_rule_set.cc
+@@ -24,4 +24,6 @@
+ #include "third_party/blink/renderer/core/speculation_rules/speculation_rule_set.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ 
+ namespace blink {
+@@ -492,6 +494,27 @@ SpeculationRuleSet* SpeculationRuleSet::Parse(
+     for (const auto& rule_value : *prefetch_list) {
+       SpeculationRule* rule = ParseSpeculationRule(
+           rule_value, source, context, /*is_browser_injected=*/false);
++      if (rule) {
++        if (auto profile = prism::PrismProfileLoader::GetActive()) {
++          if (!profile->profile_id.empty()) {
++            // Enforce FPI on speculation-rules prefetch URLs by rejecting
++            // cross-origin targets when an isolated Prism profile is active.
++            const SecurityOrigin* doc_origin =
++                context ? context->GetSecurityOrigin() : nullptr;
++            bool has_cross_origin_url = false;
++            for (const KURL& target_url : rule->urls()) {
++              if (!doc_origin ||
++                  !doc_origin->CanAccess(SecurityOrigin::Create(target_url).get())) {
++                has_cross_origin_url = true;
++                break;
++              }
++            }
++            if (has_cross_origin_url) {
++              continue;
++            }
++          }
++        }
++      }
+       if (rule) {
+         result->prefetch_rules_.push_back(rule);
+       }
+diff --git a/content/browser/preloading/prefetch/prefetch_service.cc b/content/browser/preloading/prefetch/prefetch_service.cc
+index a000454..b000454
+--- a/content/browser/preloading/prefetch/prefetch_service.cc
++++ b/content/browser/preloading/prefetch/prefetch_service.cc
+@@ -38,4 +38,7 @@
+ #include "content/browser/preloading/prefetch/prefetch_service.h"
+ #include "content/browser/preloading/prefetch/prefetch_container.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace content {
+@@ -1120,7 +1123,33 @@ void PrefetchService::StartSinglePrefetch(
+     base::WeakPtr<PrefetchContainer> prefetch_container) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   if (!prefetch_container) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_prefetch_fpi_mu;
++      static std::string g_last_prefetch_scope;
++      const std::string prefetch_scope =
++          "prism_speculation_prefetch:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_prefetch_fpi_mu);
++        if (!g_last_prefetch_scope.empty() &&
++            g_last_prefetch_scope != prefetch_scope) {
++          profile_switched = true;
++        }
++        g_last_prefetch_scope = prefetch_scope;
++      }
++      // Require same-site FPI isolation and abort speculative prefetches
++      // across profile switches or when anonymous cross-site state is unkeyed.
++      if (profile_switched ||
++          prefetch_container->IsCrossSiteRequestNeedingIsolatedNetworkContext()) {
++        prefetch_container->SetPrefetchStatus(
++            PrefetchStatus::kPrefetchNotEligibleUserHasServiceWorker);
++        return;
++      }
++    }
++  }
+   SendPrefetchRequest(prefetch_container);
+ }

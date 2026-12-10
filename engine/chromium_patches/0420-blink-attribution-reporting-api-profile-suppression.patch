@@ -1,0 +1,58 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 420/420] blink/attribution_reporting: suppress Attribution Reporting API source and trigger registration under active Prism profiles
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/attribution_src_loader.cc b/third_party/blink/renderer/core/frame/attribution_src_loader.cc
+index a000424..b000424
+--- a/third_party/blink/renderer/core/frame/attribution_src_loader.cc
++++ b/third_party/blink/renderer/core/frame/attribution_src_loader.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/core/frame/attribution_src_loader.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -412,4 +414,15 @@ void AttributionSrcLoader::Register(const AtomicString& attribution_src,
+                                     HTMLElement* element) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string attribution_scope =
++          "prism_attribution_reporting:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)attribution_scope;
++      // Suppress renderer-side Attribution Reporting attributionsrc fetches
++      // under active Prism profiles to prevent cross-site ad telemetry.
++      return;
++    }
++  }
+   if (!CanRegister(KURL(), element, /*request_id=*/std::nullopt)) {
+     return;
+   }
+diff --git a/content/browser/attribution_reporting/attribution_manager_impl.cc b/content/browser/attribution_reporting/attribution_manager_impl.cc
+index a000425..b000425
+--- a/content/browser/attribution_reporting/attribution_manager_impl.cc
++++ b/content/browser/attribution_reporting/attribution_manager_impl.cc
+@@ -38,4 +38,6 @@
+ #include "content/browser/attribution_reporting/attribution_manager_impl.h"
+ #include "content/browser/attribution_reporting/storable_source.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -540,4 +542,15 @@ void AttributionManagerImpl::HandleSource(
+     StorableSource source,
+     GlobalRenderFrameHostId render_frame_host_id) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string manager_scope =
++          "prism_attribution_manager:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)manager_scope;
++      // Drop browser-side Attribution Reporting source ingestion when a Prism
++      // profile is active so no attribution state is persisted to storage.
++      return;
++    }
++  }
+   MaybeEnqueueEvent(SourceOrTrigger{std::move(source), render_frame_host_id});
+ }

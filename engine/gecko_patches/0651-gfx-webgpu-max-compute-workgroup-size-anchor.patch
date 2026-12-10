@@ -1,0 +1,133 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 651/655] gfx/webgpu: anchor maxComputeWorkgroupSizeX/Y/Z and maxComputeInvocationsPerWorkgroup to active hardware profile in WebGPUParent and Device
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/ipc/WebGPUParent.cpp b/dom/webgpu/ipc/WebGPUParent.cpp
+index 3000651..4000651
+--- a/dom/webgpu/ipc/WebGPUParent.cpp
++++ b/dom/webgpu/ipc/WebGPUParent.cpp
+@@ -22,4 +22,62 @@
+ #include "WebGPUParent.h"
+ #include "mozilla/webgpu/ffi/wgpu.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismGpuWorkgroupHardwareAnchor {
++  std::uint32_t max_workgroup_size_x;
++  std::uint32_t max_workgroup_size_y;
++  std::uint32_t max_workgroup_size_z;
++  std::uint32_t max_invocations_per_workgroup;
++};
++
++[[nodiscard]] bool ResolvePrismGpuWorkgroupHardwareAnchor(
++    PrismGpuWorkgroupHardwareAnchor& aOut) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      switch (profile->os_family_enum) {
++        case prism::OsFamily::kIOS:
++        case prism::OsFamily::kAndroid:
++          aOut = {256u, 256u, 64u, 256u};
++          return true;
++        case prism::OsFamily::kMacOS:
++          aOut = {256u, 256u, 64u, 256u};
++          return true;
++        case prism::OsFamily::kWindows:
++        case prism::OsFamily::kLinux:
++        case prism::OsFamily::kUnknown:
++        default:
++          aOut = {256u, 256u, 64u, 256u};
++          return true;
++      }
++    }
++  }
++  return false;
++}
++
++void AnchorPrismWgpuWorkgroupLimits(ffi::WGPULimits& aLimits) noexcept {
++  PrismGpuWorkgroupHardwareAnchor anchor{};
++  if (!ResolvePrismGpuWorkgroupHardwareAnchor(anchor)) {
++    return;
++  }
++  aLimits.max_compute_workgroup_size_x = std::min(
++      aLimits.max_compute_workgroup_size_x, anchor.max_workgroup_size_x);
++  aLimits.max_compute_workgroup_size_y = std::min(
++      aLimits.max_compute_workgroup_size_y, anchor.max_workgroup_size_y);
++  aLimits.max_compute_workgroup_size_z = std::min(
++      aLimits.max_compute_workgroup_size_z, anchor.max_workgroup_size_z);
++  const std::uint32_t cappedInvocations = std::min(
++      aLimits.max_compute_invocations_per_workgroup,
++      anchor.max_invocations_per_workgroup);
++  aLimits.max_compute_invocations_per_workgroup = std::min(
++      cappedInvocations,
++      aLimits.max_compute_workgroup_size_x *
++          aLimits.max_compute_workgroup_size_y);
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -194,6 +252,7 @@ ipc::IPCResult WebGPUParent::RecvInstanceRequestAdapter(
+   if (!adapterInfo.isSome()) {
+     return IPC_OK();
+   }
++  AnchorPrismWgpuWorkgroupLimits(adapterInfo->limits);
+   aResolver(std::move(adapterInfo));
+   return IPC_OK();
+ }
+@@ -248,6 +307,7 @@ ipc::IPCResult WebGPUParent::RecvAdapterRequestDevice(
+     RawId aAdapterId, const ByteBuf& aDescBuf, RawId aNewDeviceId,
+     RawId aNewQueueId) {
+   ffi::WGPULimits limits = DecodeRequestedLimits(aDescBuf);
++  AnchorPrismWgpuWorkgroupLimits(limits);
+   ForwardDeviceRequestWithLimits(aAdapterId, limits, aNewDeviceId, aNewQueueId);
+   return IPC_OK();
+ }
+diff --git a/dom/webgpu/Device.cpp b/dom/webgpu/Device.cpp
+index 3000751..4000751
+--- a/dom/webgpu/Device.cpp
++++ b/dom/webgpu/Device.cpp
+@@ -26,4 +26,29 @@
+ #include "Device.h"
+ #include "SupportedLimits.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++[[nodiscard]] bool IsWorkgroupExtentWithinPrismAnchor(
++    uint32_t aX, uint32_t aY, uint32_t aZ) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      constexpr uint64_t kMaxInvocations = 256u;
++      if (aX == 0u || aY == 0u || aZ == 0u || aX > 256u || aY > 256u ||
++          aZ > 64u) {
++        return false;
++      }
++      const uint64_t product =
++          static_cast<uint64_t>(aX) * static_cast<uint64_t>(aY) *
++          static_cast<uint64_t>(aZ);
++      return product <= kMaxInvocations;
++    }
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -342,4 +367,10 @@ already_AddRefed<ComputePipeline> Device::CreateComputePipeline(
+     const dom::GPUComputePipelineDescriptor& aDesc) {
+   const WorkgroupExtent extent = ExtractWorkgroupExtent(aDesc);
++  if (!IsWorkgroupExtentWithinPrismAnchor(extent.x, extent.y, extent.z)) {
++    InjectValidationError(
++        "Compute workgroup dimensions exceed anchored hardware profile "
++        "limits.");
++    return ComputePipeline::CreateInvalid(this);
++  }
+   return CreateComputePipelineInternal(aDesc);
+ }

@@ -1,0 +1,156 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 809/810] dom/webtransport: enforce First-Party Isolation Storage Key and OriginAttributes partitioning on WebTransport DOM sessions and parent session manager
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webtransport/api/WebTransport.cpp b/dom/webtransport/api/WebTransport.cpp
+index 3000809..4000809
+--- a/dom/webtransport/api/WebTransport.cpp
++++ b/dom/webtransport/api/WebTransport.cpp
+@@ -24,4 +24,53 @@
+ #include "mozilla/dom/WebTransport.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismWebTransportFpiActive(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] bool HasWebTransportPartitionBoundary(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString ComposeWebTransportSessionPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs,
++    const nsACString& aTargetOrigin) {
++  const std::string_view scope = !aProfile.profile_id.empty()
++                                     ? std::string_view(aProfile.profile_id)
++                                     : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_wt_dom:");
++  key.Append(scope.data(), static_cast<uint32_t>(scope.size()));
++  key.Append('|');
++  key.Append(aTargetOrigin);
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttrs.mUserContextId);
++  key.Append('|');
++  key.AppendInt(aOriginAttrs.mPrivateBrowsingId);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -268,8 +317,19 @@ nsresult WebTransport::ValidateAndScopeSessionOriginAttributes(
+     const OriginAttributes& aOriginAttrs, const nsACString& aTargetOrigin,
+     nsACString& aOutSessionPartitionKey) {
+   if (aTargetOrigin.IsEmpty()) {
+     return NS_ERROR_DOM_SYNTAX_ERR;
+   }
++  if (IsPrismWebTransportFpiActive(aOriginAttrs)) {
++    if (!HasWebTransportPartitionBoundary(aOriginAttrs)) {
++      aOutSessionPartitionKey.Truncate();
++      return NS_ERROR_DOM_SECURITY_ERR;
++    }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      aOutSessionPartitionKey = ComposeWebTransportSessionPartitionKey(
++          *profile, aOriginAttrs, aTargetOrigin);
++      return NS_OK;
++    }
++  }
+   aOutSessionPartitionKey = aTargetOrigin;
+   return NS_OK;
+ }
+diff --git a/dom/webtransport/parent/WebTransportParent.cpp b/dom/webtransport/parent/WebTransportParent.cpp
+index 3000809..4000809
+--- a/dom/webtransport/parent/WebTransportParent.cpp
++++ b/dom/webtransport/parent/WebTransportParent.cpp
+@@ -20,4 +20,46 @@
+ #include "mozilla/dom/WebTransportParent.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool ShouldPartitionWebTransportParentPool(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString BuildWebTransportParentPoolKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs,
++    const nsACString& aTargetOrigin) {
++  const std::string_view scope = !aProfile.profile_id.empty()
++                                     ? std::string_view(aProfile.profile_id)
++                                     : std::string_view(aProfile.anchor_id);
++  nsAutoCString poolKey;
++  poolKey.AssignLiteral("prism_wt_parent:");
++  poolKey.Append(scope.data(), static_cast<uint32_t>(scope.size()));
++  poolKey.Append('|');
++  poolKey.Append(aTargetOrigin);
++  poolKey.Append('|');
++  poolKey.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  poolKey.Append('|');
++  poolKey.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  poolKey.Append('|');
++  poolKey.AppendInt(aOriginAttrs.mUserContextId);
++  poolKey.Append('|');
++  poolKey.AppendInt(aOriginAttrs.mPrivateBrowsingId);
++  return poolKey;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -192,8 +234,21 @@ nsresult WebTransportParent::ResolvePartitionedSessionPoolKey(
+     const OriginAttributes& aOriginAttrs, const nsACString& aTargetOrigin,
+     nsACString& aOutPoolKey) {
+   if (aTargetOrigin.IsEmpty()) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (ShouldPartitionWebTransportParentPool(aOriginAttrs)) {
++    if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++        aOriginAttrs.mPartitionKey.IsEmpty() &&
++        aOriginAttrs.mPrivateBrowsingId == 0) {
++      aOutPoolKey.Truncate();
++      return NS_ERROR_DOM_SECURITY_ERR;
++    }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      aOutPoolKey =
++          BuildWebTransportParentPoolKey(*profile, aOriginAttrs, aTargetOrigin);
++      return NS_OK;
++    }
++  }
+   aOutPoolKey = aTargetOrigin;
+   return NS_OK;
+ }

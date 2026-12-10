@@ -1,0 +1,77 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 757/760] blink/webrtc: coarsen RTCP Transport-Wide Congestion Control (TWCC) arrival deltas and feedback base timestamps
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/webrtc/modules/rtp_rtcp/source/rtcp_packet/transport_feedback.cc b/third_party/webrtc/modules/rtp_rtcp/source/rtcp_packet/transport_feedback.cc
+index a000758..b000758
+--- a/third_party/webrtc/modules/rtp_rtcp/source/rtcp_packet/transport_feedback.cc
++++ b/third_party/webrtc/modules/rtp_rtcp/source/rtcp_packet/transport_feedback.cc
+@@ -22,4 +22,7 @@
+ #include "modules/rtp_rtcp/source/rtcp_packet/transport_feedback.h"
+ #include "rtc_base/checks.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace webrtc {
+@@ -264,6 +267,21 @@ bool TransportFeedback::AddReceivedPacket(uint16_t sequence_number,
+   // Convert timestamp to 250 us TWCC ticks relative to base time.
+   TimeDelta delta = timestamp - BaseTime();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen TWCC per-packet arrival deltas onto a 2 ms (2000 us = 8 TWCC
++      // ticks) RFP grid so remote peers cannot inspect 250 us RTCP feedback
++      // deltas to fingerprint NIC interrupt coalescing, host monotonic clock
++      // skew, or local proxy/VPN hop jitter.
++      constexpr int64_t kTwccDeltaQuantumUs = 2000;
++      const int64_t raw_us = delta.us();
++      const int64_t quantized_us =
++          (raw_us >= 0)
++              ? (raw_us / kTwccDeltaQuantumUs) * kTwccDeltaQuantumUs
++              : -((-raw_us / kTwccDeltaQuantumUs) * kTwccDeltaQuantumUs);
++      delta = TimeDelta::Micros(quantized_us);
++    }
++  }
+   int64_t delta_ticks = delta.RoundTo(kDeltaTick);
+   if (delta_ticks < 0 || delta_ticks > kMaxDeltaTicks) {
+     return false;
+ 
+diff --git a/third_party/webrtc/modules/remote_bitrate_estimator/remote_estimator_proxy.cc b/third_party/webrtc/modules/remote_bitrate_estimator/remote_estimator_proxy.cc
+index a000759..b000759
+--- a/third_party/webrtc/modules/remote_bitrate_estimator/remote_estimator_proxy.cc
++++ b/third_party/webrtc/modules/remote_bitrate_estimator/remote_estimator_proxy.cc
+@@ -24,4 +24,7 @@
+ #include "modules/remote_bitrate_estimator/remote_estimator_proxy.h"
+ #include "modules/rtp_rtcp/source/rtcp_packet/transport_feedback.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace webrtc {
+@@ -216,10 +219,24 @@ std::unique_ptr<rtcp::TransportFeedback>
+ RemoteEstimatorProxy::BuildFeedbackPacket(
+     uint8_t feedback_packet_count,
+     uint32_t media_ssrc,
+     int64_t base_sequence_number,
+     PacketArrivalTimeMap::const_iterator begin_iterator,
+     PacketArrivalTimeMap::const_iterator end_iterator) {
++  Timestamp base_time = begin_iterator->arrival_time;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Align the TWCC feedback packet reference base_time onto the canonical
++      // 2 ms RFP boundary (a multiple of the 250 us TWCC reference tick) so
++      // successive RTCP feedback packets cannot leak sub-millisecond host
++      // clock phase or OS timer resolution.
++      constexpr int64_t kTwccBaseQuantumUs = 2000;
++      const int64_t raw_base_us = std::max<int64_t>(0, base_time.us());
++      const int64_t quantized_base_us =
++          (raw_base_us / kTwccBaseQuantumUs) * kTwccBaseQuantumUs;
++      base_time = Timestamp::Micros(quantized_base_us);
++    }
++  }
+   auto feedback_packet = std::make_unique<rtcp::TransportFeedback>();
+   feedback_packet->SetMediaSsrc(media_ssrc);
+-  feedback_packet->SetBase(base_sequence_number, begin_iterator->arrival_time);
++  feedback_packet->SetBase(base_sequence_number, base_time);
+   feedback_packet->SetFeedbackSequenceNumber(feedback_packet_count);

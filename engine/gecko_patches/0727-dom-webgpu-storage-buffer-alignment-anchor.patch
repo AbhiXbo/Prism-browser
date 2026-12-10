@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 727/730] dom/webgpu: anchor minStorageBufferOffsetAlignment and storage buffer bind-group offset validation to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/SupportedLimits.cpp b/dom/webgpu/SupportedLimits.cpp
+index 3000727..4000727
+--- a/dom/webgpu/SupportedLimits.cpp
++++ b/dom/webgpu/SupportedLimits.cpp
+@@ -22,4 +22,33 @@
+ #include "SupportedLimits.h"
+ #include "mozilla/dom/WebGPUBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismCanonicalStorageBufferOffsetAlignment = 256u;
++constexpr uint32_t kPrismCanonicalUniformBufferOffsetAlignment = 256u;
++constexpr uint32_t kPrismMinAllowedBufferOffsetAlignment = 32u;
++
++[[nodiscard]] bool IsPrismWebGpuStorageAlignAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t AnchorPrismBufferOffsetAlignment(
++    uint32_t aReportedAlignment,
++    uint32_t aCanonicalFloor) noexcept {
++  const uint32_t safeReported =
++      std::max(aReportedAlignment, kPrismMinAllowedBufferOffsetAlignment);
++  if (!IsPrismWebGpuStorageAlignAnchorActive()) {
++    return safeReported;
++  }
++  return std::max(safeReported, aCanonicalFloor);
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -186,2 +215,10 @@ uint32_t SupportedLimits::MinUniformBufferOffsetAlignment() const {
+-  return mLimits.min_uniform_buffer_offset_alignment;
++  return AnchorPrismBufferOffsetAlignment(
++      mLimits.min_uniform_buffer_offset_alignment,
++      kPrismCanonicalUniformBufferOffsetAlignment);
++}
++
++uint32_t SupportedLimits::MinStorageBufferOffsetAlignment() const {
++  return AnchorPrismBufferOffsetAlignment(
++      mLimits.min_storage_buffer_offset_alignment,
++      kPrismCanonicalStorageBufferOffsetAlignment);
+ }
+diff --git a/dom/webgpu/BindGroup.cpp b/dom/webgpu/BindGroup.cpp
+index 3000827..4000827
+--- a/dom/webgpu/BindGroup.cpp
++++ b/dom/webgpu/BindGroup.cpp
+@@ -20,4 +20,39 @@
+ #include "BindGroup.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismStorageBufferOffsetAlignmentBytes = 256ULL;
++constexpr uint64_t kPrismStorageBufferMaxBindingSizeBytes = 134217728ULL;
++
++[[nodiscard]] bool IsPrismBindGroupStorageAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool ValidatePrismStorageBufferAlignment(
++    uint64_t aOffset,
++    uint64_t aSize,
++    uint64_t aReportedAlignment) noexcept {
++  const uint64_t effectiveAlignment =
++      IsPrismBindGroupStorageAnchorActive()
++          ? std::max(aReportedAlignment, kPrismStorageBufferOffsetAlignmentBytes)
++          : std::max<uint64_t>(aReportedAlignment, 32ULL);
++  if (effectiveAlignment == 0 || (aOffset % effectiveAlignment) != 0) {
++    return false;
++  }
++  if (IsPrismBindGroupStorageAnchorActive() &&
++      aSize > kPrismStorageBufferMaxBindingSizeBytes) {
++    return false;
++  }
++  return (aSize % 4ULL) == 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -148,6 +183,10 @@ bool BindGroup::ValidateStorageBufferBinding(
+     uint64_t aOffset,
+     uint64_t aSize,
+     uint32_t aMinStorageBufferOffsetAlignment) const {
+-  return aMinStorageBufferOffsetAlignment > 0 &&
+-         (aOffset % aMinStorageBufferOffsetAlignment) == 0;
++  if (!ValidatePrismStorageBufferAlignment(
++          aOffset, aSize,
++          static_cast<uint64_t>(aMinStorageBufferOffsetAlignment))) {
++    return false;
++  }
++  return true;
+ }

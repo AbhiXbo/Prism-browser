@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 653/655] layout/generic: quantize CSS Grid Level 2 subgrid track sizing and line offsets to deterministic subpixel app-unit steps
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/generic/nsGridContainerFrame.cpp b/layout/generic/nsGridContainerFrame.cpp
+index 3000653..4000653
+--- a/layout/generic/nsGridContainerFrame.cpp
++++ b/layout/generic/nsGridContainerFrame.cpp
+@@ -34,4 +34,42 @@
+ #include "nsGridContainerFrame.h"
+ #include "nsLayoutUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr nscoord kPrismSubgridAppUnitStep = 15;  // 0.25 CSS px (60 app units/px)
++constexpr nscoord kPrismSubgridMaxTrackCoord = 1 << 28;
++
++[[nodiscard]] bool ResolvePrismSubgridStep(nscoord& aOutStep) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const double dpr =
++          (std::isfinite(profile->dpr) && profile->dpr >= 1.0 &&
++           profile->dpr <= 4.0)
++              ? profile->dpr
++              : 1.0;
++      const double rawStep = 60.0 / std::max(1.0, std::round(dpr * 4.0));
++      aOutStep = std::max<nscoord>(
++          1, static_cast<nscoord>(std::llround(rawStep)));
++      return true;
++    }
++  }
++  aOutStep = kPrismSubgridAppUnitStep;
++  return false;
++}
++
++[[nodiscard]] nscoord QuantizePrismSubgridAppUnits(
++    nscoord aCoord, nscoord aStep) noexcept {
++  const nscoord clamped =
++      std::clamp(aCoord, -kPrismSubgridMaxTrackCoord, kPrismSubgridMaxTrackCoord);
++  const nscoord half = aStep / 2;
++  return (clamped >= 0) ? ((clamped + half) / aStep) * aStep
++                        : ((clamped - half) / aStep) * aStep;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -4812,3 +4850,14 @@ void nsGridContainerFrame::Tracks::ResolveSubgridTrackSizes(
+     nsTArray<TrackSize>& aSubgridSizes, nscoord aGridGap) {
+   ComputeSubgridTrackSizesInternal(aSubgridSizes, aGridGap);
++  nscoord step = kPrismSubgridAppUnitStep;
++  if (ResolvePrismSubgridStep(step)) {
++    for (TrackSize& track : aSubgridSizes) {
++      if (track.mBase != NS_UNCONSTRAINEDSIZE) {
++        track.mBase = QuantizePrismSubgridAppUnits(track.mBase, step);
++      }
++      if (track.mLimit != NS_UNCONSTRAINEDSIZE) {
++        track.mLimit = QuantizePrismSubgridAppUnits(track.mLimit, step);
++      }
++    }
++  }
+ }
+diff --git a/layout/generic/Grid.cpp b/layout/generic/Grid.cpp
+index 3000753..4000753
+--- a/layout/generic/Grid.cpp
++++ b/layout/generic/Grid.cpp
+@@ -18,4 +18,21 @@
+ #include "mozilla/dom/Grid.h"
+ #include "mozilla/dom/GridTracks.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++[[nodiscard]] double QuantizePrismGridTrackCssPx(double aCssPx) noexcept {
++  if (!std::isfinite(aCssPx)) {
++    return 0.0;
++  }
++  constexpr double kQuarterPxGrid = 4.0;
++  const double clamped = std::clamp(aCssPx, -1048576.0, 1048576.0);
++  const double q = std::round(clamped * kQuarterPxGrid) / kQuarterPxGrid;
++  return (q == 0.0) ? 0.0 : q;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -142,4 +159,9 @@ double Grid::ComputeSubgridTrackBreadth(const TrackInfo& aTrack) const {
+   const double breadth = nsPresContext::AppUnitsToDoubleCSSPixels(
+       aTrack.mBreadthAppUnits);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return QuantizePrismGridTrackCssPx(breadth);
++    }
++  }
+   return breadth;
+ }

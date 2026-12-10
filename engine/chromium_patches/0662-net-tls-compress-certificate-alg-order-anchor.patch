@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 662/665] net/tls: anchor TLS 1.3 RFC 8879 compress_certificate brotli/zlib/zstd algorithm order to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/boringssl/src/ssl/extensions.cc b/third_party/boringssl/src/ssl/extensions.cc
+index a000663..b000663
+--- a/third_party/boringssl/src/ssl/extensions.cc
++++ b/third_party/boringssl/src/ssl/extensions.cc
+@@ -24,4 +24,7 @@
+ #include "internal.h"
+ #include <openssl/bytestring.h>
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <array>
++#include <cstdint>
+ 
+ BSSL_NAMESPACE_BEGIN
+@@ -3012,10 +3015,45 @@ static bool ext_cert_compression_add_clienthello(
+   if (hs->max_version < TLS1_3_VERSION ||
+       hs->ssl->ctx->cert_compression_algs.empty()) {
+     return true;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor RFC 8879 compress_certificate (0x001b) algorithm preference
++      // order to the active Prism OS/engine profile: iOS/WebKit emits zlib
++      // first, whereas canonical Chromium M159 desktop/Android emits brotli
++      // ahead of zstd and zlib.
++      const bool is_ios_anchor =
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const std::array<uint16_t, 3> anchored_order =
++          is_ios_anchor
++              ? std::array<uint16_t, 3>{TLSEXT_cert_compression_zlib,
++                                        TLSEXT_cert_compression_brotli,
++                                        TLSEXT_cert_compression_zstd}
++              : std::array<uint16_t, 3>{TLSEXT_cert_compression_brotli,
++                                        TLSEXT_cert_compression_zstd,
++                                        TLSEXT_cert_compression_zlib};
++      CBB contents, algs;
++      if (!CBB_add_u16(out, TLSEXT_TYPE_certificate_compression) ||
++          !CBB_add_u16_length_prefixed(out, &contents) ||
++          !CBB_add_u8_length_prefixed(&contents, &algs)) {
++        return false;
++      }
++      for (uint16_t alg_id : anchored_order) {
++        for (const auto& alg : hs->ssl->ctx->cert_compression_algs) {
++          if (alg.alg_id == alg_id) {
++            if (!CBB_add_u16(&algs, alg.alg_id)) {
++              return false;
++            }
++            break;
++          }
++        }
++      }
++      return CBB_flush(out);
++    }
++  }
+   CBB contents, algs;
+   if (!CBB_add_u16(out, TLSEXT_TYPE_certificate_compression) ||
+       !CBB_add_u16_length_prefixed(out, &contents) ||
+       !CBB_add_u8_length_prefixed(&contents, &algs)) {
+     return false;
+   }
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index a000664..b000664
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -34,4 +34,7 @@
+ #include "net/socket/ssl_client_socket_impl.h"
+ #include "third_party/boringssl/src/include/openssl/ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace net {
+@@ -264,5 +267,21 @@ void SSLClientSocketImpl::SSLContext::ConfigureCertCompressionAlgs() {
+   if (!ssl_ctx_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Register RFC 8879 certificate compression codecs in deterministic
++      // profile-anchored order (brotli -> zstd -> zlib on desktop/Android,
++      // zlib -> brotli on iOS) so ClientHello extension ordering is invariant.
++      const std::string cert_comp_scope =
++          "prism_tls_compress_cert_order:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)cert_comp_scope;
++      if (profile->os_family_enum == prism::OsFamily::kIOS) {
++        ConfigureZlibCertCompression(ssl_ctx_.get());
++        ConfigureBrotliCertCompression(ssl_ctx_.get());
++        return;
++      }
++    }
++  }
+   ConfigureBrotliCertCompression(ssl_ctx_.get());
+   ConfigureZstdCertCompression(ssl_ctx_.get());

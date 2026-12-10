@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 80/84] dom/canvas: enforce coherent Canvas2D TextMetrics bounding-box ascent/descent and horizontal bounds per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/TextMetrics.h b/dom/canvas/TextMetrics.h
+index 3000080..4000080 100644
+--- a/dom/canvas/TextMetrics.h
++++ b/dom/canvas/TextMetrics.h
+@@ -56,7 +56,23 @@ class TextMetrics final : public nsWrapperCache {
+   double FontBoundingBoxAscent() const { return mFontBoundingBoxAscent; }
+   double FontBoundingBoxDescent() const { return mFontBoundingBoxDescent; }
+   double ActualBoundingBoxLeft() const { return mActualBoundingBoxLeft; }
+   double ActualBoundingBoxRight() const { return mActualBoundingBoxRight; }
++
++  void EnforcePrismBoundingBoxCoherence(double aActualLeft,
++                                        double aActualRight,
++                                        double aActualAscent,
++                                        double aActualDescent,
++                                        double aFontAscent,
++                                        double aFontDescent) noexcept {
++    mActualBoundingBoxLeft = aActualLeft;
++    mActualBoundingBoxRight = aActualRight;
++    mFontBoundingBoxAscent = aFontAscent;
++    mFontBoundingBoxDescent = aFontDescent;
++    mActualBoundingBoxAscent =
++        aActualAscent <= aFontAscent ? aActualAscent : aFontAscent;
++    mActualBoundingBoxDescent =
++        aActualDescent <= aFontDescent ? aActualDescent : aFontDescent;
++  }
+ 
+  private:
+   double mWidth;
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000180..4000180 100644
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -66,5 +66,7 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/TextMetrics.h"
++#include <algorithm>
++#include <cmath>
+ #include "prism/fonts/prism_fonts_metrics.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
+ 
+@@ -4394,5 +4396,40 @@ already_AddRefed<TextMetrics> CanvasRenderingContext2D::MeasureText(
+   if (NS_WARN_IF(aError.Failed()) || !metrics) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->canvas_seed != 0) {
++    const uint64_t bboxSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, prism::seed_domain::kCanvas2D, 2u);
++    nsAutoCString originUtf8;
++    if (nsIPrincipal* principal = GetPrincipal()) {
++      principal->GetOrigin(originUtf8);
++    }
++    nsAutoCString fontUtf8;
++    CopyUTF16toUTF8(CurrentState().font, fontUtf8);
++    nsAutoCString textUtf8;
++    CopyUTF16toUTF8(aRawText, textUtf8);
++
++    prism::fonts::MetricsPerturbationKey key;
++    key.profile_seed = bboxSeed;
++    key.origin =
++        std::string_view(originUtf8.BeginReading(), originUtf8.Length());
++    key.font_family =
++        std::string_view(fontUtf8.BeginReading(), fontUtf8.Length());
++    key.text = std::string_view(textUtf8.BeginReading(), textUtf8.Length());
++
++    const double leftDelta = prism::fonts::ComputeSubpixelDelta(key, 5u);
++    const double rightDelta = prism::fonts::ComputeSubpixelDelta(key, 6u);
++    const double actualLeft =
++        std::max(0.0, metrics->ActualBoundingBoxLeft() + leftDelta);
++    const double actualRight =
++        std::max(metrics->Width(), metrics->ActualBoundingBoxRight() + rightDelta);
++    const double fontAscent =
++        std::max(metrics->FontBoundingBoxAscent(), metrics->ActualBoundingBoxAscent());
++    const double fontDescent =
++        std::max(metrics->FontBoundingBoxDescent(), metrics->ActualBoundingBoxDescent());
++    metrics->EnforcePrismBoundingBoxCoherence(
++        actualLeft, actualRight, metrics->ActualBoundingBoxAscent(),
++        metrics->ActualBoundingBoxDescent(), fontAscent, fontDescent);
++  }
+   return metrics.forget();
+ }

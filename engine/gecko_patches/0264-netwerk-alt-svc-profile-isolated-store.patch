@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 264/265] netwerk/protocol/http: enforce profile-isolated Alt-Svc mapping store
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/AlternateServices.cpp b/netwerk/protocol/http/AlternateServices.cpp
+index 3000264..4000264
+--- a/netwerk/protocol/http/AlternateServices.cpp
++++ b/netwerk/protocol/http/AlternateServices.cpp
+@@ -26,4 +26,19 @@
+ #include "AlternateServices.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedAltSvcKey(
++    const prism::PrismRuntimeProfile& aProfile, const nsACString& aKey) {
++  nsCString partitioned;
++  partitioned.AssignLiteral("prism_altsvc:");
++  partitioned.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  partitioned.Append('|');
++  partitioned.Append(aKey);
++  return partitioned;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -340,5 +355,10 @@ already_AddRefed<AltSvcMapping> AltSvcCache::GetAltServiceMapping(
+   nsCString storageKey;
+   AltSvcMapping::MakeHashKey(storageKey, aScheme, aHost, aPort, aPrivate,
+                              aOriginAttributes, aTopWindowOrigin);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      storageKey = BuildProfileIsolatedAltSvcKey(*profile, storageKey);
++    }
++  }
+   return LookupMappingByKey(storageKey);
+ }
+@@ -412,4 +432,9 @@ void AltSvcCache::UpdateAltServiceMapping(
+   nsCString storageKey;
+   aMapping->GetStorageKey(storageKey);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      storageKey = BuildProfileIsolatedAltSvcKey(*profile, storageKey);
++    }
++  }
+   StoreMappingByKey(storageKey, aMapping, aProxyInfo, aInterfaceRequestor);
+ }
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000364..4000364
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -40,4 +40,5 @@
+ #include "nsHttpChannel.h"
+ #include "AlternateServices.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+@@ -2610,6 +2611,13 @@ void nsHttpChannel::ProcessAltService() {
+   nsAutoCString altSvc;
+   if (NS_FAILED(mResponseHead->GetHeader(nsHttp::Alternate_Service, altSvc))) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++      // Avoid bypassing the configured remote-DNS SOCKS5 proxy via Alt-Svc
++      // direct UDP/QUIC upgrades.
++      return;
++    }
++  }
+   ProcessAltServiceInternal(altSvc);
+ }

@@ -1,0 +1,120 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 730/730] dom/canvas: cap WebGL2 transformFeedbackVaryings count and active varying reflection bounds to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000730..4000730
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -42,4 +42,34 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLProgram.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismMaxSeparateTfVaryings = 4u;
++constexpr uint32_t kPrismMaxInterleavedTfVaryings = 64u;
++constexpr uint32_t kPrismMaxInterleavedTfComponents = 64u;
++
++[[nodiscard]] bool IsPrismWebGl2TfVaryingsCapActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ResolvePrismTfVaryingsCountCap(
++    GLenum aBufferMode) noexcept {
++  if (aBufferMode == LOCAL_GL_SEPARATE_ATTRIBS) {
++    return kPrismMaxSeparateTfVaryings;
++  }
++  return kPrismMaxInterleavedTfVaryings;
++}
++
++[[nodiscard]] uint32_t ResolvePrismTfComponentsCap() noexcept {
++  return kPrismMaxInterleavedTfComponents;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -4320,6 +4350,15 @@ void ClientWebGLContext::TransformFeedbackVaryings(
+     WebGLProgramJS& aProgram,
+     const dom::Sequence<nsString>& aVaryings,
+     GLenum aBufferMode) {
++  if (IsPrismWebGl2TfVaryingsCapActive()) {
++    const uint32_t maxVaryings = ResolvePrismTfVaryingsCountCap(aBufferMode);
++    if (aVaryings.Length() > maxVaryings) {
++      EnqueueError(
++          LOCAL_GL_INVALID_VALUE,
++          "transformFeedbackVaryings: varying count exceeds profile cap.");
++      return;
++    }
++  }
+   if (!ValidateObject("transformFeedbackVaryings", aProgram)) {
+     return;
+   }
+@@ -4358,5 +4397,11 @@ already_AddRefed<WebGLActiveInfoJS>
+ ClientWebGLContext::GetTransformFeedbackVarying(const WebGLProgramJS& aProgram,
+                                                 GLuint aIndex) {
++  if (IsPrismWebGl2TfVaryingsCapActive() &&
++      aIndex >= ResolvePrismTfComponentsCap()) {
++    EnqueueError(LOCAL_GL_INVALID_VALUE,
++                 "getTransformFeedbackVarying: index exceeds profile cap.");
++    return nullptr;
++  }
+   if (!ValidateObject("getTransformFeedbackVarying", aProgram)) {
+     return nullptr;
+   }
+diff --git a/dom/canvas/WebGLProgram.cpp b/dom/canvas/WebGLProgram.cpp
+index 3000830..4000830
+--- a/dom/canvas/WebGLProgram.cpp
++++ b/dom/canvas/WebGLProgram.cpp
+@@ -32,4 +32,30 @@
+ #include "WebGLProgram.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismProgramMaxSeparateTfAttribs = 4u;
++constexpr uint32_t kPrismProgramMaxInterleavedTfComponents = 64u;
++
++[[nodiscard]] bool IsPrismProgramTfVaryingsCapActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool ExceedsPrismTfComponentBudget(
++    GLenum aBufferMode,
++    uint32_t aVaryingCount,
++    uint32_t aTotalComponents) noexcept {
++  if (aBufferMode == LOCAL_GL_SEPARATE_ATTRIBS) {
++    return aVaryingCount > kPrismProgramMaxSeparateTfAttribs;
++  }
++  return aTotalComponents > kPrismProgramMaxInterleavedTfComponents;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -488,5 +514,12 @@ bool WebGLProgram::ValidateTransformFeedbackVaryingsCap(
+     GLenum aBufferMode,
+     uint32_t aVaryingCount,
+     uint32_t aTotalComponents) const {
++  if (IsPrismProgramTfVaryingsCapActive() &&
++      ExceedsPrismTfComponentBudget(aBufferMode, aVaryingCount,
++                                    aTotalComponents)) {
++    mContext->ErrorInvalidValue(
++        "LinkProgram: transform feedback varyings exceed active profile cap.");
++    return false;
++  }
+   return true;
+ }

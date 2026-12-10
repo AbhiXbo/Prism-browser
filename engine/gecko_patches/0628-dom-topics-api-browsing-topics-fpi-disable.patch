@@ -1,0 +1,78 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 628/630] dom/base + dom/html: disable Privacy Sandbox Topics API document.browsingTopics and iframe browsingtopics under First-Party Isolation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Document.cpp b/dom/base/Document.cpp
+index 3000628..4000628
+--- a/dom/base/Document.cpp
++++ b/dom/base/Document.cpp
+@@ -46,4 +46,21 @@
+ #include "mozilla/dom/Document.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldDisableBrowsingTopicsUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -16510,6 +16527,10 @@ bool Document::IsBrowsingTopicsEnabledForDocument() const {
+   nsIPrincipal* principal = NodePrincipal();
+   if (!principal) {
+     return false;
+   }
++  const OriginAttributes& oa = principal->OriginAttributesRef();
++  if (ShouldDisableBrowsingTopicsUnderFpi(oa)) {
++    return false;
++  }
+   return IsBrowsingTopicsPrefEnabled() && IsSecureContext();
+ }
+diff --git a/dom/html/HTMLIFrameElement.cpp b/dom/html/HTMLIFrameElement.cpp
+index 3000728..4000728
+--- a/dom/html/HTMLIFrameElement.cpp
++++ b/dom/html/HTMLIFrameElement.cpp
+@@ -28,4 +28,21 @@
+ #include "mozilla/dom/HTMLIFrameElement.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldSuppressIframeBrowsingTopicsUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -392,6 +409,9 @@ bool HTMLIFrameElement::ShouldSendBrowsingTopicsHeader(
+     const OriginAttributes& aOriginAttributes) const {
+   if (!HasAttr(nsGkAtoms::browsingtopics)) {
+     return false;
+   }
++  if (ShouldSuppressIframeBrowsingTopicsUnderFpi(aOriginAttributes)) {
++    return false;
++  }
+   return IsBrowsingTopicsAllowedForSubframe(aOriginAttributes);
+ }

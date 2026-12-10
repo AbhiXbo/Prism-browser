@@ -1,0 +1,72 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 492/495] dom/privateaggregation: deterministically disable Private Aggregation API contributions and report flushing under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/privateaggregation/PrivateAggregation.cpp b/dom/privateaggregation/PrivateAggregation.cpp
+index 3000492..4000492
+--- a/dom/privateaggregation/PrivateAggregation.cpp
++++ b/dom/privateaggregation/PrivateAggregation.cpp
+@@ -18,4 +18,16 @@
+ #include "PrivateAggregation.h"
+ #include "mozilla/dom/PrivateAggregationBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismPrivateAggregationDisabled() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -84,4 +96,7 @@ void PrivateAggregation::ContributeToHistogram(
+     const PAHistogramContribution& aContribution,
+     ErrorResult& aRv) {
++  if (IsPrismPrivateAggregationDisabled()) {
++    return;
++  }
+   EnqueueContributionInternal(aContribution, aRv);
+ }
+@@ -112,4 +127,7 @@ void PrivateAggregation::EnableDebugMode(
+     const PADebugModeOptions& aOptions,
+     ErrorResult& aRv) {
++  if (IsPrismPrivateAggregationDisabled()) {
++    return;
++  }
+   EnableDebugModeInternal(aOptions, aRv);
+ }
+diff --git a/dom/privateaggregation/PrivateAggregationManager.cpp b/dom/privateaggregation/PrivateAggregationManager.cpp
+index 3000592..4000592
+--- a/dom/privateaggregation/PrivateAggregationManager.cpp
++++ b/dom/privateaggregation/PrivateAggregationManager.cpp
+@@ -20,4 +20,16 @@
+ #include "PrivateAggregationManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldSuppressPrivateAggregationReports() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -142,4 +154,8 @@ nsresult PrivateAggregationManager::FlushPendingReports(
+     const OriginAttributes& aOriginAttributes) {
+   MOZ_ASSERT(NS_IsMainThread());
++  if (ShouldSuppressPrivateAggregationReports()) {
++    mPendingContributions.Clear();
++    return NS_OK;
++  }
+   return DispatchAggregatableReportsInternal(aOriginAttributes);
+ }

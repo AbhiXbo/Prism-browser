@@ -1,0 +1,137 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 550/550] gfx/thebes: enforce CSS font-synthesis synthetic oblique and bold metric OS-registry coherence in Gecko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxFont.cpp b/gfx/thebes/gfxFont.cpp
+index 3000550..4000550
+--- a/gfx/thebes/gfxFont.cpp
++++ b/gfx/thebes/gfxFont.cpp
+@@ -34,4 +34,49 @@
+ #include "gfxFont.h"
+ #include "gfxFontEntry.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++struct PrismSyntheticFontMetricPolicy {
++  double oblique_skew_tan;
++  double bold_stroke_ratio;
++  double bold_min_px;
++  double bold_max_px;
++};
++
++[[nodiscard]] PrismSyntheticFontMetricPolicy ResolveSyntheticFontMetricPolicy(
++    prism::OsFamily aOsFamily) noexcept {
++  switch (aOsFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return {0.2125565616700221, 0.025, 0.25, 2.0};
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++      return {0.2493280028431807, 0.03125, 0.5, 2.5};
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {0.2493280028431807, 0.03125, 0.5, 2.0};
++  }
++}
++
++[[nodiscard]] double QuantizeSyntheticSkew(double aSkew) noexcept {
++  return std::round(aSkew * 1024.0) / 1024.0;
++}
++
++[[nodiscard]] double ComputeAnchoredSyntheticBoldPx(
++    double aFontSizePx, const PrismSyntheticFontMetricPolicy& aPolicy) noexcept {
++  if (!std::isfinite(aFontSizePx) || aFontSizePx <= 0.0) {
++    return 0.0;
++  }
++  const double raw = std::clamp(aFontSizePx * aPolicy.bold_stroke_ratio,
++                                aPolicy.bold_min_px, aPolicy.bold_max_px);
++  return std::round(raw * 64.0) / 64.0;
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -1412,5 +1457,12 @@ double gfxFont::GetSyntheticObliqueSkew() const {
+   if (!mNeedsSyntheticOblique) {
+     return 0.0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const auto policy =
++          ResolveSyntheticFontMetricPolicy(profile->os_family_enum);
++      return QuantizeSyntheticSkew(policy.oblique_skew_tan);
++    }
++  }
+   return kDefaultSyntheticObliqueSkew;
+ }
+@@ -1436,5 +1488,12 @@ double gfxFont::GetSyntheticBoldOffset() const {
+   if (!mNeedsSyntheticBold) {
+     return 0.0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const auto policy =
++          ResolveSyntheticFontMetricPolicy(profile->os_family_enum);
++      return ComputeAnchoredSyntheticBoldPx(GetAdjustedSize(), policy);
++    }
++  }
+   return ComputeHostSyntheticBoldOffset();
+ }
+diff --git a/gfx/thebes/gfxTextRun.cpp b/gfx/thebes/gfxTextRun.cpp
+index 3000650..4000650
+--- a/gfx/thebes/gfxTextRun.cpp
++++ b/gfx/thebes/gfxTextRun.cpp
+@@ -28,4 +28,27 @@
+ #include "gfxTextRun.h"
+ #include "gfxFont.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] prism::fonts::TargetOS ResolveSynthesisTargetOs(
++    prism::OsFamily aFamily) noexcept {
++  switch (aFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return prism::fonts::TargetOS::kMacOS15Sequoia;
++    case prism::OsFamily::kLinux:
++      return prism::fonts::TargetOS::kUbuntuLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::fonts::TargetOS::kAndroid15;
++    case prism::OsFamily::kWindows:
++    default:
++      return prism::fonts::TargetOS::kWindows11;
++  }
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -2118,4 +2141,19 @@ void gfxFontGroup::ApplyFontSynthesisFlags(const gfxFontEntry* aEntry,
+                                            bool& aOutSyntheticBold,
+                                            bool& aOutSyntheticOblique) const {
+   ResolveDefaultSynthesisFlags(aEntry, aOutSyntheticBold, aOutSyntheticOblique);
++  if (!aEntry) {
++    return;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const prism::fonts::TargetOS targetOs =
++          ResolveSynthesisTargetOs(profile->os_family_enum);
++      const std::string_view familyView(aEntry->FamilyName().BeginReading(),
++                                        aEntry->FamilyName().Length());
++      if (!prism::fonts::IsFontAllowed(targetOs, familyView, true)) {
++        aOutSyntheticBold = false;
++        aOutSyntheticOblique = false;
++      }
++    }
++  }
+ }

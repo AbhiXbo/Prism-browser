@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 227/230] blink/canvas2d: enforce profile-seeded deterministic coherence in CanvasRenderingContext2D getImageData
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
+index a0001ba..b0001ba 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
+@@ -30,4 +30,8 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.h"
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <span>
+ 
+ namespace blink {
+@@ -642,4 +646,29 @@ ImageData* CanvasRenderingContext2D::getImageData(
+   ImageData* image_data = BaseRenderingContext2D::getImageDataInternal(
+       sx, sy, sw, sh, settings, exception_state);
++  if (image_data && has_rendered_primitives_) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const std::uint64_t seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, prism::seed_domain::kCanvas2D,
++              0x47455449ULL);
++      auto* bytes = image_data->data()->Data();
++      const std::size_t byte_len = image_data->data()->byteLength();
++      const std::size_t row_bytes =
++          static_cast<std::size_t>(image_data->width()) * 4u;
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(bytes, byte_len),
++          static_cast<std::uint32_t>(image_data->width()),
++          static_cast<std::uint32_t>(image_data->height()), row_bytes};
++      std::string origin_str = profile->profile_id;
++      if (auto* ctx = Host() ? Host()->GetTopExecutionContext() : nullptr;
++          ctx && ctx->GetSecurityOrigin()) {
++        origin_str = ctx->GetSecurityOrigin()->ToString().Utf8();
++      }
++      prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(
++          view, seed, origin_str,
++          prism::canvas::CanvasSurface::kMainThreadCanvas);
++    }
++  }
+   return image_data;
+ }
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+index a0001bb..b0001bb 100644
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+@@ -42,4 +42,8 @@
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
+ #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <span>
+ 
+ namespace blink {
+@@ -1124,5 +1128,32 @@ String HTMLCanvasElement::ToDataURLInternal(
+   if (!image_bitmap) {
+     return String("data:,");
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    SkPixmap pixmap;
++    if (auto paint_image = image_bitmap->PaintImageForCurrentFrame();
++        paint_image.GetSwSkImage() &&
++        paint_image.GetSwSkImage()->peekPixels(&pixmap) &&
++        pixmap.colorType() == kRGBA_8888_SkColorType) {
++      const std::uint64_t seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, prism::seed_domain::kCanvas2D,
++              0x47455449ULL);
++      const std::size_t byte_len =
++          pixmap.rowBytes() * static_cast<std::size_t>(pixmap.height());
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(
++              static_cast<std::uint8_t*>(pixmap.writable_addr()), byte_len),
++          static_cast<std::uint32_t>(pixmap.width()),
++          static_cast<std::uint32_t>(pixmap.height()), pixmap.rowBytes()};
++      std::string origin_str = profile->profile_id;
++      if (auto* ctx = GetExecutionContext(); ctx && ctx->GetSecurityOrigin()) {
++        origin_str = ctx->GetSecurityOrigin()->ToString().Utf8();
++      }
++      prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(
++          view, seed, origin_str,
++          prism::canvas::CanvasSurface::kMainThreadCanvas);
++    }
++  }
+   return ImageDataBuffer::Create(image_bitmap)->ToDataURL(mime_type, quality);
+ }

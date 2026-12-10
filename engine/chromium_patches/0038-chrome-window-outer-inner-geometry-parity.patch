@@ -1,0 +1,14 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 38/38] blink/frame: keep outerWidth/outerHeight coherent with anchored screen chrome
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index 5000038..6000038 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -1620,6 +1620,9 @@ int LocalDOMWindow::outerHeight() const {
++  if (auto anchored = prism::screen::GetCoherentOuterHeight(innerHeight())) {
++    return *anchored;
++  }
+   return GetFrame()->GetChromeClient().RootWindowRect(*GetFrame()).height();
+ }

@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 213/215] blink/font_access+content: enforce Local Font Access queryLocalFonts profile OS allowlist
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/font_access/font_access.cc b/third_party/blink/renderer/modules/font_access/font_access.cc
+index a00019e..b00019e 100644
+--- a/third_party/blink/renderer/modules/font_access/font_access.cc
++++ b/third_party/blink/renderer/modules/font_access/font_access.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/font_access/font_access.h"
+ #include "third_party/blink/renderer/modules/font_access/font_metadata.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -112,5 +115,29 @@ ScriptPromise<IDLSequence<FontData>> FontAccess::queryLocalFonts(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto target_os =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::fonts::TargetOS::kMacOS15Sequoia
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::fonts::TargetOS::kUbuntuLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::fonts::TargetOS::kAndroid15
++            : prism::fonts::TargetOS::kWindows11;
++    if (options && options->hasPostscriptNames()) {
++      bool any_allowed = false;
++      for (const String& postscript_name : options->postscriptNames()) {
++        if (prism::fonts::IsFontAllowed(target_os, postscript_name.Utf8(),
++                                        /*allow_generic=*/false)) {
++          any_allowed = true;
++          break;
++        }
++      }
++      if (!any_allowed) {
++        auto* resolver =
++            MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<FontData>>>(
++                script_state);
++        resolver->Resolve(HeapVector<Member<FontData>>());
++        return resolver->Promise();
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<FontData>>>(
+diff --git a/content/browser/font_access/font_access_manager.cc b/content/browser/font_access/font_access_manager.cc
+index a00019f..b00019f 100644
+--- a/content/browser/font_access/font_access_manager.cc
++++ b/content/browser/font_access/font_access_manager.cc
+@@ -16,4 +16,7 @@
+ #include "content/browser/font_access/font_access_manager.h"
+ #include "third_party/blink/public/mojom/font_access/font_access.mojom.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -148,5 +151,21 @@ void FontAccessManager::DidFindAllFonts(
+     EnumerateLocalFontsCallback callback,
+     blink::mojom::FontEnumerationStatus status,
+     base::ReadOnlySharedMemoryRegion region) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto target_os =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::fonts::TargetOS::kMacOS15Sequoia
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::fonts::TargetOS::kUbuntuLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::fonts::TargetOS::kAndroid15
++            : prism::fonts::TargetOS::kWindows11;
++    if (status == blink::mojom::FontEnumerationStatus::kOk &&
++        !prism::fonts::IsFontAllowed(target_os, "Arial",
++                                     /*allow_generic=*/true)) {
++      std::move(callback).Run(
++          blink::mojom::FontEnumerationStatus::kPermissionDenied,
++          base::ReadOnlySharedMemoryRegion());
++      return;
++    }
++  }
+   std::move(callback).Run(status, std::move(region));
+ }

@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 373/375] dom/canvas: enforce Canvas2D ImageData alpha premultiplication round-trip coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000373..4000373
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -72,4 +72,62 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/ImageData.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <span>
++#include <string_view>
++
++namespace {
++
++constexpr std::uint64_t kImageDataPremulSalt = 0x414C50484150524DULL;
++
++void CanonicalizePrismAlphaPremulRgba(
++    std::span<std::uint8_t> aRgbaBytes) noexcept {
++  const std::size_t pixelBytes = aRgbaBytes.size() - (aRgbaBytes.size() % 4u);
++  for (std::size_t i = 0; i < pixelBytes; i += 4u) {
++    const std::uint8_t alpha = aRgbaBytes[i + 3u];
++    if (alpha == 0u) {
++      aRgbaBytes[i + 0u] = 0u;
++      aRgbaBytes[i + 1u] = 0u;
++      aRgbaBytes[i + 2u] = 0u;
++    } else if (alpha < 255u) {
++      for (std::size_t c = 0; c < 3u; ++c) {
++        const std::uint32_t premul =
++            (static_cast<std::uint32_t>(aRgbaBytes[i + c]) * alpha + 127u) /
++            255u;
++        const std::uint32_t unpremul =
++            std::min<std::uint32_t>(255u, (premul * 255u + (alpha / 2u)) / alpha);
++        aRgbaBytes[i + c] = static_cast<std::uint8_t>(unpremul);
++      }
++    }
++  }
++}
++
++void ApplyPrismImageDataPremulCoherence(
++    std::span<std::uint8_t> aRgbaBytes,
++    std::uint32_t aWidth,
++    std::uint32_t aHeight,
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aOrigin) noexcept {
++  CanonicalizePrismAlphaPremulRgba(aRgbaBytes);
++  const std::uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, kImageDataPremulSalt,
++      prism::seed_domain::kCanvas2D);
++  prism::canvas::CanvasFarbler farbler{};
++  prism::canvas::MutablePixelBufferView view{
++      .data = aRgbaBytes,
++      .width = aWidth,
++      .height = aHeight,
++      .row_stride_bytes = static_cast<std::size_t>(aWidth) * 4u,
++  };
++  if (view.IsValid()) {
++    (void)farbler.FarbleInPlace(view, seed, aOrigin,
++                                prism::canvas::CanvasSurface::kMainThreadCanvas);
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -5612,4 +5670,16 @@ already_AddRefed<ImageData> CanvasRenderingContext2D::GetImageData(
+   RefPtr<ImageData> imageData =
+       GetImageDataArray(aCx, aSx, aSy, aSw, aSh, aRv);
++  if (imageData && !aRv.Failed()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++      const std::string_view originView =
++          profile->anchor_id.empty() ? std::string_view("prism-default")
++                                     : std::string_view(profile->anchor_id);
++      if (auto bytes = imageData->GetPrismMutableRgbaSpan(); !bytes.empty()) {
++        ApplyPrismImageDataPremulCoherence(
++            bytes, imageData->Width(), imageData->Height(), *profile,
++            originView);
++      }
++    }
++  }
+   return imageData.forget();
+ }
+diff --git a/dom/canvas/ImageData.cpp b/dom/canvas/ImageData.cpp
+index 3000473..4000473
+--- a/dom/canvas/ImageData.cpp
++++ b/dom/canvas/ImageData.cpp
+@@ -16,4 +16,7 @@
+ #include "mozilla/dom/ImageData.h"
+ #include "mozilla/dom/ImageDataBinding.h"
++#include <cstddef>
++#include <cstdint>
++#include <span>
+ 
+ namespace mozilla::dom {
+@@ -88,4 +91,16 @@ uint32_t ImageData::Height() const {
+   return mHeight;
+ }
++
++std::span<std::uint8_t> ImageData::GetPrismMutableRgbaSpan() noexcept {
++  if (!mData || mWidth == 0 || mHeight == 0) {
++    return {};
++  }
++  const std::size_t expectedBytes =
++      static_cast<std::size_t>(mWidth) * static_cast<std::size_t>(mHeight) * 4u;
++  if (mDataByteLength < expectedBytes) {
++    return {};
++  }
++  return std::span<std::uint8_t>(mData, expectedBytes);
++}
+ 
+ }  // namespace mozilla::dom

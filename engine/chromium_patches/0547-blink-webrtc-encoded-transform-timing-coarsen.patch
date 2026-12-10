@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 547/550] blink/peerconnection: coarsen WebRTC Insertable Streams and RTCRtpScriptTransform encoded frame timestamps
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_frame.cc b/third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_frame.cc
+index a000548..b000548
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_frame.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_frame.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_frame.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_frame_delegate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -112,3 +115,15 @@ uint32_t RTCEncodedVideoFrame::timestamp() const {
+   const uint32_t raw_timestamp = delegate_->RtpTimestamp();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++        return 0U;
++      }
++      // Quantize 90 kHz RTP video frame timestamps onto a 1 ms (90-tick) grid
++      // so RTCRtpScriptTransform scripts cannot infer hardware camera/encoder
++      // clock skew.
++      constexpr uint32_t kVideoRtpQuantumTicks = 90U;
++      return (raw_timestamp / kVideoRtpQuantumTicks) * kVideoRtpQuantumTicks;
++    }
++  }
+   return raw_timestamp;
+ }
+@@ -174,5 +189,24 @@ RTCEncodedVideoFrameMetadata* RTCEncodedVideoFrame::getMetadata() const {
+   if (const auto receive_time = delegate_->ReceiveTime()) {
+     metadata->setReceiveTime(receive_time->InMillisecondsF());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen captureTime and receiveTime in encoded video frame metadata
++      // to 1.0 ms granularity to block sub-millisecond timing side channels.
++      constexpr double kMetadataTimeQuantumMs = 1.0;
++      if (metadata->hasCaptureTime()) {
++        const double quantized_capture =
++            std::floor(metadata->captureTime() / kMetadataTimeQuantumMs) *
++            kMetadataTimeQuantumMs;
++        metadata->setCaptureTime(quantized_capture);
++      }
++      if (metadata->hasReceiveTime()) {
++        const double quantized_receive =
++            std::floor(metadata->receiveTime() / kMetadataTimeQuantumMs) *
++            kMetadataTimeQuantumMs;
++        metadata->setReceiveTime(quantized_receive);
++      }
++    }
++  }
+   return metadata;
+ }
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_frame.cc b/third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_frame.cc
+index a000549..b000549
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_frame.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_frame.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_frame.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_frame_delegate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -96,3 +99,15 @@ uint32_t RTCEncodedAudioFrame::timestamp() const {
+   const uint32_t raw_timestamp = delegate_->RtpTimestamp();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++        return 0U;
++      }
++      // Quantize 48 kHz RTP audio frame timestamps onto a 1 ms (48-tick) grid
++      // to prevent audio hardware clock drift fingerprinting via
++      // RTCRtpScriptTransform.
++      constexpr uint32_t kAudioRtpQuantumTicks = 48U;
++      return (raw_timestamp / kAudioRtpQuantumTicks) * kAudioRtpQuantumTicks;
++    }
++  }
+   return raw_timestamp;
+ }
+@@ -148,5 +163,24 @@ RTCEncodedAudioFrameMetadata* RTCEncodedAudioFrame::getMetadata() const {
+   if (const auto receive_time = delegate_->ReceiveTime()) {
+     metadata->setReceiveTime(receive_time->InMillisecondsF());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen captureTime and receiveTime in encoded audio frame metadata
++      // to 1.0 ms granularity to eliminate sub-millisecond timing leaks.
++      constexpr double kAudioMetadataTimeQuantumMs = 1.0;
++      if (metadata->hasCaptureTime()) {
++        const double quantized_capture =
++            std::floor(metadata->captureTime() / kAudioMetadataTimeQuantumMs) *
++            kAudioMetadataTimeQuantumMs;
++        metadata->setCaptureTime(quantized_capture);
++      }
++      if (metadata->hasReceiveTime()) {
++        const double quantized_receive =
++            std::floor(metadata->receiveTime() / kAudioMetadataTimeQuantumMs) *
++            kAudioMetadataTimeQuantumMs;
++        metadata->setReceiveTime(quantized_receive);
++      }
++    }
++  }
+   return metadata;
+ }

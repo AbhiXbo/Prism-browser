@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 640/640] blink/timing: coarsen Long Animation Frames API PerformanceLongAnimationFrameTiming and PerformanceScriptTiming under Prism RFP
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.cc b/third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.cc
+index a00063e..b00063e
+--- a/third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.cc
+@@ -14,4 +14,7 @@
+ #include "third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.h"
+ #include "third_party/blink/renderer/core/timing/performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -62,10 +65,32 @@ DOMHighResTimeStamp PerformanceLongAnimationFrameTiming::renderStart() const {
+   DOMHighResTimeStamp render_start =
+       ToMonotonicTime(info_->RenderStartTime());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen Long Animation Frame renderStart onto a 5 ms RFP grid so
++      // sub-millisecond paint/layout pipeline timing cannot fingerprint host GPU
++      // or compositor latency.
++      constexpr double kLoafPhaseQuantumMs = 5.0;
++      if (!std::isfinite(render_start) || render_start <= 0.0) {
++        return 0.0;
++      }
++      return std::floor(render_start / kLoafPhaseQuantumMs) * kLoafPhaseQuantumMs;
++    }
++  }
+   return render_start;
+ }
+ 
+ DOMHighResTimeStamp PerformanceLongAnimationFrameTiming::styleAndLayoutStart() const {
+   DOMHighResTimeStamp style_layout_start =
+       ToMonotonicTime(info_->StyleAndLayoutStartTime());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      constexpr double kLoafPhaseQuantumMs = 5.0;
++      if (!std::isfinite(style_layout_start) || style_layout_start <= 0.0) {
++        return 0.0;
++      }
++      return std::floor(style_layout_start / kLoafPhaseQuantumMs) *
++             kLoafPhaseQuantumMs;
++    }
++  }
+   return style_layout_start;
+ }
+
+diff --git a/third_party/blink/renderer/core/timing/performance_script_timing.cc b/third_party/blink/renderer/core/timing/performance_script_timing.cc
+index a00063f..b00063f
+--- a/third_party/blink/renderer/core/timing/performance_script_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_script_timing.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/core/timing/performance_script_timing.h"
+ #include "third_party/blink/renderer/core/timing/performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -88,5 +91,18 @@ DOMHighResTimeStamp PerformanceScriptTiming::executionStart() const {
+   DOMHighResTimeStamp execution_start =
+       ToMonotonicTime(info_->ExecutionStartTime());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize LoAF PerformanceScriptTiming executionStart onto a 5 ms RFP
++      // bucket to prevent fine-grained cross-script compilation/execution timing
++      // side channels.
++      constexpr double kLoafScriptQuantumMs = 5.0;
++      if (!std::isfinite(execution_start) || execution_start <= 0.0) {
++        return 0.0;
++      }
++      return std::floor(execution_start / kLoafScriptQuantumMs) *
++             kLoafScriptQuantumMs;
++    }
++  }
+   return execution_start;
+ }
+ 
+@@ -112,4 +128,16 @@ DOMHighResTimeStamp PerformanceScriptTiming::forcedStyleAndLayoutDuration() const {
+   DOMHighResTimeStamp forced_duration =
+       info_->ForcedStyleAndLayoutDuration().InMillisecondsF();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen forcedStyleAndLayoutDuration to 5 ms RFP buckets so LoAF script
++      // attribution cannot expose sub-millisecond reflow/style-recalc timings.
++      constexpr double kLoafScriptDurationQuantumMs = 5.0;
++      if (!std::isfinite(forced_duration) || forced_duration <= 0.0) {
++        return 0.0;
++      }
++      return std::floor(forced_duration / kLoafScriptDurationQuantumMs) *
++             kLoafScriptDurationQuantumMs;
++    }
++  }
+   return forced_duration;
+ }

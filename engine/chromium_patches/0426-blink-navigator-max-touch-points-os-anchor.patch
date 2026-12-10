@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 426/430] blink/frame: anchor navigator.maxTouchPoints and WebSettings touch-point propagation to active Prism OS family
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/settings.cc b/third_party/blink/renderer/core/frame/settings.cc
+index a000426..b000426
+--- a/third_party/blink/renderer/core/frame/settings.cc
++++ b/third_party/blink/renderer/core/frame/settings.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/core/frame/settings.h"
+ #include "third_party/blink/renderer/core/frame/settings_delegate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -142,6 +144,26 @@ void Settings::SetMaxTouchPoints(int max_touch_points) {
+   if (max_touch_points_ == max_touch_points) {
+     return;
+   }
++  int anchored_touch_points = max_touch_points;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor Blink Settings::max_touch_points_ to the active Prism OS family
++      // so desktop profiles never leak host touchscreen digitizer counts and
++      // mobile profiles present canonical 5-point multitouch capability.
++      switch (profile->os_family_enum) {
++        case prism::OsFamily::kAndroid:
++        case prism::OsFamily::kIOS:
++          anchored_touch_points = 5;
++          break;
++        case prism::OsFamily::kWindows:
++        case prism::OsFamily::kMacOS:
++        case prism::OsFamily::kLinux:
++        case prism::OsFamily::kUnknown:
++          anchored_touch_points = 0;
++          break;
++      }
++    }
++  }
+-  max_touch_points_ = max_touch_points;
++  max_touch_points_ = std::clamp(anchored_touch_points, 0, 5);
+   Invalidate(SettingsDelegate::ChangeType::kMaxTouchPoints);
+ }
+diff --git a/third_party/blink/renderer/core/exported/web_settings_impl.cc b/third_party/blink/renderer/core/exported/web_settings_impl.cc
+index a000427..b000427
+--- a/third_party/blink/renderer/core/exported/web_settings_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_settings_impl.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/exported/web_settings_impl.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -412,5 +413,16 @@ void WebSettingsImpl::SetMaxTouchPoints(int max_touch_points) {
+   if (!settings_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Normalize IPC-delivered WebPreferences max_touch_points before it
++      // reaches Blink Settings or CSS pointer media evaluation.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      settings_->SetMaxTouchPoints(is_mobile ? 5 : 0);
++      return;
++    }
++  }
+   settings_->SetMaxTouchPoints(max_touch_points);
+ }

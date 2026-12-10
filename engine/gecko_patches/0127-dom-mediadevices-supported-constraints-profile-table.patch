@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 127/130] dom/media: serve profile-scoped MediaDevices GetSupportedConstraints capability table
+License: MIT OR Apache-2.0
+
+diff --git a/dom/media/MediaDevices.cpp b/dom/media/MediaDevices.cpp
+index 3000127..4000127 100644
+--- a/dom/media/MediaDevices.cpp
++++ b/dom/media/MediaDevices.cpp
+@@ -28,4 +28,39 @@
+ #include "mozilla/dom/MediaDevices.h"
+ #include "mozilla/dom/MediaTrackSupportedConstraintsBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++void PopulatePrismSupportedConstraints(
++    mozilla::dom::MediaTrackSupportedConstraints& aResult,
++    prism::OsFamily aOsFamily) noexcept {
++  const bool isMobile = (aOsFamily == prism::OsFamily::kAndroid ||
++                         aOsFamily == prism::OsFamily::kIOS);
++  aResult.mWidth = true;
++  aResult.mHeight = true;
++  aResult.mAspectRatio = true;
++  aResult.mFrameRate = true;
++  aResult.mFacingMode = isMobile;
++  aResult.mResizeMode = true;
++  aResult.mEchoCancellation = true;
++  aResult.mAutoGainControl = true;
++  aResult.mNoiseSuppression = true;
++  aResult.mChannelCount = true;
++  aResult.mDeviceId = true;
++  aResult.mGroupId = true;
++  aResult.mSampleRate = true;
++  aResult.mSampleSize = true;
++  aResult.mLatency = true;
++  aResult.mSuppressLocalAudioPlayback = !isMobile;
++  aResult.mMediaSource = !isMobile;
++  aResult.mBrowserWindow = !isMobile;
++  aResult.mScrollWithPage = false;
++  aResult.mViewportOffsetX = false;
++  aResult.mViewportOffsetY = false;
++  aResult.mViewportWidth = false;
++  aResult.mViewportHeight = false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -214,6 +249,10 @@ void MediaDevices::GetSupportedConstraints(
+     MediaTrackSupportedConstraints& aResult) {
+   if (!GetOwnerWindow()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    PopulatePrismSupportedConstraints(aResult, profile->os_family_enum);
++    return;
++  }
+   GetSupportedConstraintsInternal(aResult);
+ }
+diff --git a/dom/media/MediaManager.cpp b/dom/media/MediaManager.cpp
+index 3000227..4000227 100644
+--- a/dom/media/MediaManager.cpp
++++ b/dom/media/MediaManager.cpp
+@@ -44,4 +44,5 @@
+ #include "MediaManager.h"
+ #include "mozilla/dom/MediaTrackSupportedConstraintsBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+@@ -1620,6 +1621,16 @@ void MediaManager::NormalizeSupportedConstraints(
+     dom::MediaTrackSupportedConstraints& aConstraints) {
+   if (!mBackend) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    aConstraints.mFacingMode = isMobile;
++    aConstraints.mMediaSource = !isMobile;
++    aConstraints.mBrowserWindow = !isMobile;
++    aConstraints.mSuppressLocalAudioPlayback = !isMobile;
++    return;
++  }
+   NormalizeSupportedConstraintsInternal(aConstraints);
+ }

@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 807/810] security/manager/ssl: disable TLS 1.3 RFC 8446 0-RTT early_data extension and early-data socket transmission under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/manager/ssl/nsNSSIOLayer.cpp b/security/manager/ssl/nsNSSIOLayer.cpp
+index 3000807..4000807
+--- a/security/manager/ssl/nsNSSIOLayer.cpp
++++ b/security/manager/ssl/nsNSSIOLayer.cpp
+@@ -64,4 +64,27 @@
+ #include "nsNSSIOLayer.h"
+ #include "ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++// RFC 8446 Section 4.2.10 (early_data 0x002a): disable TLS 1.3 0-RTT early
++// data transmission under an active Prism profile so replayable early data
++// and ClientHello early_data extension presence cannot link resumed sessions.
++[[nodiscard]] bool IsPrismTlsZeroRttDisableActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] SECStatus EnforceZeroRttDisabledOnSocket(
++    PRFileDesc* aFd) noexcept {
++  if (!aFd) {
++    return SECFailure;
++  }
++  return SSL_OptionSet(aFd, SSL_ENABLE_0RTT_DATA, PR_FALSE);
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -2018,8 +2041,17 @@ nsresult nsNSSSocketInfo::ConfigureTlsEarlyDataPolicy(PRFileDesc* aFd,
+                                                       bool aAllowEarlyData) {
+   if (!aFd) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (IsPrismTlsZeroRttDisableActive()) {
++    mAllowEarlyData = false;
++    mEarlyDataAccepted = false;
++    if (EnforceZeroRttDisabledOnSocket(aFd) != SECSuccess) {
++      return NS_ERROR_FAILURE;
++    }
++    return NS_OK;
++  }
++  mAllowEarlyData = aAllowEarlyData;
+   SECStatus rv =
+       SSL_OptionSet(aFd, SSL_ENABLE_0RTT_DATA, aAllowEarlyData ? PR_TRUE : PR_FALSE);
+   return rv == SECSuccess ? NS_OK : NS_ERROR_FAILURE;
+ }
+diff --git a/security/manager/ssl/SharedSSLState.cpp b/security/manager/ssl/SharedSSLState.cpp
+index 3000807..4000807
+--- a/security/manager/ssl/SharedSSLState.cpp
++++ b/security/manager/ssl/SharedSSLState.cpp
+@@ -34,4 +34,16 @@
+ #include "SharedSSLState.h"
+ #include "ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldSuppressSharedSslEarlyData() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::psm {
+@@ -318,2 +330,5 @@ bool SharedSSLState::ShouldPermitZeroRttEarlyData(bool aPrefEnabled) const {
++  if (ShouldSuppressSharedSslEarlyData()) {
++    return false;
++  }
+   return aPrefEnabled && !mIsPrivateBrowsing;
+ }

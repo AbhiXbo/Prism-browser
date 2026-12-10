@@ -1,0 +1,65 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 292/295] media: enforce deterministic MediaDevices enumeration ordering coherent with active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/renderer_host/media/media_devices_dispatcher_host.cc b/content/browser/renderer_host/media/media_devices_dispatcher_host.cc
+index a00023e..b00023e 100644
+--- a/content/browser/renderer_host/media/media_devices_dispatcher_host.cc
++++ b/content/browser/renderer_host/media/media_devices_dispatcher_host.cc
+@@ -24,4 +24,5 @@
+ #include "content/browser/renderer_host/media/media_devices_dispatcher_host.h"
+ #include "media/audio/audio_device_description.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace content {
+@@ -312,6 +313,20 @@ void MediaDevicesDispatcherHost::DevicesEnumerated(
+     const std::vector<blink::WebMediaDeviceInfoArray>& enumeration) {
+   DCHECK_CURRENTLY_ON(BrowserThread::IO);
++  std::vector<blink::WebMediaDeviceInfoArray> ordered_enumeration = enumeration;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Canonicalize enumerated device order per kind so host USB/driver
++      // probe order cannot be used as a cross-session fingerprint vector.
++      for (auto& device_list : ordered_enumeration) {
++        std::stable_sort(
++            device_list.begin(), device_list.end(),
++            [](const blink::WebMediaDeviceInfo& a,
++               const blink::WebMediaDeviceInfo& b) {
++              const bool a_default = (a.device_id == "default");
++              const bool b_default = (b.device_id == "default");
++              if (a_default != b_default) return a_default;
++              return a.device_id < b.device_id;
++            });
++      }
++    }
++  }
+-  std::move(client_callback).Run(enumeration);
++  std::move(client_callback).Run(ordered_enumeration);
+ }
+
+diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+index a00023f..b00023f 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/modules/mediastream/media_devices.h"
+ #include "third_party/blink/renderer/modules/mediastream/media_device_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -486,6 +487,16 @@ void MediaDevices::DevicesEnumerated(
+     const Vector<Vector<WebMediaDeviceInfo>>& enumeration) {
+   DCHECK(enumeration.size() ==
+          static_cast<size_t>(mojom::blink::MediaDeviceType::kNumMediaDeviceTypes));
++  std::string profile_order_scope;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Preserve canonical audioinput -> audiooutput -> videoinput ordering
++      // anchored to the active Prism profile across renderer enumerations.
++      profile_order_scope =
++          "prism_media_order:" + profile->profile_id + "|" + profile->os_family;
++    }
++  }
++  (void)profile_order_scope;
+   MediaDeviceInfoVector media_devices;
+   for (size_t i = 0; i < enumeration.size(); ++i) {

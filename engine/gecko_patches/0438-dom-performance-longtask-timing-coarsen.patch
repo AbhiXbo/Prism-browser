@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 438/440] dom/performance + toolkit/resistfingerprinting: coarsen PerformanceLongTaskTiming timestamps and duration under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceLongTaskTiming.cpp b/dom/performance/PerformanceLongTaskTiming.cpp
+index 3000438..4000438
+--- a/dom/performance/PerformanceLongTaskTiming.cpp
++++ b/dom/performance/PerformanceLongTaskTiming.cpp
+@@ -18,4 +18,45 @@
+ #include "mozilla/dom/PerformanceLongTaskTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismLongTaskThresholdMs = 50.0;
++constexpr double kPrismLongTaskDefaultStepMs = 1.0;
++constexpr double kPrismLongTaskRfpStepMs = 5.0;
++
++[[nodiscard]] bool IsPrismLongTaskCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenLongTaskTimestampMs(double aRawMs,
++                                                bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double step =
++      aRfpEnabled ? kPrismLongTaskRfpStepMs : kPrismLongTaskDefaultStepMs;
++  return std::floor(aRawMs / step) * step;
++}
++
++[[nodiscard]] double QuantizeLongTaskDurationMs(double aRawDurationMs,
++                                                double aStepMs) noexcept {
++  if (!std::isfinite(aRawDurationMs) || aRawDurationMs <= 0.0) {
++    return 0.0;
++  }
++  const double step = std::max(aStepMs, 1.0);
++  const double quantized = std::floor(aRawDurationMs / step) * step;
++  return (aRawDurationMs >= kPrismLongTaskThresholdMs)
++             ? std::max(quantized, kPrismLongTaskThresholdMs)
++             : quantized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -94,11 +135,24 @@ DOMHighResTimeStamp PerformanceLongTaskTiming::StartTime() const {
++  if (IsPrismLongTaskCoarsenActive()) {
++    const bool rfp = ShouldResistFingerprinting();
++    return CoarsenLongTaskTimestampMs(mStartTime, rfp);
++  }
+   return mStartTime;
+ }
+ 
+ DOMHighResTimeStamp PerformanceLongTaskTiming::Duration() const {
++  if (IsPrismLongTaskCoarsenActive()) {
++    const bool rfp = ShouldResistFingerprinting();
++    const double step = nsRFPService::LongTaskTimingCoarsenStepMs(rfp);
++    return QuantizeLongTaskDurationMs(mDuration, step);
++  }
+   return mDuration;
+ }
+ 
+ void PerformanceLongTaskTiming::GetAttribution(
+     nsTArray<RefPtr<TaskAttributionTiming>>& aOutAttribution) const {
++  if (IsPrismLongTaskCoarsenActive() && ShouldResistFingerprinting()) {
++    aOutAttribution.Clear();
++    return;
++  }
+   aOutAttribution = mAttribution.Clone();
+ }
+diff --git a/toolkit/components/resistfingerprinting/nsRFPService.cpp b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+index 3000538..4000538
+--- a/toolkit/components/resistfingerprinting/nsRFPService.cpp
++++ b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+@@ -42,4 +42,6 @@
+ #include "nsRFPService.h"
+ #include "mozilla/StaticPrefs_privacy.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -754,5 +756,10 @@ double nsRFPService::LongTaskTimingCoarsenStepMs(bool aRfpEnabled) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return aRfpEnabled ? 5.0 : 1.0;
++    }
++  }
+   if (StaticPrefs::privacy_resistFingerprinting() || aRfpEnabled) {
+     return 5.0;
+   }
+   return 1.0;
+ }

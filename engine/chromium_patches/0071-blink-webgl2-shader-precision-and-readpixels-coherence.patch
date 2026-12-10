@@ -1,0 +1,47 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 71/75] blink/webgl2: align WebGL2 shader precision formats and readPixels coherence with active Prism GPU profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000081..b000081 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -38,4 +38,6 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_shader_precision_format.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl/prism_webgl_anchor.h"
+ 
+ namespace blink {
+@@ -2418,5 +2420,18 @@ ScriptValue WebGL2RenderingContextBase::getInternalformatParameter(
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (pname == GL_SAMPLES) {
++      const auto samples = prism::webgl::GetAnchoredInternalformatSamples(
++          profile->gpu_vendor, profile->gpu_renderer, internalformat);
++      if (!samples.empty()) {
++        DOMInt32Array* arr = DOMInt32Array::Create(samples.size());
++        for (size_t i = 0; i < samples.size(); ++i) {
++          arr->Data()[i] = samples[i];
++        }
++        return WebGLAny(script_state, arr);
++      }
++    }
++  }
+   GLint num_sample_counts = 0;
+   ContextGL()->GetInternalformativ(target, internalformat, GL_NUM_SAMPLE_COUNTS,
+@@ -5112,2 +5127,12 @@ void WebGL2RenderingContextBase::readPixels(
+   ContextGL()->ReadPixels(x, y, width, height, format, type, data);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!bound_pixel_pack_buffer_ && pixels && data && width > 0 && height > 0) {
++      const std::uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->webgl_seed, prism::seed_domain::kWebGL, 0x525032ULL);
++      prism::webgl::ApplyDeterministicReadPixelsCoherence(
++          static_cast<std::uint8_t*>(data),
++          static_cast<std::size_t>(width) * static_cast<std::size_t>(height),
++          format, type, seed, profile->profile_id);
++    }
++  }
+ }

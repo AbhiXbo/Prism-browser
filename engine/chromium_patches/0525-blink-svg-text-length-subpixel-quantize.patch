@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 525/525] blink/svg: quantize SVGTextContentElement getComputedTextLength and getSubStringLength subpixel metrics
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/svg/svg_text_content_element.cc b/third_party/blink/renderer/core/svg/svg_text_content_element.cc
+index a000529..b000529
+--- a/third_party/blink/renderer/core/svg/svg_text_content_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_text_content_element.cc
+@@ -26,4 +26,9 @@
+ #include "third_party/blink/renderer/core/svg/svg_text_content_element.h"
+ #include "third_party/blink/renderer/core/svg/svg_text_query.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/rects/prism_client_rects.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -184,7 +189,34 @@ float SVGTextContentElement::getComputedTextLength() {
+   GetDocument().UpdateStyleAndLayoutForNode(this,
+                                             DocumentUpdateReason::kJavaScript);
+   LayoutObject* layout_object = GetLayoutObject();
+   float length = layout_object ? SVGTextQuery(layout_object).TextLength() : 0.0f;
++  if (length > 0.0f) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Quantize SVG getComputedTextLength onto a 1/64-px subpixel grid with
++        // deterministic profile-seeded coherence so host font hinting and
++        // subpixel kerning cannot fingerprint installed OS font renderers.
++        constexpr double kSvgTextLengthGrid = 64.0;
++        const double snapped =
++            std::round(static_cast<double>(length) * kSvgTextLengthGrid) /
++            kSvgTextLengthGrid;
++        const std::uint64_t len_seed =
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->rects_seed, prism::seed_domain::kClientRects,
++                0x5356474CULL);
++        const prism::privacy::DomRect orig =
++            prism::privacy::DomRect::FromXYWH(0.0, 0.0, snapped, 1.0);
++        const prism::privacy::FarbleKey key{
++            .profile_seed = len_seed,
++            .origin = profile->profile_id,
++            .dom_path_hash = 0x5356474CULL,
++        };
++        const prism::privacy::DomRect coherent =
++            prism::privacy::FarbleBoundingClientRect(key, orig);
++        length = static_cast<float>(std::max(0.0, coherent.width));
++      }
++    }
++  }
+   return length;
+ }
+ 
+@@ -214,6 +246,38 @@ float SVGTextContentElement::getSubStringLength(
+   LayoutObject* layout_object = GetLayoutObject();
+   float length = layout_object
+                      ? SVGTextQuery(layout_object).SubStringLength(charnum, nchars)
+                      : 0.0f;
++  if (length > 0.0f) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Quantize SVG getSubStringLength onto the 1/64-px grid and apply
++        // deterministic per-range coherence so glyph-by-glyph width probing
++        // cannot extract host OS subpixel kerning tables.
++        constexpr double kSvgTextLengthGrid = 64.0;
++        const double snapped =
++            std::round(static_cast<double>(length) * kSvgTextLengthGrid) /
++            kSvgTextLengthGrid;
++        const std::uint64_t range_tag =
++            0x53564753ULL ^ (static_cast<std::uint64_t>(charnum) << 16) ^
++            static_cast<std::uint64_t>(nchars);
++        const std::uint64_t sub_seed =
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->rects_seed, prism::seed_domain::kClientRects,
++                range_tag);
++        const prism::privacy::DomRect orig =
++            prism::privacy::DomRect::FromXYWH(0.0, 0.0, snapped, 1.0);
++        const prism::privacy::FarbleKey key{
++            .profile_seed = sub_seed,
++            .origin = profile->profile_id,
++            .dom_path_hash = range_tag,
++        };
++        const prism::privacy::DomRect coherent =
++            prism::privacy::FarbleBoundingClientRect(key, orig);
++        const float total_len = getComputedTextLength();
++        length = static_cast<float>(
++            std::clamp(coherent.width, 0.0, static_cast<double>(total_len)));
++      }
++    }
++  }
+   return length;
+ }

@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 176/180] dom/webgpu: align GPUQueue timestamp query quantization to active profile clock policy
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/Queue.cpp b/dom/webgpu/Queue.cpp
+index 3000176..4000176
+--- a/dom/webgpu/Queue.cpp
++++ b/dom/webgpu/Queue.cpp
+@@ -24,4 +24,39 @@
+ #include "Queue.h"
+ #include "CommandBuffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++uint64_t ResolvePrismGpuClockQuantumNs(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return 200000ULL;  // 0.2 ms mobile profile clock grid
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    default:
++      return 100000ULL;  // 0.1 ms desktop profile clock grid
++  }
++}
++
++uint64_t QuantizePrismQueueTimestampNs(
++    uint64_t aRawNs, const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (aRawNs == 0ULL) {
++    return 0ULL;
++  }
++  const uint64_t quantumNs = ResolvePrismGpuClockQuantumNs(aProfile);
++  const uint64_t baseSeed =
++      aProfile.rects_seed != 0ULL ? aProfile.rects_seed : aProfile.canvas_seed;
++  const uint64_t token = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      baseSeed, prism::seed_domain::kWebGL, 176u);
++  const uint64_t phaseNs = (token & 0x1ULL) * (quantumNs / 2ULL);
++  const uint64_t snappedNs = (aRawNs / quantumNs) * quantumNs;
++  return snappedNs + phaseNs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -112,6 +147,15 @@ void Queue::Submit(
+     const dom::Sequence<OwningNonNull<CommandBuffer>>& aCommandBuffers) {
+   if (!mValid) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const uint64_t quantumNs = ResolvePrismGpuClockQuantumNs(*profile);
++    for (const auto& cmdBuf : aCommandBuffers) {
++      cmdBuf->SetPrismTimestampQuantumNs(
++          quantumNs, [profile](uint64_t aRawNs) noexcept {
++            return QuantizePrismQueueTimestampNs(aRawNs, *profile);
++          });
++    }
++  }
+   SubmitInternal(aCommandBuffers);
+ }
+diff --git a/dom/webgpu/CommandBuffer.cpp b/dom/webgpu/CommandBuffer.cpp
+index 3000276..4000276
+--- a/dom/webgpu/CommandBuffer.cpp
++++ b/dom/webgpu/CommandBuffer.cpp
+@@ -20,4 +20,6 @@
+ #include "CommandBuffer.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::webgpu {
+@@ -92,5 +94,24 @@ void CommandBuffer::FinalizeResolvedTimestamps(Span<uint64_t> aTimestampsNs) {
+   if (aTimestampsNs.IsEmpty()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    const uint64_t quantumNs = isMobile ? 200000ULL : 100000ULL;
++    uint64_t prevNs = 0ULL;
++    for (uint64_t& tsNs : aTimestampsNs) {
++      if (tsNs == 0ULL) {
++        continue;
++      }
++      uint64_t quantized = (tsNs / quantumNs) * quantumNs;
++      if (quantized < prevNs) {
++        quantized = prevNs;
++      }
++      tsNs = quantized;
++      prevNs = quantized;
++    }
++    return;
++  }
+   FinalizeResolvedTimestampsInternal(aTimestampsNs);
+ }

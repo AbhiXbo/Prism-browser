@@ -1,0 +1,612 @@
+# Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
+# Prism Browser v0.1.0 — Native Engine CI (Chromium M159 & Gecko 159)
+# Zero JS Injection | Zero Proprietary DRM Flags | No Fake Web Target
+
+name: Prism Browser v0.1.0 — Native Engine Builds (Chromium M159 & Gecko 159)
+
+on:
+  push:
+    tags:
+      - 'v0.*'
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: 'Native browser engine(s) to build (run gecko & chromium separately to stay within runner disk limits)'
+        type: choice
+        required: true
+        default: 'gecko'
+        options:
+          - gecko
+          - chromium
+          - both
+      target:
+        description: 'Target platform(s) to build'
+        type: choice
+        required: true
+        default: 'all'
+        options:
+          - all
+          - linux-x64
+          - windows-x64
+          - macos-arm64
+      build_mode:
+        description: 'Build mode (dry-run validates patches/args/mozconfig; full compiles native binaries)'
+        type: choice
+        required: true
+        default: 'dry-run'
+        options:
+          - dry-run
+          - full
+      chromium_ref:
+        description: 'Upstream Chromium M159 tag or branch (used in full build mode)'
+        type: string
+        required: false
+        default: '159.0.0.0'
+      gecko_ref:
+        description: 'Upstream Gecko 159 tag or branch (used in full build mode)'
+        type: string
+        required: false
+        default: 'FIREFOX_159_0_RELEASE'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-engines-${{ github.ref }}-${{ inputs.engine || 'both' }}-${{ inputs.target || 'all' }}-${{ inputs.build_mode || 'full' }}
+  cancel-in-progress: false
+
+env:
+  PRISM_VERSION: '0.1.0-alpha.88'
+  CHROMIUM_MILESTONE: 'M159'
+  GECKO_MILESTONE: '159'
+  REQUIRED_CPP_MODULES: '35'
+  DEPOT_TOOLS_UPDATE: '0'
+
+jobs:
+  preflight-policy-check:
+    name: Policy & Patch Series Pre-Flight (Zero DRM, No Web Target)
+    runs-on: ubuntu-24.04
+    outputs:
+      engine: ${{ steps.resolve.outputs.engine }}
+      target: ${{ steps.resolve.outputs.target }}
+      build_mode: ${{ steps.resolve.outputs.build_mode }}
+      chromium_ref: ${{ steps.resolve.outputs.chromium_ref }}
+      gecko_ref: ${{ steps.resolve.outputs.gecko_ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve effective trigger parameters
+        id: resolve
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            ENGINE="${{ inputs.engine }}"
+            TARGET="${{ inputs.target }}"
+            BUILD_MODE="${{ inputs.build_mode }}"
+            CHROMIUM_REF="${{ inputs.chromium_ref }}"
+            GECKO_REF="${{ inputs.gecko_ref }}"
+          else
+            ENGINE="both"
+            TARGET="all"
+            BUILD_MODE="full"
+            CHROMIUM_REF="159.0.0.0"
+            GECKO_REF="FIREFOX_159_0_RELEASE"
+          fi
+          echo "engine=${ENGINE}" >> "$GITHUB_OUTPUT"
+          echo "target=${TARGET}" >> "$GITHUB_OUTPUT"
+          echo "build_mode=${BUILD_MODE}" >> "$GITHUB_OUTPUT"
+          echo "chromium_ref=${CHROMIUM_REF}" >> "$GITHUB_OUTPUT"
+          echo "gecko_ref=${GECKO_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: engine=${ENGINE} target=${TARGET} build_mode=${BUILD_MODE} chromium_ref=${CHROMIUM_REF} gecko_ref=${GECKO_REF}"
+
+      - name: Audit GN args and mozconfigs (zero proprietary DRM, zero web target)
+        shell: bash
+        run: |
+          python3 - << 'EOF'
+          from pathlib import Path
+          import re
+          import sys
+
+          root = Path(".")
+          forbidden_patterns = [
+              r"enable_proprietary_drm\s*=\s*true",
+              r"proprietary_codecs\s*=\s*true",
+              r"ffmpeg_branding\s*=\s*\"Chrome\"",
+              r"--enable-eme",
+              r"MOZ_EME\s*=\s*1",
+              r"playready",
+              r"proprietary_drm",
+          ]
+
+          config_files = [
+              root / "engine/build/args/common.gni",
+              root / "engine/build/args/linux-x64.gn",
+              root / "engine/build/args/windows-x64.gn",
+              root / "engine/build/args/macos-arm64.gn",
+              root / "engine/build/mozconfig.linux-x64",
+              root / "engine/build/mozconfig.macos-arm64",
+              root / "engine/build/mozconfig.windows-x64",
+          ]
+          for cfg in config_files:
+              assert cfg.is_file(), f"Missing build config: {cfg}"
+              text = cfg.read_text(encoding="utf-8")
+              for pat in forbidden_patterns:
+                  if re.search(pat, text, flags=re.IGNORECASE):
+                      sys.exit(f"Forbidden proprietary DRM/codec flag matched ({pat}) in {cfg}")
+
+          for web_artifact in (
+              root / "engine/build/args/web.gn",
+              root / "engine/build/mozconfig.web",
+          ):
+              if web_artifact.exists():
+                  sys.exit(f"Forbidden fake web target config found: {web_artifact}")
+
+          print(f"Policy audit passed: {len(config_files)} native build configs checked, zero proprietary DRM flags, zero web target.")
+          EOF
+
+      - name: Pre-flight Gate — Verify Chromium & Gecko patch series
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/verify_patch_series.py
+
+      - name: Pre-flight Gate — Generate engineering coverage matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/preflight
+          python3 tools/generate_coverage_matrix.py --output dist/preflight/coverage-matrix.json
+          python3 - << 'EOF'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          matrix = json.loads(Path("dist/preflight/coverage-matrix.json").read_text(encoding="utf-8"))
+          required_modules = int(os.environ["REQUIRED_CPP_MODULES"])
+          actual_modules = matrix["cpp20_module_count"]
+          if actual_modules != required_modules:
+              sys.exit(f"Expected {required_modules} C++20 modules, found {actual_modules}")
+          if matrix["chromium_patches"]["missing_on_disk"]:
+              sys.exit(f"Missing Chromium patches: {matrix['chromium_patches']['missing_on_disk']}")
+          if matrix["gecko_patches"]["missing_on_disk"]:
+              sys.exit(f"Missing Gecko patches: {matrix['gecko_patches']['missing_on_disk']}")
+          print(
+              f"Coverage matrix verified: {actual_modules} C++20 modules, "
+              f"{matrix['chromium_patch_count']} Chromium patches, "
+              f"{matrix['gecko_patch_count']} Gecko patches, "
+              f"{matrix['cabi_symbol_count']} C-ABI symbols, "
+              f"{matrix['hardware_anchor_count']} hardware anchors."
+          )
+          EOF
+
+      - name: Pre-flight Gate — Gecko 159 builder dry-run (native targets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          GECKO_DRYRUN_SRC="${RUNNER_TEMP}/gecko-dryrun-src"
+          mkdir -p "${GECKO_DRYRUN_SRC}"
+          for target in linux-x64 macos-arm64 windows-x64; do
+            echo "Running build_prism_gecko.py --dry-run for target=${target}"
+            python3 engine/build/build_prism_gecko.py \
+              --gecko-src "${GECKO_DRYRUN_SRC}" \
+              --target "${target}" \
+              --dry-run
+          done
+
+  build-chromium-m159:
+    name: Chromium M159 (${{ matrix.target }})
+    needs: preflight-policy-check
+    if: needs.preflight-policy-check.outputs.engine == 'both' || needs.preflight-policy-check.outputs.engine == 'chromium'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+            binary_name: chrome
+            archive_ext: tar.xz
+          - target: windows-x64
+            runner: windows-2022
+            binary_name: chrome.exe
+            archive_ext: zip
+          - target: macos-arm64
+            runner: macos-14
+            binary_name: chrome
+            archive_ext: tar.xz
+    steps:
+      - name: Skip unselected target
+        if: needs.preflight-policy-check.outputs.target != 'all' && needs.preflight-policy-check.outputs.target != matrix.target
+        shell: bash
+        run: echo "Skipping ${{ matrix.target }} (selected target=${{ needs.preflight-policy-check.outputs.target }})"
+
+      - uses: actions/checkout@v4
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+      - uses: actions/setup-python@v5
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        with:
+          python-version: '3.12'
+
+      - name: Reclaim Linux runner disk space (full build only)
+        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && matrix.target == 'linux-x64' && needs.preflight-policy-check.outputs.build_mode == 'full'
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Redirect Windows temp & rclone caches to D:\ (RUNNER_TEMP)
+        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && matrix.target == 'windows-x64'
+        shell: pwsh
+        run: |
+          $cacheRoot = Join-Path $env:RUNNER_TEMP "prism-cache"
+          New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
+          "TEMP=$cacheRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "TMP=$cacheRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RCLONE_CACHE_DIR=$cacheRoot\rclone" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "PIP_CACHE_DIR=$cacheRoot\pip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-PSDrive C,D
+
+      - name: Prepare Chromium M159 source tree (full build only)
+        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && needs.preflight-policy-check.outputs.build_mode == 'full'
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK_ROOT="${RUNNER_TEMP}/prism-chromium-work"
+          mkdir -p "${WORK_ROOT}"
+          git clone --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "${WORK_ROOT}/depot_tools"
+          echo "${WORK_ROOT}/depot_tools" >> "$GITHUB_PATH"
+          export PATH="${WORK_ROOT}/depot_tools:${PATH}"
+          cd "${WORK_ROOT}"
+          fetch --nohooks --no-history chromium
+          cd "${WORK_ROOT}/src"
+          git fetch --depth=1 origin "refs/tags/${{ needs.preflight-policy-check.outputs.chromium_ref }}" || true
+          git checkout FETCH_HEAD || true
+          gclient sync --no-history --with_branch_heads --with_tags
+
+      - name: Run build_prism_chromium.py (${{ matrix.target }}, ${{ needs.preflight-policy-check.outputs.build_mode }})
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_ARTIFACT_DIR="dist/chromium-${CHROMIUM_MILESTONE}-${{ matrix.target }}"
+          mkdir -p "${OUT_ARTIFACT_DIR}"
+
+          if [ "${{ needs.preflight-policy-check.outputs.build_mode }}" = "dry-run" ]; then
+            CHROMIUM_SRC="${RUNNER_TEMP}/chromium-dryrun-src"
+            mkdir -p "${CHROMIUM_SRC}"
+            python3 engine/build/build_prism_chromium.py \
+              --chromium-src "${CHROMIUM_SRC}" \
+              --target "${{ matrix.target }}" \
+              --out-dir PrismRelease \
+              --dry-run | tee "${OUT_ARTIFACT_DIR}/build-summary.json"
+          else
+            CHROMIUM_SRC="${RUNNER_TEMP}/prism-chromium-work/src"
+            python3 engine/build/build_prism_chromium.py \
+              --chromium-src "${CHROMIUM_SRC}" \
+              --target "${{ matrix.target }}" \
+              --out-dir PrismRelease | tee "${OUT_ARTIFACT_DIR}/build-summary.json"
+          fi
+
+      - name: Package EngineRegistry-compatible archive & SHA256SUMS.txt
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        shell: bash
+        run: |
+          python3 - << 'EOF'
+          import hashlib
+          import json
+          import os
+          import tarfile
+          import zipfile
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          target = "${{ matrix.target }}"
+          binary_name = "${{ matrix.binary_name }}"
+          archive_ext = "${{ matrix.archive_ext }}"
+          build_mode = "${{ needs.preflight-policy-check.outputs.build_mode }}"
+          milestone = os.environ["CHROMIUM_MILESTONE"]
+          prism_version = os.environ["PRISM_VERSION"]
+          cpp_modules = int(os.environ["REQUIRED_CPP_MODULES"])
+
+          out_dir = Path(f"dist/chromium-{milestone}-{target}")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          def sha256_file(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as fh:
+                  while chunk := fh.read(1 << 20):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          checksum_entries: list[tuple[str, str]] = []
+
+          if build_mode == "full":
+              chromium_out = Path(os.environ["RUNNER_TEMP"]) / "prism-chromium-work" / "src" / "out" / "PrismRelease"
+              binary_path = chromium_out / binary_name
+              if not binary_path.is_file():
+                  raise FileNotFoundError(f"Expected compiled Chromium binary not found: {binary_path}")
+
+              binary_sha = sha256_file(binary_path)
+              manifest = {
+                  "prism_version": prism_version,
+                  "engine": "chromium",
+                  "version": milestone,
+                  "milestone": 159,
+                  "target": target,
+                  "binary_name": binary_name,
+                  "sha256": binary_sha,
+                  "cpp_modules": cpp_modules,
+                  "patched": True,
+                  "proprietary_drm": False,
+                  "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              }
+              manifest_path = out_dir / "prism_engine_manifest.json"
+              manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+              archive_name = f"prism-chromium-{milestone}-{target}.{archive_ext}"
+              archive_path = out_dir / archive_name
+
+              if archive_ext == "zip":
+                  with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                      zf.write(binary_path, arcname=binary_name)
+                      zf.write(manifest_path, arcname="prism_engine_manifest.json")
+              else:
+                  with tarfile.open(archive_path, "w:xz", dereference=True) as tf:
+                      tf.add(binary_path, arcname=binary_name)
+                      tf.add(manifest_path, arcname="prism_engine_manifest.json")
+
+              checksum_entries.append((sha256_file(archive_path), archive_name))
+              checksum_entries.append((binary_sha, f"bin/{binary_name}"))
+              checksum_entries.append((sha256_file(manifest_path), "prism_engine_manifest.json"))
+          else:
+              summary_path = out_dir / "build-summary.json"
+              checksum_entries.append((sha256_file(summary_path), "build-summary.json"))
+
+          sums_path = out_dir / "SHA256SUMS.txt"
+          sums_path.write_text(
+              "".join(f"{digest}  {name}\n" for digest, name in checksum_entries),
+              encoding="utf-8",
+          )
+          print(sums_path.read_text(encoding="utf-8"), end="")
+          EOF
+
+      - name: Upload Chromium M159 artifact (${{ matrix.target }})
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-chromium-${{ env.CHROMIUM_MILESTONE }}-${{ matrix.target }}-${{ needs.preflight-policy-check.outputs.build_mode }}
+          path: dist/chromium-${{ env.CHROMIUM_MILESTONE }}-${{ matrix.target }}
+          if-no-files-found: error
+
+  build-gecko-159:
+    name: Gecko 159 (${{ matrix.target }})
+    needs: preflight-policy-check
+    if: needs.preflight-policy-check.outputs.engine == 'both' || needs.preflight-policy-check.outputs.engine == 'gecko'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+            binary_name: firefox
+            archive_ext: tar.xz
+          - target: windows-x64
+            runner: windows-2022
+            binary_name: firefox.exe
+            archive_ext: zip
+          - target: macos-arm64
+            runner: macos-14
+            binary_name: firefox
+            archive_ext: tar.xz
+    steps:
+      - name: Skip unselected target
+        if: needs.preflight-policy-check.outputs.target != 'all' && needs.preflight-policy-check.outputs.target != matrix.target
+        shell: bash
+        run: echo "Skipping ${{ matrix.target }} (selected target=${{ needs.preflight-policy-check.outputs.target }})"
+
+      - uses: actions/checkout@v4
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+      - uses: actions/setup-python@v5
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        with:
+          python-version: '3.12'
+
+      - name: Reclaim Linux runner disk space (full build only)
+        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && matrix.target == 'linux-x64' && needs.preflight-policy-check.outputs.build_mode == 'full'
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Redirect Windows temp & rclone caches to D:\ (RUNNER_TEMP)
+        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && matrix.target == 'windows-x64'
+        shell: pwsh
+        run: |
+          $cacheRoot = Join-Path $env:RUNNER_TEMP "prism-cache"
+          New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
+          "TEMP=$cacheRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "TMP=$cacheRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RCLONE_CACHE_DIR=$cacheRoot\rclone" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "PIP_CACHE_DIR=$cacheRoot\pip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-PSDrive C,D
+
+      - name: Run build_prism_gecko.py dry-run validation (${{ matrix.target }})
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_ARTIFACT_DIR="dist/gecko-${GECKO_MILESTONE}-${{ matrix.target }}"
+          mkdir -p "${OUT_ARTIFACT_DIR}"
+          GECKO_DRYRUN_SRC="${RUNNER_TEMP}/gecko-dryrun-src"
+          mkdir -p "${GECKO_DRYRUN_SRC}"
+          python3 engine/build/build_prism_gecko.py \
+            --gecko-src "${GECKO_DRYRUN_SRC}" \
+            --target "${{ matrix.target }}" \
+            --dry-run | tee "${OUT_ARTIFACT_DIR}/build-summary.json"
+
+      - name: Checkout, overlay, patch, and build Gecko 159 (full build only)
+        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && needs.preflight-policy-check.outputs.build_mode == 'full'
+        shell: bash
+        run: |
+          set -euo pipefail
+          GECKO_SRC="${RUNNER_TEMP}/gecko-src"
+          git clone --depth=1 --branch "${{ needs.preflight-policy-check.outputs.gecko_ref }}" \
+            https://github.com/mozilla-firefox/firefox.git "${GECKO_SRC}"
+
+          rm -rf "${GECKO_SRC}/prism"
+          cp -r "${GITHUB_WORKSPACE}/engine/src_overlay/prism" "${GECKO_SRC}/prism"
+
+          while IFS= read -r patch; do
+            patch="$(echo "${patch}" | xargs)"
+            if [ -z "${patch}" ] || [[ "${patch}" == \#* ]]; then
+              continue
+            fi
+            echo "Applying Gecko patch: ${patch}"
+            git -C "${GECKO_SRC}" apply --3way "${GITHUB_WORKSPACE}/engine/gecko_patches/${patch}"
+          done < engine/gecko_patches/series
+
+          export MOZCONFIG="${GITHUB_WORKSPACE}/engine/build/mozconfig.${{ matrix.target }}"
+          cd "${GECKO_SRC}"
+          ./mach --no-interactive bootstrap --application-choice=browser
+          ./mach build
+
+      - name: Package EngineRegistry-compatible Gecko 159 archive & SHA256SUMS.txt
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        shell: bash
+        run: |
+          python3 - << 'EOF'
+          import hashlib
+          import json
+          import os
+          import tarfile
+          import zipfile
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          target = "${{ matrix.target }}"
+          binary_name = "${{ matrix.binary_name }}"
+          archive_ext = "${{ matrix.archive_ext }}"
+          build_mode = "${{ needs.preflight-policy-check.outputs.build_mode }}"
+          prism_version = os.environ["PRISM_VERSION"]
+          milestone = os.environ["GECKO_MILESTONE"]
+          cpp_modules = int(os.environ["REQUIRED_CPP_MODULES"])
+
+          out_dir = Path(f"dist/gecko-{milestone}-{target}")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          def sha256_file(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as fh:
+                  while chunk := fh.read(1 << 20):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          checksum_entries: list[tuple[str, str]] = []
+
+          if build_mode == "full":
+              obj_dir = Path(os.environ["RUNNER_TEMP"]) / "gecko-src" / f"obj-prism-{target}"
+              binary_path = obj_dir / "dist" / "bin" / binary_name
+              if target == "macos-arm64":
+                  bundle_bin = obj_dir / "dist" / "Prism.app" / "Contents" / "MacOS" / "firefox"
+                  if bundle_bin.is_file():
+                      binary_path = bundle_bin
+              if not binary_path.is_file():
+                  raise FileNotFoundError(f"Expected compiled Gecko binary not found: {binary_path}")
+
+              binary_sha = sha256_file(binary_path)
+              manifest = {
+                  "prism_version": prism_version,
+                  "engine": "gecko",
+                  "version": milestone,
+                  "milestone": 159,
+                  "target": target,
+                  "binary_name": binary_name,
+                  "sha256": binary_sha,
+                  "cpp_modules": cpp_modules,
+                  "patched": True,
+                  "proprietary_drm": False,
+                  "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              }
+              manifest_path = out_dir / "prism_engine_manifest.json"
+              manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+              archive_name = f"prism-gecko-{milestone}-{target}.{archive_ext}"
+              archive_path = out_dir / archive_name
+              if archive_ext == "zip":
+                  with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                      zf.write(binary_path, arcname=binary_name)
+                      zf.write(manifest_path, arcname="prism_engine_manifest.json")
+              else:
+                  with tarfile.open(archive_path, "w:xz", dereference=True) as tf:
+                      tf.add(binary_path, arcname=binary_name)
+                      tf.add(manifest_path, arcname="prism_engine_manifest.json")
+
+              checksum_entries.append((sha256_file(archive_path), archive_name))
+              checksum_entries.append((binary_sha, f"bin/{binary_name}"))
+              checksum_entries.append((sha256_file(manifest_path), "prism_engine_manifest.json"))
+          else:
+              summary_path = out_dir / "build-summary.json"
+              checksum_entries.append((sha256_file(summary_path), "build-summary.json"))
+
+          sums_path = out_dir / "SHA256SUMS.txt"
+          sums_path.write_text(
+              "".join(f"{digest}  {name}\n" for digest, name in checksum_entries),
+              encoding="utf-8",
+          )
+          print(sums_path.read_text(encoding="utf-8"), end="")
+          EOF
+
+      - name: Upload Gecko 159 artifact (${{ matrix.target }})
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-gecko-${{ env.GECKO_MILESTONE }}-${{ matrix.target }}-${{ needs.preflight-policy-check.outputs.build_mode }}
+          path: dist/gecko-${{ env.GECKO_MILESTONE }}-${{ matrix.target }}
+          if-no-files-found: error
+
+  aggregate-sha256sums:
+    name: Aggregate EngineRegistry SHA256SUMS.txt
+    needs:
+      - preflight-policy-check
+      - build-chromium-m159
+      - build-gecko-159
+    if: always() && needs.preflight-policy-check.result == 'success' && (needs.build-chromium-m159.result == 'success' || needs.build-gecko-159.result == 'success') && needs.build-chromium-m159.result != 'failure' && needs.build-gecko-159.result != 'failure'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: collected-artifacts
+      - name: Merge per-target SHA256SUMS.txt into unified release manifest
+        shell: bash
+        run: |
+          python3 - << 'EOF'
+          from pathlib import Path
+
+          root = Path("collected-artifacts")
+          lines: list[str] = []
+          for sums_file in sorted(root.rglob("SHA256SUMS.txt")):
+              rel_dir = sums_file.parent.relative_to(root).as_posix()
+              for raw in sums_file.read_text(encoding="utf-8").splitlines():
+                  raw = raw.strip()
+                  if not raw:
+                      continue
+                  digest, filename = raw.split(None, 1)
+                  lines.append(f"{digest}  {rel_dir}/{filename}")
+
+          out = Path("dist/SHA256SUMS.txt")
+          out.parent.mkdir(parents=True, exist_ok=True)
+          out.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+          print(out.read_text(encoding="utf-8"), end="")
+          EOF
+      - name: Upload unified SHA256SUMS.txt
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-native-engines-SHA256SUMS-${{ needs.preflight-policy-check.outputs.build_mode }}
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error

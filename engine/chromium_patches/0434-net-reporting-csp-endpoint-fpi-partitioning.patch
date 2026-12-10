@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 434/435] net/reporting: partition Reporting API and CSP violation report endpoints per active Prism profile and FPI key
+License: MIT OR Apache-2.0
+
+diff --git a/net/reporting/reporting_service.cc b/net/reporting/reporting_service.cc
+index a000437..b000437
+--- a/net/reporting/reporting_service.cc
++++ b/net/reporting/reporting_service.cc
+@@ -24,4 +24,7 @@
+ #include "net/reporting/reporting_service.h"
+ #include "net/base/network_anonymization_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -148,5 +151,32 @@ void ReportingServiceImpl::QueueReport(
+     int depth,
+     ReportingTargetType target_type) {
+   DCHECK(context_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_reporting_fpi_mu;
++      static std::string g_last_reporting_scope;
++      const std::string reporting_scope =
++          "prism_reporting_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_reporting_fpi_mu);
++        if (!g_last_reporting_scope.empty() &&
++            g_last_reporting_scope != reporting_scope) {
++          profile_switched = true;
++        }
++        g_last_reporting_scope = reporting_scope;
++      }
++      // Require a populated First-Party Isolation key on Reporting API queues
++      // and flush cached reporting endpoints across Prism profile switches.
++      if (profile_switched) {
++        RemoveAllBrowsingData(ReportingBrowsingDataRemover::DATA_TYPE_REPORTS |
++                              ReportingBrowsingDataRemover::DATA_TYPE_CLIENTS);
++      }
++      if (network_anonymization_key.IsEmpty()) {
++        return;
++      }
++    }
++  }
+   if (!initialized_) {
+     FixupParameters(&url, &network_anonymization_key);
+diff --git a/third_party/blink/renderer/core/frame/csp/content_security_policy.cc b/third_party/blink/renderer/core/frame/csp/content_security_policy.cc
+index a000438..b000438
+--- a/third_party/blink/renderer/core/frame/csp/content_security_policy.cc
++++ b/third_party/blink/renderer/core/frame/csp/content_security_policy.cc
+@@ -38,4 +38,6 @@
+ #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -1124,5 +1126,25 @@ void ContentSecurityPolicy::ReportViolation(
+     const Vector<String>& report_endpoints,
+     bool use_reporting_api,
+     const String& header) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string csp_scope =
++          "prism_csp_report_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)csp_scope;
++      // Enforce strict same-origin confinement for legacy CSP report-uri
++      // dispatches under active Prism profiles to prevent cross-site beacons.
++      if (!use_reporting_api && delegate_ && delegate_->GetSecurityOrigin()) {
++        for (const String& endpoint : report_endpoints) {
++          const KURL endpoint_url(endpoint);
++          if (endpoint_url.IsValid() &&
++              !delegate_->GetSecurityOrigin()->IsSameOriginWith(
++                  SecurityOrigin::Create(endpoint_url).get())) {
++            return;
++          }
++        }
++      }
++    }
++  }
+   if (!delegate_) {
+     return;

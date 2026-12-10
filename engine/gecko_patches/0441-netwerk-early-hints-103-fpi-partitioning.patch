@@ -1,0 +1,125 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 441/445] netwerk/protocol/http: enforce First-Party Isolation (FPI) and active Prism profile partitioning for HTTP 103 Early Hints registrar and parent channels
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/EarlyHintRegistrar.cpp b/netwerk/protocol/http/EarlyHintRegistrar.cpp
+index 3000441..4000441
+--- a/netwerk/protocol/http/EarlyHintRegistrar.cpp
++++ b/netwerk/protocol/http/EarlyHintRegistrar.cpp
+@@ -20,4 +20,39 @@
+ #include "EarlyHintRegistrar.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismEarlyHintFpiEnforced() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool HasValidEarlyHintFpiAttributes(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++nsAutoCString BuildEarlyHintFpiPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_eh103:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -88,5 +123,19 @@ void EarlyHintRegistrar::RegisterEarlyHint(
+     uint64_t aEarlyHintPreloaderId,
+     ParentChannelListener* aListener,
+     const OriginAttributes& aOriginAttributes) {
++  if (IsPrismEarlyHintFpiEnforced()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!HasValidEarlyHintFpiAttributes(aOriginAttributes)) {
++        return;
++      }
++      const nsAutoCString partitionKey =
++          BuildEarlyHintFpiPartitionKey(*profile, aOriginAttributes);
++      if (!mActivePartitionKey.IsEmpty() &&
++          mActivePartitionKey != partitionKey) {
++        mEarlyHints.Clear();
++      }
++      mActivePartitionKey.Assign(partitionKey);
++    }
++  }
+   mEarlyHints.InsertOrUpdate(aEarlyHintPreloaderId, RefPtr{aListener});
+ }
+@@ -134,5 +183,18 @@ already_AddRefed<ParentChannelListener> EarlyHintRegistrar::GetAndDeleteParent(
+     uint64_t aEarlyHintPreloaderId,
+     const OriginAttributes& aOriginAttributes) {
++  if (IsPrismEarlyHintFpiEnforced()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!HasValidEarlyHintFpiAttributes(aOriginAttributes)) {
++        return nullptr;
++      }
++      const nsAutoCString partitionKey =
++          BuildEarlyHintFpiPartitionKey(*profile, aOriginAttributes);
++      if (!mActivePartitionKey.IsEmpty() &&
++          mActivePartitionKey != partitionKey) {
++        return nullptr;
++      }
++    }
++  }
+   RefPtr<ParentChannelListener> listener;
+   mEarlyHints.Remove(aEarlyHintPreloaderId, getter_AddRefs(listener));
+   return listener.forget();
+diff --git a/netwerk/protocol/http/EarlyHintsParent.cpp b/netwerk/protocol/http/EarlyHintsParent.cpp
+index 3000541..4000541
+--- a/netwerk/protocol/http/EarlyHintsParent.cpp
++++ b/netwerk/protocol/http/EarlyHintsParent.cpp
+@@ -18,4 +18,23 @@
+ #include "EarlyHintsParent.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldSuppressEarlyHintIpc(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++        return true;
++      }
++      return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++             aOriginAttributes.mPartitionKey.IsEmpty();
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -74,5 +93,8 @@ mozilla::ipc::IPCResult EarlyHintsParent::RecvEarlyHint(
+     const nsACString& aLinkHeader,
+     const OriginAttributes& aOriginAttributes) {
++  if (ShouldSuppressEarlyHintIpc(aOriginAttributes)) {
++    return IPC_OK();
++  }
+   if (aLinkHeader.IsEmpty()) {
+     return IPC_OK();
+   }

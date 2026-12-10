@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 789/790] layout/style + widget: anchor Stylo GeckoBindings dynamic-range media queries and Screen HDR capability reporting to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/GeckoBindings.cpp b/layout/style/GeckoBindings.cpp
+index 3000789..4000789
+--- a/layout/style/GeckoBindings.cpp
++++ b/layout/style/GeckoBindings.cpp
+@@ -56,4 +56,28 @@
+ #include "mozilla/GeckoBindings.h"
+ #include "nsPresContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++struct PrismDynamicRangeAnchor {
++  StyleDynamicRange display_range;
++  StyleDynamicRange video_range;
++};
++
++[[nodiscard]] bool ResolvePrismDynamicRangeAnchor(
++    PrismDynamicRangeAnchor& aOutAnchor) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      // Anchor both CSS dynamic-range and video-dynamic-range to Standard SDR
++      // so host EDR/HDR panel capabilities never diverge from the profile.
++      aOutAnchor.display_range = StyleDynamicRange::Standard;
++      aOutAnchor.video_range = StyleDynamicRange::Standard;
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1684,3 +1708,8 @@ StyleDynamicRange Gecko_MediaFeatures_GetDynamicRange(
+     const Document* aDocument) {
++  PrismDynamicRangeAnchor anchor{StyleDynamicRange::Standard,
++                                 StyleDynamicRange::Standard};
++  if (ResolvePrismDynamicRangeAnchor(anchor)) {
++    return anchor.display_range;
++  }
+   return ComputeDocumentDynamicRange(aDocument);
+ }
+@@ -1692,3 +1721,8 @@ StyleDynamicRange Gecko_MediaFeatures_GetVideoDynamicRange(
+     const Document* aDocument) {
++  PrismDynamicRangeAnchor anchor{StyleDynamicRange::Standard,
++                                 StyleDynamicRange::Standard};
++  if (ResolvePrismDynamicRangeAnchor(anchor)) {
++    return anchor.video_range;
++  }
+   return ComputeDocumentVideoDynamicRange(aDocument);
+ }
+diff --git a/widget/Screen.cpp b/widget/Screen.cpp
+index 3000889..4000889
+--- a/widget/Screen.cpp
++++ b/widget/Screen.cpp
+@@ -18,3 +18,17 @@
+ #include "mozilla/widget/Screen.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++constexpr int32_t kPrismStandardColorDepthBits = 24;
++
++[[nodiscard]] bool IsPrismScreenDynamicRangeAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::widget {
+@@ -94,2 +108,5 @@ bool Screen::GetIsHDR() const {
++  if (IsPrismScreenDynamicRangeAnchorActive()) {
++    return false;
++  }
+   return mIsHDR;
+ }
+@@ -102,2 +119,5 @@ int32_t Screen::GetColorDepth() const {
++  if (IsPrismScreenDynamicRangeAnchorActive()) {
++    return kPrismStandardColorDepthBits;
++  }
+   return mColorDepth;
+ }

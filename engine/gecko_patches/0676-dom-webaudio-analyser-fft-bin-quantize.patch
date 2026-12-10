@@ -1,0 +1,133 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 676/680] dom/media/webaudio: enforce deterministic FFT bin quantization in AnalyserNode frequency data under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/AnalyserNode.cpp b/dom/media/webaudio/AnalyserNode.cpp
+index 3000676..4000676
+--- a/dom/media/webaudio/AnalyserNode.cpp
++++ b/dom/media/webaudio/AnalyserNode.cpp
+@@ -18,4 +18,48 @@
+ #include "AnalyserNode.h"
+ #include "FFTBlock.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismAnalyserDbGrid = 16.0;
++constexpr double kPrismAnalyserSubnormalEps = 1.0e-30;
++
++[[nodiscard]] bool IsPrismDeterministicAnalyserActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismAnalyserDb(double aRawDb,
++                                            double aMinDb,
++                                            double aMaxDb) noexcept {
++  if (!std::isfinite(aRawDb) || aRawDb <= aMinDb) {
++    return static_cast<float>(aMinDb);
++  }
++  const double clamped = std::clamp(aRawDb, aMinDb, aMaxDb);
++  const double snapped =
++      std::nearbyint(clamped * kPrismAnalyserDbGrid) / kPrismAnalyserDbGrid;
++  const float out = static_cast<float>(std::clamp(snapped, aMinDb, aMaxDb));
++  return (std::fabs(out) <= kPrismAnalyserSubnormalEps) ? 0.0f : out;
++}
++
++[[nodiscard]] uint8_t QuantizePrismAnalyserByte(double aRawDb,
++                                                double aMinDb,
++                                                double aMaxDb) noexcept {
++  if (!std::isfinite(aRawDb) || aMaxDb <= aMinDb) {
++    return 0u;
++  }
++  const double snappedDb =
++      static_cast<double>(QuantizePrismAnalyserDb(aRawDb, aMinDb, aMaxDb));
++  const double normalized = (snappedDb - aMinDb) / (aMaxDb - aMinDb);
++  const double scaled = std::floor(std::clamp(normalized, 0.0, 1.0) * 255.0 + 0.5);
++  return static_cast<uint8_t>(std::clamp(scaled, 0.0, 255.0));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -262,7 +306,12 @@ void AnalyserNode::GetFloatFrequencyData(const Float32Array& aArray) {
+   aArray.ProcessFixedData([&](const Span<float>& aData) {
+     const size_t count = std::min(aData.Length(), mOutputBuffer.Length());
+     for (size_t i = 0; i < count; ++i) {
+-      aData[i] = ConvertToDecibels(mOutputBuffer[i]);
++      const double rawDb = static_cast<double>(ConvertToDecibels(mOutputBuffer[i]));
++      if (IsPrismDeterministicAnalyserActive()) {
++        aData[i] = QuantizePrismAnalyserDb(rawDb, mMinDecibels, mMaxDecibels);
++      } else {
++        aData[i] = static_cast<float>(rawDb);
++      }
+     }
+   });
+ }
+@@ -274,7 +323,13 @@ void AnalyserNode::GetByteFrequencyData(const Uint8Array& aArray) {
+   aArray.ProcessFixedData([&](const Span<uint8_t>& aData) {
+     const size_t count = std::min(aData.Length(), mOutputBuffer.Length());
+     for (size_t i = 0; i < count; ++i) {
+-      aData[i] = ConvertDecibelsToByte(ConvertToDecibels(mOutputBuffer[i]));
++      const double rawDb = static_cast<double>(ConvertToDecibels(mOutputBuffer[i]));
++      if (IsPrismDeterministicAnalyserActive()) {
++        aData[i] =
++            QuantizePrismAnalyserByte(rawDb, mMinDecibels, mMaxDecibels);
++      } else {
++        aData[i] = ConvertDecibelsToByte(static_cast<float>(rawDb));
++      }
+     }
+   });
+ }
+diff --git a/dom/media/webaudio/FFTBlock.cpp b/dom/media/webaudio/FFTBlock.cpp
+index 3000776..4000776
+--- a/dom/media/webaudio/FFTBlock.cpp
++++ b/dom/media/webaudio/FFTBlock.cpp
+@@ -16,4 +16,30 @@
+ #include "FFTBlock.h"
+ #include <cmath>
++#include <cstdint>
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++constexpr double kPrismFftBinGrid = 1.0e6;
++constexpr double kPrismFftSubnormalEps = 1.0e-30;
++
++[[nodiscard]] bool ShouldQuantizePrismFftBins() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizePrismFftComponent(float aValue) noexcept {
++  const double v = static_cast<double>(aValue);
++  if (!std::isfinite(v) || std::fabs(v) <= kPrismFftSubnormalEps) {
++    return 0.0f;
++  }
++  const double snapped = std::nearbyint(v * kPrismFftBinGrid) / kPrismFftBinGrid;
++  const float out = static_cast<float>(snapped);
++  return out == 0.0f ? 0.0f : out;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -112,3 +138,10 @@ void FFTBlock::PerformFFT(const float* aData) {
+   EnsureFFT();
+   AudioFFT::PerformFFT(mKissFFT, aData, mOutputBuffer.Elements());
++  if (ShouldQuantizePrismFftBins()) {
++    const uint32_t binCount = mFFTSize / 2 + 1;
++    for (uint32_t i = 0; i < binCount; ++i) {
++      mOutputBuffer[i].r = QuantizePrismFftComponent(mOutputBuffer[i].r);
++      mOutputBuffer[i].i = QuantizePrismFftComponent(mOutputBuffer[i].i);
++    }
++  }
+ }

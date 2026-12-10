@@ -1,0 +1,61 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 247/250] layout/style + layout/base: enforce CSS resolution and dppx media query profile display coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/MediaFeatures.cpp b/layout/style/MediaFeatures.cpp
+index 3000247..4000247
+--- a/layout/style/MediaFeatures.cpp
++++ b/layout/style/MediaFeatures.cpp
+@@ -32,4 +32,20 @@
+ #include "mozilla/MediaFeatures.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++float ResolvePrismResolutionDppxMediaQuery(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  double dpr = aProfile.dpr > 0.0 ? aProfile.dpr : 1.0;
++  if (dpr < 0.5) {
++    dpr = 0.5;
++  } else if (dpr > 4.0) {
++    dpr = 4.0;
++  }
++  return static_cast<float>(dpr);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -844,4 +860,7 @@ float Gecko_MediaFeatures_GetResolution(
+     const Document* aDocument) {
+   MOZ_ASSERT(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismResolutionDppxMediaQuery(*profile);
++  }
+   return GetResolutionInternal(aDocument);
+ }
+diff --git a/layout/base/nsPresContext.cpp b/layout/base/nsPresContext.cpp
+index 3000347..4000347
+--- a/layout/base/nsPresContext.cpp
++++ b/layout/base/nsPresContext.cpp
+@@ -42,4 +42,5 @@
+ #include "nsPresContext.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+@@ -1886,3 +1887,13 @@ float nsPresContext::GetDevicePixelRatioForMediaQuery() const {
+   MOZ_ASSERT(mDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    double dpr = profile->dpr > 0.0 ? profile->dpr : 1.0;
++    if (dpr < 0.5) {
++      dpr = 0.5;
++    } else if (dpr > 4.0) {
++      dpr = 4.0;
++    }
++    return static_cast<float>(dpr);
++  }
+   return GetDevicePixelRatioForMediaQueryInternal();
+ }

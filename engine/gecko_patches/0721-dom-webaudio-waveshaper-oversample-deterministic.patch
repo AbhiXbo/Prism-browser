@@ -1,0 +1,128 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 721/725] dom/media/webaudio: enforce deterministic float32 curve evaluation and 2x/4x oversample resampler tier in WaveShaperNode under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/WebAudioUtils.cpp b/dom/media/webaudio/WebAudioUtils.cpp
+index 3000721..4000721
+--- a/dom/media/webaudio/WebAudioUtils.cpp
++++ b/dom/media/webaudio/WebAudioUtils.cpp
+@@ -24,4 +24,36 @@
+ #include "WebAudioUtils.h"
+ #include "mozilla/FloatingPoint.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismWaveShaperMinNormal = 1.17549435e-38f;
++constexpr float kPrismWaveShaperQuantum = 1.0f / 8388608.0f;
++
++[[nodiscard]] bool IsPrismWaveShaperCurveAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float CanonicalizePrismCurveFloat32(float aValue) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aValue, -1.0f, 1.0f);
++  if (std::fabs(clamped) < kPrismWaveShaperMinNormal) {
++    return 0.0f;
++  }
++  const float quantized =
++      std::nearbyintf(clamped / kPrismWaveShaperQuantum) *
++      kPrismWaveShaperQuantum;
++  return (quantized == 0.0f) ? 0.0f : quantized;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom::WebAudioUtils {
+@@ -188,12 +220,21 @@ float EvaluateWaveShaperCurveFloat32(const float* aCurve,
+   const float v = 0.5f * (aInput + 1.0f) * static_cast<float>(aCurveLength - 1);
+   if (v <= 0.0f) {
+-    return aCurve[0];
++    const float low = aCurve[0];
++    return IsPrismWaveShaperCurveAnchorActive()
++               ? CanonicalizePrismCurveFloat32(low)
++               : low;
+   }
+   const uint32_t maxIndex = aCurveLength - 1;
+   if (v >= static_cast<float>(maxIndex)) {
+-    return aCurve[maxIndex];
++    const float high = aCurve[maxIndex];
++    return IsPrismWaveShaperCurveAnchorActive()
++               ? CanonicalizePrismCurveFloat32(high)
++               : high;
+   }
+   const uint32_t k = static_cast<uint32_t>(v);
+   const float f = v - static_cast<float>(k);
+-  return aCurve[k] + f * (aCurve[k + 1] - aCurve[k]);
++  const float interpolated = aCurve[k] + f * (aCurve[k + 1] - aCurve[k]);
++  return IsPrismWaveShaperCurveAnchorActive()
++             ? CanonicalizePrismCurveFloat32(interpolated)
++             : interpolated;
+ }
+diff --git a/dom/media/webaudio/WaveShaperNode.cpp b/dom/media/webaudio/WaveShaperNode.cpp
+index 3000821..4000821
+--- a/dom/media/webaudio/WaveShaperNode.cpp
++++ b/dom/media/webaudio/WaveShaperNode.cpp
+@@ -26,4 +26,35 @@
+ #include "WaveShaperNode.h"
+ #include "WebAudioUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr int kPrismWaveShaperCanonicalResamplerQuality = 4;
++constexpr float kPrismWaveShaperFlushThreshold = 1.17549435e-38f;
++
++[[nodiscard]] bool IsPrismOversampleAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void NormalizePrismWaveShaperCurveBuffer(float* aCurve,
++                                         uint32_t aLength) noexcept {
++  for (uint32_t i = 0; i < aLength; ++i) {
++    float sample = aCurve[i];
++    if (!std::isfinite(sample) || std::fabs(sample) < kPrismWaveShaperFlushThreshold) {
++      aCurve[i] = 0.0f;
++    } else {
++      const float clamped = std::clamp(sample, -1.0f, 1.0f);
++      aCurve[i] = (clamped == 0.0f) ? 0.0f : clamped;
++    }
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -396,8 +427,14 @@ void WaveShaperNodeEngine::UpdateResamplerState(uint32_t aChannels,
+   if (aType == OverSampleType::None) {
+     mResampler = nullptr;
+     return;
+   }
+-  const int quality = SPEEX_RESAMPLER_QUALITY_MIN;
++  const int quality = IsPrismOversampleAnchorActive()
++                          ? kPrismWaveShaperCanonicalResamplerQuality
++                          : SPEEX_RESAMPLER_QUALITY_MIN;
++  if (IsPrismOversampleAnchorActive() && !mCurve.IsEmpty()) {
++    NormalizePrismWaveShaperCurveBuffer(mCurve.Elements(), mCurve.Length());
++  }
++  const uint32_t factor = (aType == OverSampleType::_4x) ? 4u : 2u;
+   mResampler = speex_resampler_init(
+-      aChannels, mSampleRate, mSampleRate * OverSampleFactor(aType), quality, nullptr);
++      aChannels, mSampleRate, mSampleRate * factor, quality, nullptr);
+ }

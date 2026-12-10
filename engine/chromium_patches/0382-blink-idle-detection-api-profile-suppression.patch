@@ -1,0 +1,72 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 382/385] blink/idle: suppress IdleDetector state getters and IdleManager monitor binding per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/idle/idle_detector.cc b/third_party/blink/renderer/modules/idle/idle_detector.cc
+index a0002e2..b0002e2
+--- a/third_party/blink/renderer/modules/idle/idle_detector.cc
++++ b/third_party/blink/renderer/modules/idle/idle_detector.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/modules/idle/idle_detector.h"
+ #include "third_party/blink/renderer/modules/idle/idle_manager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -186,12 +187,26 @@ std::optional<V8UserIdleState> IdleDetector::userState() const {
+   if (!state_) {
+     return std::nullopt;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Keep userState fixed to active so OS input-idle transitions
++      // cannot correlate user presence across isolated profiles.
++      return V8UserIdleState(V8UserIdleState::Enum::kActive);
++    }
++  }
+   return V8UserIdleState(state_->user);
+ }
+ 
+ std::optional<V8ScreenIdleState> IdleDetector::screenState() const {
+   if (!state_) {
+     return std::nullopt;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Keep screenState fixed to unlocked so host screen-lock timing
++      // is not observable through the Idle Detection API.
++      return V8ScreenIdleState(V8ScreenIdleState::Enum::kUnlocked);
++    }
++  }
+   return V8ScreenIdleState(state_->screen);
+ }
+diff --git a/third_party/blink/renderer/modules/idle/idle_manager.cc b/third_party/blink/renderer/modules/idle/idle_manager.cc
+index a0002e3..b0002e3
+--- a/third_party/blink/renderer/modules/idle/idle_manager.cc
++++ b/third_party/blink/renderer/modules/idle/idle_manager.cc
+@@ -14,4 +14,5 @@
+ #include "third_party/blink/renderer/modules/idle/idle_manager.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -52,8 +53,20 @@ void IdleManager::AddMonitor(
+     mojo::PendingRemote<mojom::blink::IdleMonitor> monitor,
+     mojom::blink::IdleManager::AddMonitorCallback callback) {
+   if (!GetSupplementable()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Suppress live Mojo idle monitor subscription and return a
++      // synthetic active/unlocked state to isolate host idle signals.
++      auto synthetic_state = mojom::blink::IdleState::New(
++          mojom::blink::UserIdleState::kActive,
++          mojom::blink::ScreenIdleState::kUnlocked);
++      std::move(callback).Run(mojom::blink::IdleManagerError::kSuccess,
++                              std::move(synthetic_state));
++      return;
++    }
++  }
+   EnsureServiceConnection();
+   idle_service_->AddMonitor(std::move(monitor), std::move(callback));
+ }

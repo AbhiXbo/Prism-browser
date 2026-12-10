@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 221/225] dom/canvas: enforce WebGL2 readPixels deterministic subpixel coherence across framebuffer targets
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000221..4000221
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -42,4 +42,46 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLFramebuffer.h"
++#include "nsIPrincipal.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++#include <cstdint>
++#include <span>
++#include <string_view>
++
++namespace {
++
++void ApplyPrismWebGL2SubpixelCoherence(
++    const prism::PrismRuntimeProfile& aProfile, std::string_view aOrigin,
++    uint8_t* aPixels, uint32_t aWidth, uint32_t aHeight,
++    size_t aRowStrideBytes, bool aIsOffscreen) noexcept {
++  if (!aPixels || aWidth == 0 || aHeight == 0 || aProfile.canvas_seed == 0) {
++    return;
++  }
++  const size_t stride =
++      aRowStrideBytes >= static_cast<size_t>(aWidth) * 4u
++          ? aRowStrideBytes
++          : static_cast<size_t>(aWidth) * 4u;
++  const size_t totalBytes = stride * static_cast<size_t>(aHeight);
++  const uint64_t webglSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, prism::seed_domain::kWebGL, 221u);
++  prism::canvas::FarbleConfig cfg;
++  cfg.sample_period = 64u;
++  cfg.skip_pure_black_and_white = true;
++  prism::canvas::CanvasFarbler farbler(cfg);
++  prism::canvas::MutablePixelBufferView view{
++      std::span<uint8_t>(aPixels, totalBytes),
++      aWidth,
++      aHeight,
++      stride,
++  };
++  const auto surface = aIsOffscreen
++                           ? prism::canvas::CanvasSurface::kOffscreenCanvas
++                           : prism::canvas::CanvasSurface::kMainThreadCanvas;
++  (void)farbler.FarbleInPlace(view, webglSeed, aOrigin, surface);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -4012,5 +4054,28 @@ void ClientWebGLContext::ReadPixels(
+     const dom::ArrayBufferViewOrSharedArrayBufferView& aPixels,
+     GLuint aDstOffset, ErrorResult& aRv) {
+   ReadPixelsInternal(aX, aY, aWidth, aHeight, aFormat, aType, aPixels,
+                      aDstOffset, aRv);
++  if (aRv.Failed() || aWidth <= 0 || aHeight <= 0) {
++    return;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->canvas_seed != 0 &&
++      aFormat == LOCAL_GL_RGBA && aType == LOCAL_GL_UNSIGNED_BYTE) {
++    const uint32_t w = static_cast<uint32_t>(aWidth);
++    const uint32_t h = static_cast<uint32_t>(aHeight);
++    const size_t rowStride = ComputePackRowStrideBytes(w, 4u);
++    const size_t byteLen = rowStride * static_cast<size_t>(h);
++    if (uint8_t* dst = ExtractWritablePixelBytes(aPixels, aDstOffset, byteLen)) {
++      nsAutoCString originUtf8;
++      if (nsIPrincipal* principal = GetPrincipal()) {
++        principal->GetOrigin(originUtf8);
++      }
++      const std::string_view originView(originUtf8.BeginReading(),
++                                        originUtf8.Length());
++      ApplyPrismWebGL2SubpixelCoherence(*profile, originView, dst, w, h,
++                                        rowStride, IsOffscreenCanvasContext());
++    }
++  }
+ }
+diff --git a/dom/canvas/WebGLContextGL.cpp b/dom/canvas/WebGLContextGL.cpp
+index 3000321..4000321
+--- a/dom/canvas/WebGLContextGL.cpp
++++ b/dom/canvas/WebGLContextGL.cpp
+@@ -28,4 +28,6 @@
+ #include "WebGLContext.h"
+ #include "WebGLFramebuffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace mozilla {
+@@ -1640,5 +1642,12 @@ size_t WebGLContext::ComputePackRowStrideBytes(uint32_t aWidth,
+                                                uint32_t aBytesPerPixel) const {
+   const size_t rawRow =
+       static_cast<size_t>(aWidth) * static_cast<size_t>(aBytesPerPixel);
++  if (prism::PrismProfileLoader::GetActive()) {
++    const size_t align =
++        std::clamp<size_t>(static_cast<size_t>(mPixelStore_PackAlignment), 1u,
++                           8u);
++    return ((rawRow + align - 1u) / align) * align;
++  }
+   return ComputePackRowStrideBytesInternal(aWidth, aBytesPerPixel);
+ }

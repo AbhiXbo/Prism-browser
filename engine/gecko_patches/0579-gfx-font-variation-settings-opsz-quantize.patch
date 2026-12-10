@@ -1,0 +1,113 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 579/580] gfx/thebes: quantize variable font opsz and wght axis coordinates and subpixel glyph advances under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxHarfBuzzShaper.cpp b/gfx/thebes/gfxHarfBuzzShaper.cpp
+index 3000579..4000579
+--- a/gfx/thebes/gfxHarfBuzzShaper.cpp
++++ b/gfx/thebes/gfxHarfBuzzShaper.cpp
+@@ -26,4 +26,42 @@
+ #include "gfxHarfBuzzShaper.h"
+ #include "gfxFontConstants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr int32_t kPrismGlyphAdvanceSubpixelQuantum = 64;
++constexpr uint32_t kAxisTagOpsz = 0x6f70737au;  // 'opsz'
++constexpr uint32_t kAxisTagWght = 0x77676874u;  // 'wght'
++
++[[nodiscard]] bool IsPrismVarFontAdvanceQuantizeActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] int32_t QuantizePrismVarGlyphAdvance(int32_t aRawAdvance) noexcept {
++  const int32_t quantum = kPrismGlyphAdvanceSubpixelQuantum;
++  const int32_t half = quantum / 2;
++  if (aRawAdvance >= 0) {
++    return ((aRawAdvance + half) / quantum) * quantum;
++  }
++  return -(((-aRawAdvance + half) / quantum) * quantum);
++}
++
++[[nodiscard]] bool HasOpticalOrWeightVariation(
++    const nsTArray<gfxFontVariation>& aVariations) noexcept {
++  for (const auto& var : aVariations) {
++    if (var.mTag == kAxisTagOpsz || var.mTag == kAxisTagWght) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1612,2 +1650,6 @@ nsresult gfxHarfBuzzShaper::SetGlyphsFromRun(
+   int32_t glyphAdvance = ComputeFixedAdvance(glyphPos[i].x_advance);
++  if (IsPrismVarFontAdvanceQuantizeActive() &&
++      HasOpticalOrWeightVariation(mFont->GetStyle()->variationSettings)) {
++    glyphAdvance = QuantizePrismVarGlyphAdvance(glyphAdvance);
++  }
+   aShapedText->SetGlyphAdvance(glyphIndex, glyphAdvance);
+diff --git a/gfx/thebes/gfxFontVariations.cpp b/gfx/thebes/gfxFontVariations.cpp
+index 3000679..4000679
+--- a/gfx/thebes/gfxFontVariations.cpp
++++ b/gfx/thebes/gfxFontVariations.cpp
+@@ -20,4 +20,32 @@
+ #include "gfxFontVariations.h"
+ #include "gfxFontUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismTagOpsz = 0x6f70737au;  // 'opsz'
++constexpr uint32_t kPrismTagWght = 0x77676874u;  // 'wght'
++
++[[nodiscard]] bool IsPrismVarAxisQuantizeActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizeOpszAxis(float aValue) noexcept {
++  const float clamped = std::clamp(aValue, 6.0f, 144.0f);
++  return std::round(clamped * 4.0f) * 0.25f;
++}
++
++[[nodiscard]] float QuantizeWghtAxis(float aValue) noexcept {
++  const float clamped = std::clamp(aValue, 100.0f, 900.0f);
++  return std::round(clamped);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -84,4 +112,16 @@ void gfxFontVariation::CanonicalizeOpticalWeightAxes(
+   if (aVariations.IsEmpty()) {
+     return;
+   }
++  if (IsPrismVarAxisQuantizeActive()) {
++    for (auto& var : aVariations) {
++      if (!std::isfinite(var.mValue)) {
++        continue;
++      }
++      if (var.mTag == kPrismTagOpsz) {
++        var.mValue = QuantizeOpszAxis(var.mValue);
++      } else if (var.mTag == kPrismTagWght) {
++        var.mValue = QuantizeWghtAxis(var.mValue);
++      }
++    }
++  }
+ }

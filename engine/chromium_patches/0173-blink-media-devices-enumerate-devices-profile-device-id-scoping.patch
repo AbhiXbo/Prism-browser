@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 173/175] blink/mediastream+content: enforce MediaDevices::enumerateDevices deterministic per-profile deviceId scoping
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+index a00014e..b00014e 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -34,7 +34,10 @@
+ #include "third_party/blink/renderer/modules/mediastream/media_devices.h"
+ #include "third_party/blink/renderer/modules/mediastream/media_device_info.h"
+ #include "prism/media/prism_media_devices.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdio>
++#include <functional>
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -586,11 +591,36 @@ void MediaDevices::DevicesEnumerated(
+     MediaDeviceInfoVector media_devices;
+     media_devices.ReserveInitialCapacity(
+         static_cast<wtf_size_t>(synthesized.size()));
++    const std::string& scope_id = !profile->profile_id.empty()
++                                      ? profile->profile_id
++                                      : profile->anchor_id;
++    std::size_t slot_index = 0;
+     for (const auto& entry : synthesized) {
++      std::string scoped_device_id = entry.device_id;
++      if (!scoped_device_id.empty() && scoped_device_id != "default" &&
++          scoped_device_id != "communications") {
++        const std::uint64_t slot_hash = static_cast<std::uint64_t>(
++            std::hash<std::string>{}(scope_id + "|" + origin_utf8 + "|" +
++                                     scoped_device_id + "|" +
++                                     std::to_string(slot_index)));
++        const std::uint64_t hi = prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->canvas_seed, 0x4D45444941444556ULL, slot_hash);
++        const std::uint64_t lo = prism::PrismProfileLoader::DeriveSubsystemSeed(
++            hi, 0x4445564943454944ULL,
++            static_cast<std::uint64_t>(entry.kind));
++        char id_buf[65];
++        std::snprintf(id_buf, sizeof(id_buf), "%016llx%016llx%016llx%016llx",
++                      static_cast<unsigned long long>(hi),
++                      static_cast<unsigned long long>(lo),
++                      static_cast<unsigned long long>(hi ^ slot_hash),
++                      static_cast<unsigned long long>(lo ^ (slot_index + 1u)));
++        scoped_device_id.assign(id_buf, 64);
++      }
+       media_devices.push_back(MakeGarbageCollected<MediaDeviceInfo>(
+-          String::FromUTF8(entry.device_id), String::FromUTF8(entry.label),
++          String::FromUTF8(scoped_device_id), String::FromUTF8(entry.label),
+           String::FromUTF8(entry.group_id),
+           MapPrismKindToBlinkType(entry.kind)));
++      ++slot_index;
+     }
+     resolver->Resolve(media_devices);
+     return;
+diff --git a/content/browser/renderer_host/media/media_devices_manager.cc b/content/browser/renderer_host/media/media_devices_manager.cc
+index a00014f..b00014f 100644
+--- a/content/browser/renderer_host/media/media_devices_manager.cc
++++ b/content/browser/renderer_host/media/media_devices_manager.cc
+@@ -26,5 +26,9 @@
+ #include "content/browser/renderer_host/media/media_devices_manager.h"
+ #include "content/browser/media/media_devices_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdio>
++#include <functional>
++#include <string>
+ 
+ namespace content {
+ 
+@@ -1140,10 +1144,28 @@ blink::WebMediaDeviceInfoArray MediaDevicesManager::TranslateDeviceInfos(
+     const MediaDeviceSaltAndOrigin& salt_and_origin,
+     const blink::WebMediaDeviceInfoArray& device_infos) {
+   DCHECK_CURRENTLY_ON(BrowserThread::IO);
++  MediaDeviceSaltAndOrigin scoped_salt_and_origin = salt_and_origin;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string& scope_id = !profile->profile_id.empty()
++                                      ? profile->profile_id
++                                      : profile->anchor_id;
++    const std::uint64_t scope_hash = static_cast<std::uint64_t>(
++        std::hash<std::string>{}(
++            scope_id + "|" + salt_and_origin.origin().Serialize()));
++    const std::uint64_t derived_salt =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->canvas_seed, 0x4D45444941444556ULL, scope_hash);
++    char salt_buf[36];
++    std::snprintf(salt_buf, sizeof(salt_buf), "prism_md:%016llx",
++                  static_cast<unsigned long long>(derived_salt));
++    scoped_salt_and_origin = MediaDeviceSaltAndOrigin(
++        std::string(salt_buf), salt_and_origin.origin(),
++        salt_and_origin.group_id_salt());
++  }
+   blink::WebMediaDeviceInfoArray result;
+   for (const auto& device_info : device_infos) {
+     result.push_back(TranslateMediaDeviceInfo(
+-        has_permission, salt_and_origin, device_info));
++        has_permission, scoped_salt_and_origin, device_info));
+   }
+   return result;
+ }

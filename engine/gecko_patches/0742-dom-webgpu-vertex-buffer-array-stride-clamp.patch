@@ -1,0 +1,124 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 742/745] dom/webgpu: clamp maxVertexBufferArrayStride and RenderPipeline vertex buffer layout stride validation to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/SupportedLimits.cpp b/dom/webgpu/SupportedLimits.cpp
+index 3000742..4000742
+--- a/dom/webgpu/SupportedLimits.cpp
++++ b/dom/webgpu/SupportedLimits.cpp
+@@ -22,4 +22,40 @@
+ #include "SupportedLimits.h"
+ #include "mozilla/dom/WebGPUBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismCanonicalMaxVertexBufferArrayStride = 2048u;
++constexpr uint32_t kPrismCanonicalMaxVertexBuffers = 8u;
++constexpr uint32_t kPrismMinAllowedVertexBufferStride = 256u;
++
++[[nodiscard]] bool IsPrismWebGpuVertexStrideClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ClampPrismVertexBufferArrayStride(
++    uint32_t aReportedStride) noexcept {
++  const uint32_t safeReported =
++      std::max(aReportedStride, kPrismMinAllowedVertexBufferStride);
++  if (!IsPrismWebGpuVertexStrideClampActive()) {
++    return safeReported;
++  }
++  return std::min(safeReported, kPrismCanonicalMaxVertexBufferArrayStride);
++}
++
++[[nodiscard]] uint32_t ClampPrismVertexBuffersLimit(
++    uint32_t aReportedCount) noexcept {
++  if (!IsPrismWebGpuVertexStrideClampActive()) {
++    return aReportedCount;
++  }
++  return std::min(aReportedCount, kPrismCanonicalMaxVertexBuffers);
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -232,6 +268,7 @@ uint32_t SupportedLimits::MaxVertexBuffers() const {
+-  return mLimits.max_vertex_buffers;
++  return ClampPrismVertexBuffersLimit(mLimits.max_vertex_buffers);
+ }
+ 
+ uint32_t SupportedLimits::MaxVertexBufferArrayStride() const {
+-  return mLimits.max_vertex_buffer_array_stride;
++  return ClampPrismVertexBufferArrayStride(
++      mLimits.max_vertex_buffer_array_stride);
+ }
+diff --git a/dom/webgpu/RenderPipeline.cpp b/dom/webgpu/RenderPipeline.cpp
+index 3000842..4000842
+--- a/dom/webgpu/RenderPipeline.cpp
++++ b/dom/webgpu/RenderPipeline.cpp
+@@ -18,4 +18,45 @@
+ #include "RenderPipeline.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismRenderPipelineMaxVertexStride = 2048ULL;
++constexpr uint64_t kPrismRenderPipelineStrideAlignment = 4ULL;
++constexpr uint32_t kPrismRenderPipelineMaxVertexBuffers = 8u;
++
++[[nodiscard]] bool IsPrismRenderPipelineStrideClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool ValidatePrismVertexBufferLayoutStride(
++    uint64_t aArrayStride,
++    uint64_t aMaxAttributeEndOffset,
++    uint32_t aBufferSlotCount,
++    uint32_t aReportedMaxStride) noexcept {
++  if ((aArrayStride % kPrismRenderPipelineStrideAlignment) != 0ULL) {
++    return false;
++  }
++  const uint64_t effectiveMaxStride =
++      IsPrismRenderPipelineStrideClampActive()
++          ? std::min<uint64_t>(aReportedMaxStride,
++                               kPrismRenderPipelineMaxVertexStride)
++          : static_cast<uint64_t>(aReportedMaxStride);
++  if (aArrayStride > effectiveMaxStride) {
++    return false;
++  }
++  if (IsPrismRenderPipelineStrideClampActive() &&
++      aBufferSlotCount > kPrismRenderPipelineMaxVertexBuffers) {
++    return false;
++  }
++  return aArrayStride == 0ULL || aMaxAttributeEndOffset <= aArrayStride;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -164,7 +205,11 @@ bool RenderPipeline::ValidateVertexBufferLayout(
+     uint64_t aArrayStride,
+     uint64_t aMaxAttributeEndOffset,
+     uint32_t aBufferSlotCount,
+     uint32_t aMaxVertexBufferArrayStride) const {
+-  return (aArrayStride % 4ULL) == 0ULL &&
+-         aArrayStride <= aMaxVertexBufferArrayStride;
++  if (!ValidatePrismVertexBufferLayoutStride(
++          aArrayStride, aMaxAttributeEndOffset, aBufferSlotCount,
++          aMaxVertexBufferArrayStride)) {
++    return false;
++  }
++  return true;
+ }

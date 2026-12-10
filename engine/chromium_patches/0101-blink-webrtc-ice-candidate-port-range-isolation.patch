@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 101/105] blink/webrtc: isolate WebRTC ICE candidate UDP/TCP ephemeral port range per active Prism profile and policy
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/p2p/port_allocator.cc b/third_party/blink/renderer/platform/p2p/port_allocator.cc
+index a0000bd..b0000bd 100644
+--- a/third_party/blink/renderer/platform/p2p/port_allocator.cc
++++ b/third_party/blink/renderer/platform/p2p/port_allocator.cc
+@@ -14,5 +14,8 @@
+ #include "third_party/blink/renderer/platform/p2p/port_allocator.h"
+ #include "base/check.h"
+ #include "third_party/blink/renderer/platform/p2p/socket_dispatcher.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <functional>
+ 
+ namespace blink {
+@@ -48,6 +51,28 @@ void P2PPortAllocator::Initialize() {
+   if (config_.enable_nonproxied_udp) {
+     flags &= ~cricket::PORTALLOCATOR_DISABLE_UDP;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->webrtc_policy_enum ==
++            prism::WebRtcPolicy::kDisableNonProxiedUdp ||
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kProxyOnly ||
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++      flags |= cricket::PORTALLOCATOR_DISABLE_UDP;
++      flags |= cricket::PORTALLOCATOR_DISABLE_ADAPTER_ENUMERATION;
++      SetPortRange(0, 0);
++    } else {
++      constexpr uint16_t kEphemeralBase = 49152;
++      constexpr uint16_t kBucketCount = 64;
++      constexpr uint16_t kBucketSpan = 240;
++      const std::uint64_t id_hash =
++          std::hash<std::string>{}(profile->profile_id);
++      const std::uint64_t seed =
++          (profile->canvas_seed != 0) ? profile->canvas_seed : id_hash;
++      const uint16_t bucket = static_cast<uint16_t>(seed % kBucketCount);
++      const uint16_t min_port = kEphemeralBase + bucket * kBucketSpan;
++      const uint16_t max_port = min_port + kBucketSpan - 1;
++      SetPortRange(min_port, max_port);
++    }
++  }
+   set_flags(flags);
+   BasicPortAllocator::Initialize();
+ }
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+index a0000be..b0000be 100644
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+@@ -52,4 +52,5 @@
+ #include "third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h"
+ #include "third_party/blink/renderer/platform/p2p/port_allocator.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -788,6 +789,16 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+   config.enable_multiple_routes = !force_default_address_only;
+   config.enable_nonproxied_udp = !disable_non_proxied_udp;
+   config.enable_default_local_candidate = !force_default_address_only;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    config.enable_multiple_routes = false;
++    if (profile->webrtc_policy_enum ==
++            prism::WebRtcPolicy::kDisableNonProxiedUdp ||
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kProxyOnly ||
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++      config.enable_nonproxied_udp = false;
++      config.enable_default_local_candidate = false;
++    }
++  }
+   return std::make_unique<P2PPortAllocator>(
+       p2p_socket_dispatcher_, network_manager, socket_factory, config);
+ }

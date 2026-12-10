@@ -1,0 +1,67 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 106/110] blink/webgl2: align WebGL2 vertex array object attribute and element index limits with active Prism GPU profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a0000c6..b0000c6 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -40,4 +40,5 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+@@ -2040,7 +2041,27 @@ ScriptValue WebGL2RenderingContextBase::getParameter(ScriptState* script_state,
+       case GL_MAX_TRANSFORM_FEEDBACK_BUFFERS: {
+         const GLint buffers = 4;
+         return WebGLAny(script_state, buffers);
+       }
++      case GL_MAX_VERTEX_ATTRIBS: {
++        const GLint attribs = 16;
++        return WebGLAny(script_state, attribs);
++      }
++      case GL_MAX_VERTEX_ATTRIB_BINDINGS: {
++        const GLint bindings = 16;
++        return WebGLAny(script_state, bindings);
++      }
++      case GL_MAX_ELEMENTS_VERTICES: {
++        const GLint vertices = (is_mobile || is_macos) ? 1048576 : 2147483647;
++        return WebGLAny(script_state, vertices);
++      }
++      case GL_MAX_ELEMENTS_INDICES: {
++        const GLint indices = (is_mobile || is_macos) ? 1048576 : 2147483647;
++        return WebGLAny(script_state, indices);
++      }
++      case GL_MAX_ELEMENT_INDEX: {
++        const int64_t max_index = 0xFFFFFFFFLL;
++        return WebGLAny(script_state, max_index);
++      }
+       default:
+         break;
+     }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_vertex_array_object_base.cc b/third_party/blink/renderer/modules/webgl/webgl_vertex_array_object_base.cc
+index a0000c7..b0000c7 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_vertex_array_object_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_vertex_array_object_base.cc
+@@ -12,4 +12,6 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_vertex_array_object_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -34,6 +36,13 @@ WebGLVertexArrayObjectBase::WebGLVertexArrayObjectBase(
+   switch (type_) {
+     case kVaoTypeDefault:
+       break;
++    case kVaoTypeUser:
++      if (prism::PrismProfileLoader::GetActive()) {
++        constexpr wtf_size_t kProfileMaxVertexAttribs = 16u;
++        max_vertex_attribs =
++            std::min(max_vertex_attribs, kProfileMaxVertexAttribs);
++      }
++      break;
+     default:
+       break;
+   }

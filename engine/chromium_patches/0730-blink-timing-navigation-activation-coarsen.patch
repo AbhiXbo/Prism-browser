@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 730/730] blink/timing: coarsen prerender activationStart across Document::ActivateForPrerendering and navigation timing JSON serialization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/performance_navigation_timing.cc b/third_party/blink/renderer/core/timing/performance_navigation_timing.cc
+index a00072e..b00072e
+--- a/third_party/blink/renderer/core/timing/performance_navigation_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_navigation_timing.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/core/timing/performance_navigation_timing.h"
+ #include "third_party/blink/renderer/core/loader/document_load_timing.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -392,6 +395,25 @@ void PerformanceNavigationTiming::BuildJSONValue(
+   builder.AddString("type", type());
+   builder.AddNumber("redirectCount", redirectCount());
+   builder.AddNumber("criticalCHRestart", criticalCHRestart(script_state));
+-  builder.AddNumber("activationStart", activationStart());
++  DOMHighResTimeStamp activation_start_ms = activationStart();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Guarantee toJSON() emits the exact 5 ms RFP-coarsened prerender
++      // activationStart value and remains monotonic with navigation start.
++      constexpr double kPrerenderActivationQuantumMs = 5.0;
++      if (!std::isfinite(activation_start_ms) || activation_start_ms <= 0.0) {
++        activation_start_ms = 0.0;
++      } else {
++        activation_start_ms =
++            std::floor(activation_start_ms / kPrerenderActivationQuantumMs) *
++            kPrerenderActivationQuantumMs;
++      }
++      const DOMHighResTimeStamp dom_interactive_ms = domInteractive();
++      if (std::isfinite(dom_interactive_ms) && dom_interactive_ms > 0.0) {
++        activation_start_ms = std::min(activation_start_ms, dom_interactive_ms);
++      }
++    }
++  }
++  builder.AddNumber("activationStart", activation_start_ms);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index a00072f..b00072f
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -42,4 +42,7 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/loader/document_load_timing.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -8912,8 +8915,32 @@ void Document::ActivateForPrerendering(
+     const DocumentActivationParams& params) {
+   DCHECK(is_prerendering_);
+   is_prerendering_ = false;
++  base::TimeTicks effective_activation_start = params.activation_start;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && Loader() &&
++        !effective_activation_start.is_null()) {
++      // Snap the prerender activation timestamp onto a 5 ms RFP boundary
++      // before recording in DocumentLoadTiming or firing prerenderingchange
++      // so activationStart cannot leak sub-millisecond speculation timing.
++      constexpr double kPrerenderActivationQuantumMs = 5.0;
++      const base::TimeTicks nav_start =
++          Loader()->GetTiming().NavigationStart();
++      if (!nav_start.is_null()) {
++        const double delta_ms =
++            (effective_activation_start - nav_start).InMillisecondsF();
++        if (std::isfinite(delta_ms) && delta_ms > 0.0) {
++          const double q_ms =
++              std::floor(delta_ms / kPrerenderActivationQuantumMs) *
++              kPrerenderActivationQuantumMs;
++          effective_activation_start = nav_start + base::Milliseconds(q_ms);
++        } else {
++          effective_activation_start = nav_start;
++        }
++      }
++    }
++  }
+   if (Loader()) {
+-    Loader()->GetTiming().SetActivationStart(params.activation_start);
++    Loader()->GetTiming().SetActivationStart(effective_activation_start);
+   }
+   DispatchEvent(*Event::Create(event_type_names::kPrerenderingchange));
+ }

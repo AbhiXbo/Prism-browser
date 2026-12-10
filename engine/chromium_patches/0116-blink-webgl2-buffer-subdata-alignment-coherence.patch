@@ -1,0 +1,88 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 116/120] blink/webgl2: enforce coherent bufferSubData and getBufferSubData alignment and max buffer bounds per active Prism GPU profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a0000db..b0000db 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -520,6 +520,26 @@ void WebGL2RenderingContextBase::bufferSubData(
+   if (isContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile_or_macos =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const int64_t kMaxProfileBufferBytes =
++        is_mobile_or_macos ? 268435456LL : 536870912LL;
++    if (dst_byte_offset < 0 || dst_byte_offset > kMaxProfileBufferBytes ||
++        (target == GL_UNIFORM_BUFFER && (dst_byte_offset % 4) != 0)) {
++      SynthesizeGLError(
++          GL_INVALID_VALUE, "bufferSubData",
++          "offset or alignment out of bounds for active Prism GPU profile");
++      return;
++    }
++    if (length < 0 || length > kMaxProfileBufferBytes) {
++      SynthesizeGLError(GL_INVALID_VALUE, "bufferSubData",
++                        "length out of bounds for active Prism GPU profile");
++      return;
++    }
++  }
+   if (!ValidateValueFitNonNegativeInt32("bufferSubData", "srcOffset",
+                                         src_offset)) {
+     return;
+@@ -568,6 +588,21 @@ void WebGL2RenderingContextBase::getBufferSubData(
+   if (isContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile_or_macos =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const int64_t kMaxProfileReadbackBytes =
++        is_mobile_or_macos ? 268435456LL : 536870912LL;
++    if (src_byte_offset < 0 || src_byte_offset > kMaxProfileReadbackBytes ||
++        length < 0 || length > kMaxProfileReadbackBytes) {
++      SynthesizeGLError(
++          GL_INVALID_VALUE, "getBufferSubData",
++          "range out of bounds for active Prism GPU profile");
++      return;
++    }
++  }
+   if (!ValidateBufferTarget("getBufferSubData", target)) {
+     return;
+   }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a0000dc..b0000dc 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -24,4 +24,5 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_buffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -1910,6 +1911,20 @@ void WebGLRenderingContextBase::BufferDataImpl(GLenum target,
+   if (isContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile_or_macos =
++        profile->os_family_enum == prism::OsFamily::kMacOS ||
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const int64_t kMaxProfileBufferBytes =
++        is_mobile_or_macos ? 268435456LL : 536870912LL;
++    if (size > kMaxProfileBufferBytes) {
++      SynthesizeGLError(
++          GL_OUT_OF_MEMORY, "bufferData",
++          "buffer allocation exceeds active Prism GPU profile ceiling");
++      return;
++    }
++  }
+   WebGLBuffer* buffer = ValidateBufferDataTarget("bufferData", target);
+   if (!buffer) {
+     return;

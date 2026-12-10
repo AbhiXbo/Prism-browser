@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 384/385] blink/peripheral: guard Web Serial, WebHID, and WebUSB hot-plug and enumeration callbacks per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/serial/serial.cc b/third_party/blink/renderer/modules/serial/serial.cc
+index a0002e6..b0002e6
+--- a/third_party/blink/renderer/modules/serial/serial.cc
++++ b/third_party/blink/renderer/modules/serial/serial.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/modules/serial/serial.h"
+ #include "third_party/blink/renderer/modules/serial/serial_port.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -248,10 +249,28 @@ void Serial::OnPortConnectedStateChanged(
+     const base::UnguessableToken& token,
+     bool connected) {
+   if (!GetExecutionContext()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Suppress unsolicited Web Serial connect/disconnect events so
++      // physical serial peripheral attachment cannot leak across profiles.
++      return;
++    }
++  }
+   auto it = port_cache_.find(token.ToString());
+   if (it != port_cache_.end()) {
+     it->value->SetConnected(connected);
+   }
+ }
++
++void Serial::OnGetPorts(ScriptPromiseResolver<IDLSequence<SerialPort>>* resolver,
++                        Vector<mojom::blink::SerialPortInfoPtr> port_infos) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      resolver->Resolve(HeapVector<Member<SerialPort>>());
++      return;
++    }
++  }
++  FinishGetPorts(resolver, std::move(port_infos));
++}
+diff --git a/third_party/blink/renderer/modules/hid/hid.cc b/third_party/blink/renderer/modules/hid/hid.cc
+index a0002e7..b0002e7
+--- a/third_party/blink/renderer/modules/hid/hid.cc
++++ b/third_party/blink/renderer/modules/hid/hid.cc
+@@ -16,4 +16,5 @@
+ #include "third_party/blink/renderer/modules/hid/hid.h"
+ #include "third_party/blink/renderer/modules/hid/hid_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -194,7 +195,25 @@ void HID::DeviceRemoved(device::mojom::blink::HidDeviceInfoPtr device_info) {
+   if (!GetExecutionContext()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Suppress HID removal events under an active isolated profile.
++      return;
++    }
++  }
+   auto* device = GetOrCreateDevice(std::move(device_info));
+   DispatchEvent(*HIDConnectionEvent::Create(event_type_names::kDisconnect,
+                                             device));
+ }
++
++void HID::FinishGetDevices(
++    ScriptPromiseResolver<IDLSequence<HIDDevice>>* resolver,
++    Vector<device::mojom::blink::HidDeviceInfoPtr> device_infos) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      resolver->Resolve(HeapVector<Member<HIDDevice>>());
++      return;
++    }
++  }
++  ResolveDeviceList(resolver, std::move(device_infos));
++}
+diff --git a/third_party/blink/renderer/modules/webusb/usb.cc b/third_party/blink/renderer/modules/webusb/usb.cc
+index a0002e8..b0002e8
+--- a/third_party/blink/renderer/modules/webusb/usb.cc
++++ b/third_party/blink/renderer/modules/webusb/usb.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/modules/webusb/usb.h"
+ #include "third_party/blink/renderer/modules/webusb/usb_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -286,7 +287,25 @@ void USB::OnDeviceRemoved(device::mojom::blink::UsbDeviceInfoPtr device_info) {
+   if (!GetExecutionContext()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Suppress USB disconnect notifications under an active isolated profile.
++      return;
++    }
++  }
+   USBDevice* device = GetOrCreateDevice(std::move(device_info));
+   DispatchEvent(*USBConnectionEvent::Create(event_type_names::kDisconnect,
+                                             device));
+ }
++
++void USB::OnGetDevices(
++    ScriptPromiseResolver<IDLSequence<USBDevice>>* resolver,
++    Vector<device::mojom::blink::UsbDeviceInfoPtr> device_infos) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      resolver->Resolve(HeapVector<Member<USBDevice>>());
++      return;
++    }
++  }
++  ResolveUsbDevices(resolver, std::move(device_infos));
++}

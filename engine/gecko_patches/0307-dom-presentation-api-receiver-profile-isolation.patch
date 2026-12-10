@@ -1,0 +1,78 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 307/310] dom/presentation: enforce profile isolation for Presentation API requests and receiver discovery
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/presentation/PresentationRequest.cpp b/dom/presentation/PresentationRequest.cpp
+index 3000307..4000307
+--- a/dom/presentation/PresentationRequest.cpp
++++ b/dom/presentation/PresentationRequest.cpp
+@@ -20,4 +20,22 @@
+ #include "PresentationRequest.h"
+ #include "PresentationAvailability.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedPresentationScope(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aOriginKey) {
++  nsCString scoped;
++  scoped.AssignLiteral("prism_presentation:");
++  scoped.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aOriginKey.IsEmpty()) {
++    scoped.Append('|');
++    scoped.Append(aOriginKey);
++  }
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -162,4 +180,9 @@ already_AddRefed<Promise> PresentationRequest::Start(
+   nsAutoCString requestScope(aOriginKey);
+   MOZ_ASSERT(!requestScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      requestScope = BuildProfileIsolatedPresentationScope(*profile, requestScope);
++    }
++  }
+   return StartPresentationSession(requestScope, mUrls);
+ }
+@@ -224,4 +247,9 @@ already_AddRefed<Promise> PresentationRequest::GetAvailability(
+   nsAutoCString discoveryScope(aOriginKey);
+   MOZ_ASSERT(!discoveryScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      discoveryScope = BuildProfileIsolatedPresentationScope(*profile, discoveryScope);
++    }
++  }
+   return QueryPresentationReceiverAvailability(discoveryScope, mUrls);
+ }
+diff --git a/dom/presentation/PresentationReceiver.cpp b/dom/presentation/PresentationReceiver.cpp
+index 3000407..4000407
+--- a/dom/presentation/PresentationReceiver.cpp
++++ b/dom/presentation/PresentationReceiver.cpp
+@@ -16,4 +16,6 @@
+ #include "PresentationReceiver.h"
+ #include "PresentationConnectionList.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::dom {
+@@ -112,4 +114,14 @@ already_AddRefed<Promise> PresentationReceiver::GetConnectionList(
+   nsAutoCString receiverPartition(aOriginKey);
+   MOZ_ASSERT(!receiverPartition.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      std::string scoped("prism_presentation_receiver:");
++      scoped.append(profile->profile_id);
++      scoped.push_back('|');
++      scoped.append(receiverPartition.BeginReading(),
++                    receiverPartition.Length());
++      receiverPartition.Assign(scoped.data(), scoped.size());
++    }
++  }
+   return ResolveReceiverConnectionList(receiverPartition);
+ }

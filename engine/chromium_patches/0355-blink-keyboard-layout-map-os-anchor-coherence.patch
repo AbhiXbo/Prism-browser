@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 355/355] blink/keyboard: enforce OS-anchor coherence on Keyboard::getLayoutMap and KeyboardLockServiceImpl layout synthesis
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/keyboard/keyboard.cc b/third_party/blink/renderer/modules/keyboard/keyboard.cc
+index a0002c8..b0002c8 100644
+--- a/third_party/blink/renderer/modules/keyboard/keyboard.cc
++++ b/third_party/blink/renderer/modules/keyboard/keyboard.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/keyboard/keyboard.h"
+ #include "third_party/blink/renderer/modules/keyboard/keyboard_layout.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -68,4 +70,22 @@ ScriptPromise<KeyboardLayoutMap> Keyboard::getLayoutMap(
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool is_mobile_anchor =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      if (is_mobile_anchor) {
++        // Mobile OS anchors do not expose a physical desktop keyboard layout
++        // map; reject coherently instead of leaking host desktop keycaps.
++        exception_state.ThrowDOMException(
++            DOMExceptionCode::kNotSupportedError,
++            "Keyboard layout map is not available on mobile profiles.");
++        return EmptyPromise();
++      }
++      const std::string layout_anchor =
++          profile->os_family + "|" + profile->locale + "|" + profile->anchor_id;
++      (void)layout_anchor;
++    }
++  }
+   return keyboard_layout_->GetKeyboardLayoutMap(script_state, exception_state);
+ }
+diff --git a/content/browser/keyboard_lock/keyboard_lock_service_impl.cc b/content/browser/keyboard_lock/keyboard_lock_service_impl.cc
+index a0002c9..b0002c9 100644
+--- a/content/browser/keyboard_lock/keyboard_lock_service_impl.cc
++++ b/content/browser/keyboard_lock/keyboard_lock_service_impl.cc
+@@ -20,4 +20,7 @@
+ #include "content/browser/keyboard_lock/keyboard_lock_service_impl.h"
+ #include "base/containers/flat_map.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <utility>
+ 
+ namespace content {
+@@ -114,5 +117,30 @@ void KeyboardLockServiceImpl::GetKeyboardLayoutMap(
+     GetKeyboardLayoutMapCallback callback) {
+   auto response = blink::mojom::GetKeyboardLayoutMapResult::New();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Synthesize OS-anchor-coherent layout map entries from profile locale
++      // and OS family instead of querying the host OS keyboard driver.
++      base::flat_map<std::string, std::string> anchored_map;
++      const bool is_de_locale = profile->locale.rfind("de", 0) == 0;
++      const bool is_fr_locale = profile->locale.rfind("fr", 0) == 0;
++      anchored_map["KeyQ"] = is_fr_locale ? "a" : "q";
++      anchored_map["KeyW"] = is_fr_locale ? "z" : "w";
++      anchored_map["KeyA"] = is_fr_locale ? "q" : "a";
++      anchored_map["KeyZ"] = is_de_locale ? "y" : (is_fr_locale ? "w" : "z");
++      anchored_map["KeyY"] = is_de_locale ? "z" : "y";
++      const bool is_macos =
++          profile->os_family_enum == prism::OsFamily::kMacOS;
++      anchored_map["Backquote"] =
++          is_de_locale ? (is_macos ? "<" : "^")
++                       : (is_fr_locale ? (is_macos ? "@" : "2") : "`");
++      anchored_map["BracketLeft"] = is_de_locale ? "ü" : (is_fr_locale ? "^" : "[");
++      anchored_map["Semicolon"] = is_de_locale ? "ö" : (is_fr_locale ? "m" : ";");
++      response->status = blink::mojom::GetKeyboardLayoutMapStatus::kSuccess;
++      response->layout_map = std::move(anchored_map);
++      std::move(callback).Run(std::move(response));
++      return;
++    }
++  }
+   response->status = blink::mojom::GetKeyboardLayoutMapStatus::kSuccess;
+   std::move(callback).Run(std::move(response));
+ }

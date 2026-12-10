@@ -1,0 +1,31 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 70/70] blink/netinfo: keep navigator.connection rtt and downlink coherent with active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b/third_party/blink/renderer/modules/netinfo/network_information.cc
+index a000080..b000080 100644
+--- a/third_party/blink/renderer/modules/netinfo/network_information.cc
++++ b/third_party/blink/renderer/modules/netinfo/network_information.cc
+@@ -18,5 +18,6 @@
+ #include "third_party/blink/renderer/modules/netinfo/network_information.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -142,8 +143,16 @@ uint32_t NetworkInformation::rtt() const {
+   if (!IsObserving()) {
+     return 50;
+   }
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    return active->network_rtt_ms > 0 ? active->network_rtt_ms : 50;
++  }
+   return rtt_msec_;
+ }
+ 
+ double NetworkInformation::downlink() const {
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    return active->network_downlink_mbps > 0.0 ? active->network_downlink_mbps : 10.0;
++  }
+   return downlink_mbps_;
+ }

@@ -1,0 +1,18 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 5/6] netwerk + webrtc: enforce proxy-only ICE relay and SOCKS5 credential hook
+License: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+index 3000005..4000005 100644
+--- a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
++++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+@@ -33,6 +33,7 @@
+ #include "PeerConnectionImpl.h"
++#include "prism/webrtc/prism_webrtc.h"
+ 
+@@ -982,6 +983,9 @@ nsresult PeerConnectionImpl::Initialize(PeerConnectionObserver& aObserver) {
++  if (prism::webrtc_guard::DisableNonProxiedUdp()) {
++    mForceProxyOnlyIce = true;
++  }
+   return InitializeInternal(aObserver);
+ }

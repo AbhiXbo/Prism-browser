@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 335/335] toolkit/profile + netwerk/cookie: bind portable cookie DB key derivation hook to profile root
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/toolkit/profile/nsToolkitProfileService.cpp b/toolkit/profile/nsToolkitProfileService.cpp
+index 3000335..4000335
+--- a/toolkit/profile/nsToolkitProfileService.cpp
++++ b/toolkit/profile/nsToolkitProfileService.cpp
+@@ -26,4 +26,39 @@
+ #include "nsToolkitProfileService.h"
+ #include "nsIFile.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismPortableCookieKeyDomain = 0x505249534D434B4BULL;
++
++uint64_t HashPortableProfileContextFnv1a(std::string_view aInput) noexcept {
++  uint64_t hash = 14695981039346656037ULL;
++  for (unsigned char ch : aInput) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  return hash;
++}
++
++std::string DerivePrismPortableCookieKeyHookTag(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aDbRole) {
++  const uint64_t contextHash =
++      HashPortableProfileContextFnv1a(aProfile.profile_id) ^
++      HashPortableProfileContextFnv1a(aProfile.anchor_id) ^
++      HashPortableProfileContextFnv1a(aDbRole);
++  const uint64_t derivedTag = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed ^ contextHash, kPrismPortableCookieKeyDomain, 335ULL);
++  std::string hookTag("prism_portable_cookie_key:");
++  hookTag.append(aProfile.profile_id);
++  hookTag.push_back(':');
++  hookTag.append(std::to_string(derivedTag));
++  return hookTag;
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -912,4 +947,13 @@ nsresult nsToolkitProfileService::ResolvePortableProfileKeyHook(
+     const nsACString& aDbRole, nsACString& aOutKeyHook) {
+   aOutKeyHook.Truncate();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string_view roleView(aDbRole.BeginReading(), aDbRole.Length());
++      const std::string hookTag =
++          DerivePrismPortableCookieKeyHookTag(*profile, roleView);
++      aOutKeyHook.Assign(hookTag.data(), hookTag.size());
++      return NS_OK;
++    }
++  }
+   return ResolveDefaultProfileKeyHook(aDbRole, aOutKeyHook);
+ }
+diff --git a/netwerk/cookie/CookieStorage.cpp b/netwerk/cookie/CookieStorage.cpp
+index 3000435..4000435
+--- a/netwerk/cookie/CookieStorage.cpp
++++ b/netwerk/cookie/CookieStorage.cpp
+@@ -20,4 +20,7 @@
+ #include "CookieStorage.h"
+ #include "CookiePersistentStorage.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace mozilla::net {
+@@ -318,4 +321,18 @@ nsresult CookieStorage::BindPortableCookieDbKey(
+     const nsACString& aStorageScope, nsACString& aOutKeyMaterialTag) {
+   aOutKeyMaterialTag.Assign(aStorageScope);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      constexpr uint64_t kPrismCookieStorageKeyDomain = 0x505249534D434442ULL;
++      const uint64_t keyTag = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->canvas_seed, kPrismCookieStorageKeyDomain, 335ULL);
++      std::string scoped("prism_cookie_db_key:");
++      scoped.append(profile->profile_id);
++      scoped.push_back('|');
++      scoped.append(std::to_string(keyTag));
++      scoped.push_back('|');
++      scoped.append(aStorageScope.BeginReading(), aStorageScope.Length());
++      aOutKeyMaterialTag.Assign(scoped.data(), scoped.size());
++    }
++  }
+   return NS_OK;
+ }

@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 201/205] blink/serial+content: enforce Web Serial port enumeration profile isolation guard
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/serial/serial.cc b/third_party/blink/renderer/modules/serial/serial.cc
+index a000186..b000186 100644
+--- a/third_party/blink/renderer/modules/serial/serial.cc
++++ b/third_party/blink/renderer/modules/serial/serial.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/modules/serial/serial.h"
+ #include "third_party/blink/renderer/modules/serial/serial_port.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace blink {
+@@ -162,6 +164,22 @@ ScriptPromise<IDLSequence<SerialPort>> Serial::getPorts(
+   if (!context) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors) {
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<SerialPort>>>(
++              script_state);
++      HeapVector<Member<SerialPort>> empty_ports;
++      resolver->Resolve(empty_ports);
++      return resolver->Promise();
++    }
++  }
+   EnsureServiceConnection();
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<SerialPort>>>(
+@@ -208,6 +226,22 @@ ScriptPromise<SerialPort> Serial::requestPort(
+   if (!context) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors) {
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<SerialPort>>(script_state);
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          "Web Serial port access is isolated by the active Prism profile policy."));
++      return resolver->Promise();
++    }
++  }
+   EnsureServiceConnection();
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<SerialPort>>(script_state);
+diff --git a/content/browser/serial/serial_service.cc b/content/browser/serial/serial_service.cc
+index a000187..b000187 100644
+--- a/content/browser/serial/serial_service.cc
++++ b/content/browser/serial/serial_service.cc
+@@ -18,4 +18,7 @@
+ #include "content/browser/serial/serial_service.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace content {
+@@ -122,6 +125,19 @@ void SerialService::GetPorts(GetPortsCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors ||
++        !render_frame_host().IsActive()) {
++      std::move(callback).Run(std::vector<blink::mojom::SerialPortInfoPtr>());
++      return;
++    }
++  }
+   SerialDelegate* delegate = GetContentClient()->browser()->GetSerialDelegate();
+   if (!delegate) {
+     std::move(callback).Run(std::vector<blink::mojom::SerialPortInfoPtr>());
+     return;
+   }

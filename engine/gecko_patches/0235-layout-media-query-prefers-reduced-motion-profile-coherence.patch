@@ -1,0 +1,57 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 235/235] layout/style + layout/base: enforce CSS prefers-reduced-motion media query profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/MediaFeatures.cpp b/layout/style/MediaFeatures.cpp
+index 3000235..4000235
+--- a/layout/style/MediaFeatures.cpp
++++ b/layout/style/MediaFeatures.cpp
+@@ -32,4 +32,20 @@
+ #include "mozilla/MediaFeatures.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++mozilla::StylePrefersReducedMotion ResolvePrismReducedMotionMediaQuery(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++    default:
++      return mozilla::StylePrefersReducedMotion::NoPreference;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -512,4 +528,8 @@ StylePrefersReducedMotion Gecko_MediaFeatures_PrefersReducedMotion(
+     const Document* aDocument) {
+   MOZ_ASSERT(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismReducedMotionMediaQuery(*profile);
++  }
+   return GetPrefersReducedMotionMediaInternal(aDocument);
+ }
+diff --git a/layout/base/nsPresContext.cpp b/layout/base/nsPresContext.cpp
+index 3000335..4000335
+--- a/layout/base/nsPresContext.cpp
++++ b/layout/base/nsPresContext.cpp
+@@ -42,4 +42,5 @@
+ #include "nsPresContext.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+@@ -1668,4 +1669,7 @@ bool nsPresContext::PrefersReducedMotion() const {
+   MOZ_ASSERT(mDocument);
++  if (prism::PrismProfileLoader::GetActive()) {
++    return false;
++  }
+   return PrefersReducedMotionInternal();
+ }

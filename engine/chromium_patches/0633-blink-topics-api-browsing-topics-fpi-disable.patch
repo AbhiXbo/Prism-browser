@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 633/635] blink/browsing_topics: disable Privacy Sandbox Topics API document.browsingTopics and fetch headers under Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.cc b/third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.cc
+index a000635..b000635
+--- a/third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.cc
++++ b/third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/modules/browsing_topics/browsing_topics_document_supplement.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -168,5 +170,17 @@ void BrowsingTopicsDocumentSupplement::OnGotTopics(
+     ScriptPromiseResolver<IDLSequence<BrowsingTopic>>* resolver,
+     mojom::blink::GetBrowsingTopicsResultPtr result) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_topics_callback_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Enforce FPI disablement on Topics API Mojo callback resolution so no
++      // cross-site interest cohort is ever exposed to Blink script.
++      resolver->Resolve(HeapVector<Member<BrowsingTopic>>());
++      return;
++    }
++  }
+   if (result->is_error_message()) {
+     resolver->RejectWithDOMException(DOMExceptionCode::kInvalidAccessError,
+                                      result->get_error_message());
+
+diff --git a/third_party/blink/renderer/core/fetch/request.cc b/third_party/blink/renderer/core/fetch/request.cc
+index a000636..b000636
+--- a/third_party/blink/renderer/core/fetch/request.cc
++++ b/third_party/blink/renderer/core/fetch/request.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/core/fetch/request.h"
+ #include "third_party/blink/renderer/core/fetch/request_init.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -714,3 +716,14 @@ Request* Request::CreateRequestWithRequestOrString(
+   if (init->hasBrowsingTopics()) {
++    bool allow_browsing_topics = init->browsingTopics();
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        const std::string fpi_scope =
++            "prism_topics_fetch_fpi:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        (void)fpi_scope;
++        // Disable Sec-Browsing-Topics request headers under active Prism FPI.
++        allow_browsing_topics = false;
++      }
++    }
+-    request->SetBrowsingTopics(init->browsingTopics());
++    request->SetBrowsingTopics(allow_browsing_topics);
+   }
+
+diff --git a/content/browser/browsing_topics/browsing_topics_document_host.cc b/content/browser/browsing_topics/browsing_topics_document_host.cc
+index a000637..b000637
+--- a/content/browser/browsing_topics/browsing_topics_document_host.cc
++++ b/content/browser/browsing_topics/browsing_topics_document_host.cc
+@@ -16,4 +16,6 @@
+ #include "content/browser/browsing_topics/browsing_topics_document_host.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -44,5 +46,17 @@ void BrowsingTopicsDocumentHost::GetBrowsingTopics(
+     bool observe,
+     GetBrowsingTopicsCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_topics_host_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable browser-side Topics API observation and epoch topic lookup
++      // under active Prism FPI.
++      std::move(callback).Run(blink::mojom::GetBrowsingTopicsResult::NewBrowsingTopics({}));
++      return;
++    }
++  }
+   if (!render_frame_host().IsActive()) {
+     std::move(callback).Run(blink::mojom::GetBrowsingTopicsResult::NewErrorMessage(
+         "document.browsingTopics() is only allowed in active frames."));

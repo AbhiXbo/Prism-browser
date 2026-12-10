@@ -1,0 +1,137 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 824/825] dom/workers/sharedworkers: isolate SharedWorkerManager instance matching and SharedWorkerChild origin keys by full First-Party Isolation partition tuple
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/workers/sharedworkers/SharedWorkerManager.cpp b/dom/workers/sharedworkers/SharedWorkerManager.cpp
+index 3000824..4000824
+--- a/dom/workers/sharedworkers/SharedWorkerManager.cpp
++++ b/dom/workers/sharedworkers/SharedWorkerManager.cpp
+@@ -30,4 +30,37 @@
+ #include "SharedWorkerManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismSharedWorkerOriginKeyIsolateActive(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] bool HasExplicitSharedWorkerPartition(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty();
++}
++
++[[nodiscard]] bool SharedWorkerOriginTuplesEqual(
++    const mozilla::OriginAttributes& aExisting,
++    const mozilla::OriginAttributes& aIncoming) noexcept {
++  return aExisting.mFirstPartyDomain == aIncoming.mFirstPartyDomain &&
++         aExisting.mPartitionKey == aIncoming.mPartitionKey &&
++         aExisting.mUserContextId == aIncoming.mUserContextId &&
++         aExisting.mPrivateBrowsingId == aIncoming.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -312,8 +345,16 @@ bool SharedWorkerManager::MatchSharedWorkerOriginKey(
+     const nsACString& aWorkerOrigin,
+     const OriginAttributes& aIncomingOriginAttrs) const {
+   if (mWorkerOrigin != aWorkerOrigin) {
+     return false;
+   }
++  if (IsPrismSharedWorkerOriginKeyIsolateActive(aIncomingOriginAttrs)) {
++    if (!HasExplicitSharedWorkerPartition(mOriginAttributes) ||
++        !HasExplicitSharedWorkerPartition(aIncomingOriginAttrs)) {
++      return false;
++    }
++    return SharedWorkerOriginTuplesEqual(mOriginAttributes,
++                                         aIncomingOriginAttrs);
++  }
+   return mOriginAttributes.mUserContextId ==
+          aIncomingOriginAttrs.mUserContextId;
+ }
+diff --git a/dom/workers/sharedworkers/SharedWorkerChild.cpp b/dom/workers/sharedworkers/SharedWorkerChild.cpp
+index 3000824..4000824
+--- a/dom/workers/sharedworkers/SharedWorkerChild.cpp
++++ b/dom/workers/sharedworkers/SharedWorkerChild.cpp
+@@ -24,4 +24,48 @@
+ #include "SharedWorkerChild.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool ShouldIsolateSharedWorkerChildKey(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++void FormatIsolatedSharedWorkerOriginKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs,
++    const nsACString& aScriptOrigin,
++    const nsAString& aWorkerName,
++    nsACString& aOutOriginKey) {
++  const std::string_view scope = !aProfile.profile_id.empty()
++                                     ? std::string_view(aProfile.profile_id)
++                                     : std::string_view(aProfile.anchor_id);
++  aOutOriginKey.AssignLiteral("prism_swk_origin:");
++  aOutOriginKey.Append(scope.data(), static_cast<uint32_t>(scope.size()));
++  aOutOriginKey.Append('|');
++  aOutOriginKey.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  aOutOriginKey.Append('|');
++  aOutOriginKey.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  aOutOriginKey.Append('|');
++  aOutOriginKey.AppendInt(aOriginAttrs.mUserContextId);
++  aOutOriginKey.Append('|');
++  aOutOriginKey.AppendInt(aOriginAttrs.mPrivateBrowsingId);
++  aOutOriginKey.Append('|');
++  aOutOriginKey.Append(aScriptOrigin);
++  aOutOriginKey.Append('|');
++  aOutOriginKey.Append(NS_ConvertUTF16toUTF8(aWorkerName));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -164,7 +208,19 @@ nsresult SharedWorkerChild::BuildIsolatedSharedWorkerOriginKey(
+     const nsACString& aScriptOrigin,
+     const nsAString& aWorkerName,
+     const OriginAttributes& aOriginAttrs,
+     nsACString& aOutOriginKey) {
++  if (ShouldIsolateSharedWorkerChildKey(aOriginAttrs)) {
++    if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++        aOriginAttrs.mPartitionKey.IsEmpty()) {
++      aOutOriginKey.Truncate();
++      return NS_ERROR_DOM_SECURITY_ERR;
++    }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      FormatIsolatedSharedWorkerOriginKey(*profile, aOriginAttrs, aScriptOrigin,
++                                          aWorkerName, aOutOriginKey);
++      return NS_OK;
++    }
++  }
+   aOutOriginKey.Assign(aScriptOrigin);
+   return NS_OK;
+ }

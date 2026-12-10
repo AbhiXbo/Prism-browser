@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 133/135] blink/netinfo: enforce profile-consistent NetworkInformation downlink, rtt, and effectiveType across renderer and notifier
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b/third_party/blink/renderer/modules/netinfo/network_information.cc
+index a0000fd..b0000fd 100644
+--- a/third_party/blink/renderer/modules/netinfo/network_information.cc
++++ b/third_party/blink/renderer/modules/netinfo/network_information.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/modules/netinfo/network_information.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -192,5 +194,25 @@ void NetworkInformation::ConnectionChanged(
+     std::optional<double> downlink_mbps,
+     bool save_data) {
+   DCHECK(GetExecutionContext()->IsContextThread());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const std::uint64_t net_seed =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->canvas_seed, 0x4E4554494E464FULL, 1u);
++    const uint32_t anchored_rtt_ms =
++        is_mobile ? (100u + static_cast<uint32_t>((net_seed % 2u) * 50u)) : 50u;
++    const double anchored_downlink =
++        is_mobile ? (4.5 + static_cast<double>(net_seed % 3u) * 1.5) : 10.0;
++    const double quantized_downlink =
++        std::nearbyint(anchored_downlink * 20.0) / 20.0;
++    type_ = is_mobile ? kWebConnectionTypeCellular : kWebConnectionTypeWifi;
++    effective_type_ = WebEffectiveConnectionType::kType4G;
++    rtt_msec_ = anchored_rtt_ms;
++    downlink_mbps_ = quantized_downlink;
++    save_data_ = false;
++    return;
++  }
+   bool any_attribute_changed = false;
+   if (type_ != type) {
+diff --git a/third_party/blink/renderer/platform/network/network_state_notifier.cc b/third_party/blink/renderer/platform/network/network_state_notifier.cc
+index a0000fe..b0000fe 100644
+--- a/third_party/blink/renderer/platform/network/network_state_notifier.cc
++++ b/third_party/blink/renderer/platform/network/network_state_notifier.cc
+@@ -14,4 +14,5 @@
+ #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
+ #include "third_party/blink/public/platform/web_effective_connection_type.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -248,6 +249,22 @@ void NetworkStateNotifier::SetNetworkQuality(
+     std::optional<base::TimeDelta> http_rtt,
+     std::optional<double> max_bandwidth_mbps) {
+   base::AutoLock locker(lock_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const std::uint64_t net_seed =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->canvas_seed, 0x4E4554494E464FULL, 1u);
++    const uint32_t anchored_rtt_ms =
++        is_mobile ? (100u + static_cast<uint32_t>((net_seed % 2u) * 50u)) : 50u;
++    const double anchored_downlink =
++        is_mobile ? (4.5 + static_cast<double>(net_seed % 3u) * 1.5) : 10.0;
++    state_.effective_type = WebEffectiveConnectionType::kType4G;
++    state_.http_rtt = base::Milliseconds(anchored_rtt_ms);
++    state_.max_bandwidth_mbps = anchored_downlink;
++    return;
++  }
+   state_.effective_type = type;
+   state_.http_rtt = http_rtt;
+   state_.max_bandwidth_mbps = max_bandwidth_mbps;

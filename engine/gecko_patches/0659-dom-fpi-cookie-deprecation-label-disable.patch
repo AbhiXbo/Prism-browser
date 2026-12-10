@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 659/660] dom/base + dom/cookie: disable navigator.cookieDeprecationLabel cross-site cohort probe under FPI and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000659..4000659
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -42,4 +42,21 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldDisableCookieDeprecationLabelUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -2712,6 +2729,13 @@ CookieDeprecationLabel* Navigator::GetCookieDeprecationLabel(
+     ErrorResult& aRv) {
+   if (!mWindow || !mWindow->GetExtantDoc()) {
+     return nullptr;
+   }
++  nsIPrincipal* principal = mWindow->GetExtantDoc()->NodePrincipal();
++  if (!principal ||
++      ShouldDisableCookieDeprecationLabelUnderFpi(
++          principal->OriginAttributesRef())) {
++    // Suppress cross-site third-party cookie deprecation cohort probing under FPI.
++    return nullptr;
++  }
+   return EnsureCookieDeprecationLabel(aRv);
+ }
+diff --git a/dom/cookie/CookieDeprecationLabel.cpp b/dom/cookie/CookieDeprecationLabel.cpp
+index 3000759..4000759
+--- a/dom/cookie/CookieDeprecationLabel.cpp
++++ b/dom/cookie/CookieDeprecationLabel.cpp
+@@ -16,4 +16,21 @@
+ #include "CookieDeprecationLabel.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsCookieDeprecationCohortProbeBlocked(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -88,7 +105,14 @@ already_AddRefed<Promise> CookieDeprecationLabel::GetValue(ErrorResult& aRv) {
+   RefPtr<Promise> promise = Promise::Create(GetParentObject(), aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  nsIPrincipal* principal = GetDocumentPrincipal();
++  if (!principal ||
++      IsCookieDeprecationCohortProbeBlocked(
++          principal->OriginAttributesRef())) {
++    promise->MaybeResolve(u""_ns);
++    return promise.forget();
++  }
+   ResolveCookieDeprecationLabelAsync(promise);
+   return promise.forget();
+ }

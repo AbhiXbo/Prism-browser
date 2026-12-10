@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 100/100] chrome/profile: isolate WebGPU Dawn shader blob cache and GPU disk shader cache directories per active Prism profile ID
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/gpu/gpu_disk_cache_factory.cc b/content/browser/gpu/gpu_disk_cache_factory.cc
+index a0000bb..b0000bb 100644
+--- a/content/browser/gpu/gpu_disk_cache_factory.cc
++++ b/content/browser/gpu/gpu_disk_cache_factory.cc
+@@ -16,4 +16,7 @@
+ #include "content/browser/gpu/gpu_disk_cache_factory.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
+ 
+ namespace content {
+@@ -42,8 +45,23 @@ void InitGpuDiskCacheFactorySingleton() {
+   base::FilePath cache_path;
+   if (GetContentClient()->browser()->GetShaderDiskCacheDirectory(&cache_path) &&
+       !cache_path.empty()) {
++    if (auto active = prism::PrismProfileLoader::GetActive()) {
++      std::string safe_id;
++      safe_id.reserve(active->profile_id.size());
++      for (const unsigned char ch : active->profile_id) {
++        if (std::isalnum(ch) || ch == '-' || ch == '_') {
++          safe_id.push_back(static_cast<char>(ch));
++        }
++      }
++      if (safe_id.empty()) {
++        safe_id = "default";
++      }
++      cache_path = cache_path.AppendASCII("prism_webgpu_shader_cache")
++                       .AppendASCII(safe_id);
++      base::CreateDirectory(cache_path);
++    }
+     g_factory_instance = new gpu::GpuDiskCacheFactory(cache_path);
+   } else {
+     g_factory_instance = new gpu::GpuDiskCacheFactory();
+   }
+ }
+diff --git a/gpu/command_buffer/service/dawn_caching_interface.cc b/gpu/command_buffer/service/dawn_caching_interface.cc
+index a0000bc..b0000bc 100644
+--- a/gpu/command_buffer/service/dawn_caching_interface.cc
++++ b/gpu/command_buffer/service/dawn_caching_interface.cc
+@@ -12,4 +12,6 @@
+ #include "gpu/command_buffer/service/dawn_caching_interface.h"
+ #include "base/strings/string_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace gpu::webgpu {
+@@ -34,17 +36,27 @@ size_t DawnCachingInterface::LoadData(const void* key,
+   if (backend_ == nullptr) {
+     return 0u;
+   }
+   std::string key_str(static_cast<const char*>(key), key_size);
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    if (!active->profile_id.empty()) {
++      key_str = "prism:" + active->profile_id + ":" + key_str;
++    }
++  }
+   return backend_->LoadData(key_str, value_out, value_size);
+ }
+ 
+ void DawnCachingInterface::StoreData(const void* key,
+                                      size_t key_size,
+                                      const void* value,
+                                      size_t value_size) {
+   if (backend_ == nullptr || value == nullptr || value_size <= 0) {
+     return;
+   }
+   std::string key_str(static_cast<const char*>(key), key_size);
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    if (!active->profile_id.empty()) {
++      key_str = "prism:" + active->profile_id + ":" + key_str;
++    }
++  }
+   backend_->StoreData(key_str, value, value_size);
+ }

@@ -1,0 +1,130 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 735/735] dom/credentialmanagement/identity: enforce First-Party Isolation partitioning on FedCM IdP accounts-list cache and login_hint/domain_hint account matching
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/credentialmanagement/identity/IdentityProviderAccountsCache.cpp b/dom/credentialmanagement/identity/IdentityProviderAccountsCache.cpp
+index 3000735..4000735
+--- a/dom/credentialmanagement/identity/IdentityProviderAccountsCache.cpp
++++ b/dom/credentialmanagement/identity/IdentityProviderAccountsCache.cpp
+@@ -18,4 +18,41 @@
+ #include "IdentityProviderAccountsCache.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool HasFedCmAccountHintFpiBoundary(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString BuildFedCmAccountHintPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aIdpOrigin, const nsACString& aAccountHint) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_fedcm_hint:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  key.Append('|');
++  key.Append(aIdpOrigin);
++  key.Append('|');
++  key.Append(aAccountHint);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -102,5 +139,17 @@ nsresult IdentityProviderAccountsCache::LookupHintedAccounts(
+     const OriginAttributes& aOriginAttributes, const nsACString& aIdpOrigin,
+     const nsACString& aAccountHint, nsACString& aOutAccountsPayload) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasFedCmAccountHintFpiBoundary(aOriginAttributes) ||
++          aIdpOrigin.IsEmpty()) {
++        aOutAccountsPayload.Truncate();
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      const nsAutoCString cacheKey = BuildFedCmAccountHintPartitionKey(
++          *profile, aOriginAttributes, aIdpOrigin, aAccountHint);
++      return LookupPartitionedAccountsByKey(cacheKey, aOutAccountsPayload);
++    }
++  }
+   return LookupAccountsInternal(aOriginAttributes, aIdpOrigin, aAccountHint,
+                                 aOutAccountsPayload);
+ }
+@@ -148,5 +197,16 @@ nsresult IdentityProviderAccountsCache::StoreAccountsResponse(
+     const OriginAttributes& aOriginAttributes, const nsACString& aIdpOrigin,
+     const nsACString& aAccountHint, const nsACString& aAccountsPayload) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasFedCmAccountHintFpiBoundary(aOriginAttributes) ||
++          aIdpOrigin.IsEmpty()) {
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      const nsAutoCString cacheKey = BuildFedCmAccountHintPartitionKey(
++          *profile, aOriginAttributes, aIdpOrigin, aAccountHint);
++      return StorePartitionedAccountsByKey(cacheKey, aAccountsPayload);
++    }
++  }
+   return StoreAccountsInternal(aOriginAttributes, aIdpOrigin, aAccountHint,
+                                aAccountsPayload);
+ }
+diff --git a/dom/credentialmanagement/identity/IdentityCredentialRequestOptions.cpp b/dom/credentialmanagement/identity/IdentityCredentialRequestOptions.cpp
+index 3000835..4000835
+--- a/dom/credentialmanagement/identity/IdentityCredentialRequestOptions.cpp
++++ b/dom/credentialmanagement/identity/IdentityCredentialRequestOptions.cpp
+@@ -22,4 +22,28 @@
+ #include "IdentityCredentialRequestOptions.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismFedCmHintPartitionEnforced() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool AreRpAndIdpHintPartitionsIsolated(
++    const mozilla::OriginAttributes& aRpOA,
++    const mozilla::OriginAttributes& aIdpOA) noexcept {
++  const bool hasBoundary = !aRpOA.mFirstPartyDomain.IsEmpty() ||
++                           !aRpOA.mPartitionKey.IsEmpty() ||
++                           aRpOA.mPrivateBrowsingId != 0;
++  return hasBoundary &&
++         aRpOA.mFirstPartyDomain == aIdpOA.mFirstPartyDomain &&
++         aRpOA.mPartitionKey == aIdpOA.mPartitionKey &&
++         aRpOA.mPrivateBrowsingId == aIdpOA.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -168,4 +192,10 @@ nsresult IdentityCredentialRequestOptions::FilterAccountHintsForPartition(
+     const OriginAttributes& aRpOA, const OriginAttributes& aIdpOA,
+     nsACString& aInOutLoginHint, nsACString& aInOutDomainHint) {
++  if (IsPrismFedCmHintPartitionEnforced() &&
++      !AreRpAndIdpHintPartitionsIsolated(aRpOA, aIdpOA)) {
++    aInOutLoginHint.Truncate();
++    aInOutDomainHint.Truncate();
++    return NS_ERROR_DOM_SECURITY_ERR;
++  }
+   return ValidateAccountHintsInternal(aInOutLoginHint, aInOutDomainHint);
+ }

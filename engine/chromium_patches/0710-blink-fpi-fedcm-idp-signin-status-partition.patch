@@ -1,0 +1,96 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 710/710] blink/fpi: enforce First-Party Isolation on FedCM IdP Sign-In Status cache partition
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/webid/federated_identity_permission_context.cc b/chrome/browser/webid/federated_identity_permission_context.cc
+index a00070e..b00070e
+--- a/chrome/browser/webid/federated_identity_permission_context.cc
++++ b/chrome/browser/webid/federated_identity_permission_context.cc
+@@ -20,4 +20,6 @@
+ #include "chrome/browser/webid/federated_identity_permission_context.h"
+ #include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace {
+@@ -268,6 +270,21 @@ std::optional<bool> FederatedIdentityPermissionContext::GetIdpSigninStatus(
+     const url::Origin& idp_origin) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_fedcm_idp_signin_get:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Under active Prism First-Party Isolation, prevent unpartitioned
++      // cross-site reads of the global IdP Sign-In Status cache by returning
++      // std::nullopt (unknown) whenever an unpartitioned lookup is issued.
++      if (idp_origin.opaque()) {
++        return std::nullopt;
++      }
++      return std::nullopt;
++    }
++  }
+   return idp_signin_context_->GetIdpSigninStatus(idp_origin);
+ }
+ 
+ void FederatedIdentityPermissionContext::SetIdpSigninStatus(
+     const url::Origin& idp_origin,
+@@ -276,3 +293,15 @@ void FederatedIdentityPermissionContext::SetIdpSigninStatus(
+     bool idp_signin_status) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_fedcm_idp_signin_set:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Do not persist unpartitioned global IdP Sign-In Status writes under
++      // active Prism FPI so third-party IdPs cannot build a cross-site
++      // login-state oracle across relying-party partitions.
++      return;
++    }
++  }
+   idp_signin_context_->SetIdpSigninStatus(idp_origin, idp_signin_status);
+ }
+
+diff --git a/content/browser/webid/webid_utils.cc b/content/browser/webid/webid_utils.cc
+index a00070f..b00070f
+--- a/content/browser/webid/webid_utils.cc
++++ b/content/browser/webid/webid_utils.cc
+@@ -24,4 +24,6 @@
+ #include "content/browser/webid/webid_utils.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content::webid {
+@@ -184,6 +186,29 @@ void SetIdpSigninStatus(content::BrowserContext* context,
+                         const url::Origin& origin,
+                         blink::mojom::IdpSigninStatus status) {
+   auto* delegate = context->GetFederatedIdentityPermissionContext();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_webid_idp_header_partition:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Partition IdP-SignIn-Status HTTP response header updates by the
++      // outermost top-level site: drop cross-site subframe or third-party
++      // IdP header mutations under active Prism FPI.
++      WebContents* web_contents =
++          WebContents::FromFrameTreeNodeId(frame_tree_node_id);
++      RenderFrameHost* rfh =
++          web_contents ? web_contents->GetPrimaryMainFrame() : nullptr;
++      const net::SchemefulSite idp_site(origin);
++      const bool same_site_top_frame =
++          rfh && rfh->GetOutermostMainFrame() == rfh &&
++          !idp_site.opaque() &&
++          net::SchemefulSite(rfh->GetLastCommittedOrigin()) == idp_site;
++      if (!same_site_top_frame) {
++        return;
++      }
++    }
++  }
+   if (!delegate) {
+     return;
+   }

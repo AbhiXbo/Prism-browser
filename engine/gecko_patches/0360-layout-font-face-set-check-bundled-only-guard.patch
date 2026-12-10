@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 360/360] layout/style: enforce bundled-only font catalog guard in FontFaceSet.check and load
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/FontFaceSet.cpp b/layout/style/FontFaceSet.cpp
+index 3000360..4000360
+--- a/layout/style/FontFaceSet.cpp
++++ b/layout/style/FontFaceSet.cpp
+@@ -26,4 +26,36 @@
+ #include "mozilla/dom/FontFaceSet.h"
+ #include "mozilla/dom/FontFaceSetImpl.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++prism::fonts::TargetOS ResolvePrismFontFaceTargetOs(
++    prism::OsFamily aFamily) noexcept {
++  switch (aFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return prism::fonts::TargetOS::kMacOS15Sequoia;
++    case prism::OsFamily::kLinux:
++      return prism::fonts::TargetOS::kUbuntuLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::fonts::TargetOS::kAndroid15;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return prism::fonts::TargetOS::kWindows11;
++  }
++}
++
++bool IsPrismFontFaceCheckPermitted(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aFamilyName) noexcept {
++  const auto targetOs = ResolvePrismFontFaceTargetOs(aProfile.os_family_enum);
++  return prism::fonts::IsFontAllowed(targetOs, aFamilyName, true);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -312,5 +344,18 @@ bool FontFaceSet::Check(const nsACString& aFont,
+   if (aRv.Failed()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    nsTArray<nsCString> requestedFamilies;
++    ExtractRequestedFontFamilies(aFont, requestedFamilies);
++    for (const nsCString& family : requestedFamilies) {
++      const std::string_view familyView(family.BeginReading(), family.Length());
++      if (HasDocumentLoadedFontFace(family)) {
++        continue;
++      }
++      if (!IsPrismFontFaceCheckPermitted(*profile, familyView)) {
++        return false;
++      }
++    }
++  }
+   return mImpl->Check(aFont, aText, aRv);
+ }
+diff --git a/layout/style/FontFaceSetImpl.cpp b/layout/style/FontFaceSetImpl.cpp
+index 3000460..4000460
+--- a/layout/style/FontFaceSetImpl.cpp
++++ b/layout/style/FontFaceSetImpl.cpp
+@@ -22,4 +22,7 @@
+ #include "mozilla/dom/FontFaceSetImpl.h"
+ #include "mozilla/dom/FontFaceImpl.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::dom {
+@@ -648,4 +651,19 @@ void FontFaceSetImpl::FindMatchingFontFaces(
+     const nsACString& aFont, const nsAString& aText,
+     nsTArray<FontFaceImpl*>& aFontFaces, ErrorResult& aRv) {
+   CollectMatchingFontFaces(aFont, aText, aFontFaces, aRv);
++  if (aRv.Failed()) {
++    return;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    aFontFaces.RemoveElementsBy([&profile](const FontFaceImpl* aFace) {
++      if (!aFace || aFace->IsFromDocumentRule()) {
++        return false;
++      }
++      nsAutoCString family;
++      aFace->GetFamilyName(family);
++      const std::string familyStr(family.BeginReading(), family.Length());
++      return !prism::fonts::IsBundledFontAllowedForOs(profile->os_family,
++                                                      familyStr);
++    });
++  }
+ }

@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 634/635] blink/fenced_frame: gate Fenced Frames and Protected Audience config isolation under Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.cc b/third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.cc
+index a000638..b000638
+--- a/third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.cc
++++ b/third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.h"
+ #include "third_party/blink/renderer/core/html/fenced_frame/fenced_frame_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -248,6 +250,18 @@ void HTMLFencedFrameElement::setConfig(FencedFrameConfig* config) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fenced_frame_config_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Gate FencedFrameConfig assignment under active Prism FPI to block
++      // cross-site Protected Audience opaque URN frame navigation.
++      config_ = nullptr;
++      return;
++    }
++  }
+   if (config == config_) {
+     return;
+   }
+   config_ = config;
+   NavigateToConfig();
+ }
+
+diff --git a/third_party/blink/renderer/core/html/fenced_frame/fenced_frame_config.cc b/third_party/blink/renderer/core/html/fenced_frame/fenced_frame_config.cc
+index a000639..b000639
+--- a/third_party/blink/renderer/core/html/fenced_frame/fenced_frame_config.cc
++++ b/third_party/blink/renderer/core/html/fenced_frame/fenced_frame_config.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/core/html/fenced_frame/fenced_frame_config.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -142,5 +144,17 @@ void FencedFrameConfig::setSharedStorageContext(const String& context_string) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fenced_frame_shared_storage_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Suppress cross-site Shared Storage context propagation into
++      // FencedFrameConfig under active Prism FPI.
++      shared_storage_context_ = String();
++      return;
++    }
++  }
+   shared_storage_context_ = context_string;
+ }
+ 
+ String FencedFrameConfig::GetSharedStorageContext() const {
+   return shared_storage_context_;
+
+diff --git a/content/browser/fenced_frame/fenced_frame_config.cc b/content/browser/fenced_frame/fenced_frame_config.cc
+index a00063a..b00063a
+--- a/content/browser/fenced_frame/fenced_frame_config.cc
++++ b/content/browser/fenced_frame/fenced_frame_config.cc
+@@ -18,4 +18,6 @@
+ #include "content/browser/fenced_frame/fenced_frame_config.h"
+ #include "third_party/blink/public/common/fenced_frame/redacted_fenced_frame_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -312,6 +314,17 @@ blink::FencedFrame::RedactedFencedFrameConfig FencedFrameConfig::RedactFor(
+     FencedFrameEntity entity) const {
+   blink::FencedFrame::RedactedFencedFrameConfig redacted_config;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fenced_frame_redact_fpi:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Return a maximally redacted FencedFrameConfig under active Prism FPI
++      // so cross-site reporting metadata and auction URLs never cross bounds.
++      return redacted_config;
++    }
++  }
+   if (mapped_url_.has_value()) {
+     redacted_config.mapped_url_ =
+         mapped_url_->GetValueForEntity(entity);
+   }

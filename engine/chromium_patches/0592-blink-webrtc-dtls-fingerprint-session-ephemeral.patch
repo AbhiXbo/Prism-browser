@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 592/595] blink/webrtc: enforce ephemeral per-FPI-session DTLS certificates and prevent cross-session fingerprint reuse
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_certificate_generator.cc b/third_party/blink/renderer/modules/peerconnection/rtc_certificate_generator.cc
+index a000593..b000593
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_certificate_generator.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_certificate_generator.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_certificate_generator.h"
+ #include "third_party/webrtc/rtc_base/rtc_certificate_generator.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -94,6 +97,25 @@ void RTCCertificateGenerator::GenerateCertificateWithOptionalExpiration(
+     const std::optional<uint64_t>& expires_ms,
+     RTCCertificateCallback observer) {
++  std::optional<uint64_t> effective_expires_ms = expires_ms;
++  webrtc::KeyParams effective_key_params = key_params;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Cap WebRTC DTLS certificate lifetime to an ephemeral per-FPI-session
++      // window (max 1 hour) and normalize key generation to ECDSA P-256 so
++      // DTLS a=fingerprint values cannot persist as cross-session trackers.
++      constexpr uint64_t kMaxEphemeralDtlsLifetimeMs = 3600ULL * 1000ULL;
++      if (effective_expires_ms.has_value()) {
++        effective_expires_ms =
++            std::min(*effective_expires_ms, kMaxEphemeralDtlsLifetimeMs);
++      } else {
++        effective_expires_ms = kMaxEphemeralDtlsLifetimeMs;
++      }
++      if (!effective_key_params.IsValid()) {
++        effective_key_params = webrtc::KeyParams::ECDSA();
++      }
++    }
++  }
+   GenerateCertificateAsync(
+-      key_params, expires_ms, std::move(observer),
++      effective_key_params, effective_expires_ms, std::move(observer),
+       std::move(task_runner));
+ }
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+index a000594..b000594
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+@@ -44,4 +44,6 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_certificate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -418,9 +420,25 @@ webrtc::PeerConnectionInterface::RTCConfiguration ParseConfiguration(
+     for (const auto& cert : configuration->certificates()) {
+       if (cert->Certificate()->HasExpired(now_ms)) {
+         exception_state.ThrowDOMException(
+             DOMExceptionCode::kInvalidAccessError,
+             "Expired certificate(s) provided.");
+         return web_configuration;
+       }
++      if (auto profile = prism::PrismProfileLoader::GetActive()) {
++        if (!profile->profile_id.empty()) {
++          // Reject long-lived pre-cached DTLS certificates so each FPI session
++          // negotiates an ephemeral DTLS fingerprint instead of reusing
++          // IndexedDB-persisted certificate material across sessions.
++          constexpr uint64_t kMaxEphemeralDtlsLifetimeMs = 3600ULL * 1000ULL;
++          const uint64_t cert_expires_ms = cert->Certificate()->Expires();
++          if (cert_expires_ms > now_ms &&
++              (cert_expires_ms - now_ms) > kMaxEphemeralDtlsLifetimeMs) {
++            exception_state.ThrowDOMException(
++                DOMExceptionCode::kInvalidAccessError,
++                "Persistent DTLS certificate exceeds ephemeral session cap.");
++            return web_configuration;
++          }
++        }
++      }
+       web_configuration.certificates.push_back(cert->Certificate());
+     }

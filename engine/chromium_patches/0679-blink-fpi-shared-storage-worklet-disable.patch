@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 679/680] blink/fpi: disable Shared Storage API worklet selectURL, run, and document worklet creation under active Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.cc b/third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.cc
+index a00067c..b00067c
+--- a/third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.cc
++++ b/third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -214,6 +216,20 @@ ScriptPromise<V8SharedStorageResponse> SharedStorageWorklet::selectURL(
+     const SharedStorageRunOperationMethodOptions* options,
+     ExceptionState& exception_state) {
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_shared_storage_select_url:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable Shared Storage worklet selectURL under active Prism FPI to
++      // prevent cross-site state selection and fenced-frame probing.
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kOperationError,
++          "Shared Storage worklet selectURL is disabled under Prism FPI.");
++      return EmptyPromise();
++    }
++  }
+   if (!execution_context) {
+     return EmptyPromise();
+   }
+@@ -312,6 +328,20 @@ ScriptPromise<IDLAny> SharedStorageWorklet::run(
+     const SharedStorageRunOperationMethodOptions* options,
+     ExceptionState& exception_state) {
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_shared_storage_run:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable Shared Storage worklet run() under active Prism FPI to block
++      // cross-site worklet script execution and private aggregation triggers.
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kOperationError,
++          "Shared Storage worklet run is disabled under Prism FPI.");
++      return EmptyPromise();
++    }
++  }
+   if (!execution_context) {
+     return EmptyPromise();
+   }
+
+diff --git a/content/browser/shared_storage/shared_storage_worklet_host.cc b/content/browser/shared_storage/shared_storage_worklet_host.cc
+index a00067d..b00067d
+--- a/content/browser/shared_storage/shared_storage_worklet_host.cc
++++ b/content/browser/shared_storage/shared_storage_worklet_host.cc
+@@ -24,4 +24,6 @@
+ #include "content/browser/shared_storage/shared_storage_worklet_host.h"
+ #include "content/browser/shared_storage/shared_storage_document_service_impl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -418,7 +420,21 @@ void SharedStorageWorkletHost::SelectURL(
+     blink::mojom::SharedStorageWorkletHost::SelectURLCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_ss_host_select_url:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Reject browser-side Shared Storage SelectURL under active Prism FPI.
++      std::move(callback).Run(
++          /*success=*/false,
++          /*error_message=*/"Shared Storage worklet disabled under Prism FPI.",
++          /*result_config=*/std::nullopt);
++      return;
++    }
++  }
+   if (!document_service_) {
+     std::move(callback).Run(
+         /*success=*/false, /*error_message=*/"Document service unavailable.",
+         /*result_config=*/std::nullopt);
+     return;
+   }
+@@ -542,6 +558,19 @@ void SharedStorageWorkletHost::Run(
+     blink::mojom::SharedStorageWorkletHost::RunCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_ss_host_run:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Reject browser-side Shared Storage Run under active Prism FPI.
++      std::move(callback).Run(
++          /*success=*/false,
++          /*error_message=*/"Shared Storage worklet disabled under Prism FPI.");
++      return;
++    }
++  }
+   if (!document_service_) {
+     std::move(callback).Run(
+         /*success=*/false, /*error_message=*/"Document service unavailable.");
+     return;
+   }

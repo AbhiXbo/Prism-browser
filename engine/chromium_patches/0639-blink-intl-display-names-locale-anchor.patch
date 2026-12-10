@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 639/640] v8/intl: enforce Intl.DisplayNames region, language, and currency ICU locale anchor coherence per Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-display-names.cc b/v8/src/objects/js-display-names.cc
+index a00063c..b00063c
+--- a/v8/src/objects/js-display-names.cc
++++ b/v8/src/objects/js-display-names.cc
+@@ -20,4 +20,7 @@
+ #include "v8/src/objects/js-display-names.h"
+ #include "v8/src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <memory>
++#include <string>
+ 
+ namespace v8 {
+@@ -442,5 +445,22 @@ MaybeDirectHandle<JSDisplayNames> JSDisplayNames::New(
+   std::string locale_str = r.locale;
+   icu::Locale icu_locale = r.icu_locale;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // When locales argument is omitted or resolves to the host default,
++      // anchor Intl.DisplayNames region/language/currency ICU lookup tables
++      // strictly to the active Prism profile locale.
++      if (IsUndefined(*locales, isolate) || locale_str.empty() ||
++          locale_str == "und") {
++        UErrorCode status = U_ZERO_ERROR;
++        icu::Locale anchored =
++            icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++        if (U_SUCCESS(status) && !anchored.isBogus()) {
++          icu_locale = anchored;
++          locale_str = profile->locale;
++        }
++      }
++    }
++  }
+   std::unique_ptr<DisplayNamesInternal> internal(
+       CreateInternal(icu_locale, style_enum, type_enum, fallback_enum,
+                      language_display_enum));
+@@ -518,6 +538,15 @@ DirectHandle<JSObject> JSDisplayNames::ResolvedOptions(
+   Factory* factory = isolate->factory();
+   DisplayNamesInternal* internal = holder->internal()->ptr();
+   std::string resolved_locale = internal->locale();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Ensure resolvedOptions().locale matches the anchored Prism profile
++      // locale whenever DisplayNames falls back to default host ICU data.
++      if (resolved_locale.empty() || resolved_locale == "und") {
++        resolved_locale = profile->locale;
++      }
++    }
++  }
+   DirectHandle<String> locale =
+       factory->NewStringFromAsciiChecked(resolved_locale.c_str());
+   DirectHandle<JSObject> options = factory->NewJSObject(isolate->object_function());
+
+diff --git a/v8/src/objects/intl-objects.cc b/v8/src/objects/intl-objects.cc
+index a00063d..b00063d
+--- a/v8/src/objects/intl-objects.cc
++++ b/v8/src/objects/intl-objects.cc
+@@ -24,4 +24,6 @@
+ #include "v8/src/objects/intl-objects.h"
+ #include "unicode/locid.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace v8 {
+@@ -1624,5 +1626,13 @@ std::string Intl::DefaultLocale(Isolate* isolate) {
+   std::string locale = isolate->DefaultLocale();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor ECMA-402 default ICU locale resolution (used by
++      // Intl.DisplayNames for region, language, and currency formatting) to
++      // the active Prism profile locale rather than host OS locale settings.
++      return profile->locale;
++    }
++  }
+   if (locale.empty()) {
+     return "en-US";
+   }
+   return locale;

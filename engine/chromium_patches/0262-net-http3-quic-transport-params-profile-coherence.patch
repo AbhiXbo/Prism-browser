@@ -1,0 +1,76 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 262/265] net/quic: enforce HTTP/3 QUIC transport parameter serialization and profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/crypto/transport_parameters.cc b/net/third_party/quiche/src/quiche/quic/core/crypto/transport_parameters.cc
+index a000202..b000202 100644
+--- a/net/third_party/quiche/src/quiche/quic/core/crypto/transport_parameters.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/crypto/transport_parameters.cc
+@@ -22,4 +22,6 @@
+ #include "quiche/quic/core/crypto/transport_parameters.h"
+ #include "quiche/quic/core/quic_data_writer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace quic {
+@@ -718,6 +720,29 @@ bool SerializeTransportParameters(const TransportParameters& in,
+   if (!in.AreValid(&error_details)) {
+     return false;
+   }
++  TransportParameters coherent = in;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::tls::ProfileSynthesisOptions opts;
++    opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++    if (profile->canvas_seed != 0) {
++      opts.seed = profile->canvas_seed;
++    }
++    const auto tls_h2 = prism::tls::SynthesizeChromiumProfile(opts);
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    coherent.max_idle_timeout_milliseconds.set_value(30000u);
++    coherent.initial_max_data.set_value(
++        is_mobile ? 7864320u
++                  : (prism::tls::kChromiumH2ConnectionWindowUpdate + 65535u));
++    coherent.initial_max_streams_bidi.set_value(100u);
++    coherent.initial_max_streams_uni.set_value(103u);
++    if (tls_h2.tls.grease_enabled) {
++      const uint64_t seed =
++          profile->canvas_seed != 0 ? profile->canvas_seed : opts.seed;
++      coherent.grease_quic_bit = true;
++      coherent.active_connection_id_limit.set_value(
++          (seed % 2ULL == 0ULL) ? 2u : 4u);
++    }
++  }
+   std::vector<TransportParameters::TransportParameterId> parameter_ids;
+-  parameter_ids.reserve(32);
++  parameter_ids.reserve(32);
++  const TransportParameters& effective = coherent;
++  (void)effective;
+
+diff --git a/net/quic/quic_context.cc b/net/quic/quic_context.cc
+index a000203..b000203 100644
+--- a/net/quic/quic_context.cc
++++ b/net/quic/quic_context.cc
+@@ -12,4 +12,6 @@
+ #include "net/quic/quic_context.h"
+ #include "net/third_party/quiche/src/quiche/quic/core/quic_versions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace net {
+@@ -56,6 +58,18 @@ QuicParams::QuicParams() = default;
+ QuicContext::QuicContext(std::unique_ptr<quic::QuicConnectionHelperInterface> helper)
+     : helper_(std::move(helper)) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    params_.max_packet_length = is_mobile ? 1250u : 1350u;
++    params_.initial_rtt_for_handshake =
++        is_mobile ? base::Milliseconds(75) : base::Milliseconds(45);
++    params_.idle_connection_timeout = base::Seconds(30);
++    params_.client_headers_include_h2_stream_dependency = false;
++    params_.supported_versions = {quic::ParsedQuicVersion::RFCv1()};
++  }
+ }

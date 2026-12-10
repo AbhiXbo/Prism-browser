@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 828/830] js/src/wasm: clamp WebAssembly multi-memory section count and instantiation ceiling in WasmValidate and WasmModule under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/wasm/WasmValidate.cpp b/js/src/wasm/WasmValidate.cpp
+index 3000828..4000828
+--- a/js/src/wasm/WasmValidate.cpp
++++ b/js/src/wasm/WasmValidate.cpp
+@@ -28,4 +28,31 @@
+ #include "wasm/WasmValidate.h"
+ #include "wasm/WasmConstants.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismMaxWasmMultiMemoryCount = 16u;
++constexpr uint32_t kPrismMaxWasmMultiMemoryPages = 4096u;
++
++[[nodiscard]] bool IsPrismWasmMultiMemoryClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t ResolvePrismMultiMemoryLimit(
++    uint32_t aEngineLimit) noexcept {
++  return std::min(aEngineLimit, kPrismMaxWasmMultiMemoryCount);
++}
++
++[[nodiscard]] uint32_t ClampPrismMultiMemoryInitialPages(
++    uint32_t aRequestedPages) noexcept {
++  return std::min(aRequestedPages, kPrismMaxWasmMultiMemoryPages);
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -2410,9 +2437,17 @@ static bool DecodeMemorySection(Decoder& d, ModuleEnvironment* env) {
+   uint32_t numMemories = 0;
+   if (!d.readVarU32(&numMemories)) {
+     return d.fail("failed to read memory count");
+   }
+-  if (numMemories > MaxMemories) {
++  const uint32_t effectiveMaxMemories =
++      IsPrismWasmMultiMemoryClampActive()
++          ? ResolvePrismMultiMemoryLimit(MaxMemories)
++          : MaxMemories;
++  if (numMemories > effectiveMaxMemories) {
+     return d.fail("too many memories");
+   }
++  if (IsPrismWasmMultiMemoryClampActive()) {
++    env->noteMultiMemoryPageCeiling(
++        ClampPrismMultiMemoryInitialPages(kPrismMaxWasmMultiMemoryPages));
++  }
+   return DecodeMemoryDefinitions(d, env, numMemories);
+ }
+diff --git a/js/src/wasm/WasmModule.cpp b/js/src/wasm/WasmModule.cpp
+index 3000828..4000828
+--- a/js/src/wasm/WasmModule.cpp
++++ b/js/src/wasm/WasmModule.cpp
+@@ -32,4 +32,24 @@
+ #include "wasm/WasmModule.h"
+ #include "wasm/WasmInstance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismModuleMultiMemoryCap = 16u;
++
++[[nodiscard]] bool IsPrismModuleMultiMemoryGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool ExceedsPrismMultiMemoryCap(uint32_t aMemoryCount) noexcept {
++  return aMemoryCount > kPrismModuleMultiMemoryCap;
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -918,5 +938,11 @@ bool Module::instantiateMemories(JSContext* cx,
+                                  const ImportValues& imports,
+                                  WasmMemoryObjectVector* memories) const {
+   const uint32_t totalMemories = static_cast<uint32_t>(metadata().memories.length());
++  if (IsPrismModuleMultiMemoryGuardActive() &&
++      ExceedsPrismMultiMemoryCap(totalMemories)) {
++    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
++                              JSMSG_WASM_MEMORY_LIMIT_EXCEEDED);
++    return false;
++  }
+   return memories->reserve(totalMemories);
+ }

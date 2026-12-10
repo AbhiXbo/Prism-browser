@@ -1,0 +1,30 @@
+# Prism Browser — A-to-Z Chromium C++ Source-Level Anti-Detect Map
+
+> **License:** `MIT OR Apache-2.0` (100% Clean-Room Architectural Specification)
+> **Rule:** Zero JavaScript injection, zero MV3 spoofing extensions, zero stock-Chrome faking. Every vector below is enforced natively in C++20 via `--prism-profile=<path/to/prism_profile.json>`.
+
+## 10-Subsystem Chromium C++ Patch Map
+
+| # | Subsystem | Exact Chromium C++ Source Paths | Anti-Detect Invariant Enforced in C++ |
+| --- | --- | --- | --- |
+| 1 | **Process & Profile Loader** | `base/base_switches.cc`, `content/browser/renderer_host/render_process_host_impl.cc`, `content/browser/gpu/gpu_process_host.cc`, `content/browser/utility_process_host.cc` | Load `prism_profile.json` once natively in C++ and propagate across Browser, Renderer, GPU, Network, and Audio child processes without leaking identity in JS or detectable switches. |
+| 2 | **Network, TLS JA4, HTTP/2, QUIC, SOCKS5 & Loopback** | `net/socket/ssl_client_socket_impl.cc`, `net/spdy/spdy_session.cc`, `net/quic/quic_session_pool.cc`, `net/socket/socks5_client_socket.cc`, `net/dns/host_resolver_manager.cc`, `net/socket/tcp_client_socket.cc` | Native BoringSSL JA4/GREASE alignment, HTTP/2 SETTINGS frame & QUIC transport params, RFC 1929 SOCKS5 auth, remote proxy-only DNS, and loopback port-scan cloaking (`127.0.0.1` control-plane ports answer closed to untrusted web origins). |
+| 3 | **Identity, Client Hints & Cross-Realm Workers** | `components/embedder_support/user_agent_utils.cc`, `third_party/blink/common/user_agent/user_agent_metadata.cc`, `third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc`, `navigator_device_memory.cc`, `core/workers/worker_navigator.cc`, `modules/service_worker/service_worker_global_scope.cc` | 100% identical User-Agent, `Sec-CH-UA*` high-entropy hints, `platform`, `hardwareConcurrency`, and `deviceMemory` across Main Window, `iframe`, DedicatedWorker, SharedWorker, and ServiceWorker. |
+| 4 | **Canvas 2D & OffscreenCanvas** | `third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc`, `offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc`, `core/html/canvas/text_metrics.cc` | Deterministic bounded-band noise on drawn readbacks (`toDataURL`, `getImageData`, `createImageBitmap`) while preserving exact unmodified pixels written via `putImageData` (defeats CreepJS canvas lie detectors). |
+| 5 | **WebGL / WebGL2 / ANGLE & WebGPU** | `third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc`, `webgl2_rendering_context_base.cc`, `modules/webgpu/gpu_adapter.cc` | OS-coherent `UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`, `getShaderPrecisionFormat`, extension allowlists, `readPixels`/PBO determinism, and OS-matched WebGPU adapters (`D3D11` Win, `Metal` macOS, `Vulkan` Linux). |
+| 6 | **WebAudio, MediaDevices & Codecs** | `third_party/blink/renderer/modules/webaudio/audio_buffer.cc`, `offline_audio_context.cc`, `analyser_node.cc`, `modules/mediastream/media_devices.cc`, `modules/media_capabilities/media_capabilities.cc`, `modules/webcodecs/video_encoder.cc` | Deterministic micro-perturbation in `getChannelData`/`copyFromChannel`/OfflineAudioContext, anchored sample rate, persona MediaDevices list, and realistic codec/WASM-SIMD limits. |
+| 7 | **Fonts, Layout & ClientRects** | `third_party/blink/renderer/platform/fonts/font_cache.cc`, `core/dom/element.cc`, `core/dom/range.cc`, `modules/speech/speech_synthesis.cc` | Strict OS font allowlist (zero macOS fonts on Windows or vice versa), `system-ui` normalization, deterministic subpixel `getBoundingClientRect`/`getClientRects`, and OS-matched speech voices. |
+| 8 | **Screen, Display, Timezone, Locale & CSS** | `ui/display/display.cc`, `third_party/blink/renderer/core/frame/screen.cc`, `local_dom_window.cc`, `v8/src/objects/js-collator.cc`, `core/css/media_values.cc`, `core/timing/performance.cc` | Coherent `screen`/`avail`/`outerHeight`/`innerHeight`/DPR, ICU timezone & `Intl` locale parity, CSS media queries (`pointer: fine`, `prefers-color-scheme`), and 100us `performance.now()` precision clamping. |
+| 9 | **WebRTC, Geolocation, Hardware Bus & Vault Isolation** | `third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.cc`, `modules/geolocation/geolocation.cc`, `modules/quota/storage_manager.cc`, `modules/sensor/sensor.cc`, `components/autofill/core/browser/personal_data_manager.cc`, `chrome/browser/profiles/profile_impl.cc` | Proxy-only ICE relay & mDNS host obfuscation, profile-anchored geolocation, memory-coherent storage quota, default-deny `WebSerial`/`WebMIDI`/`WebNFC`/`WebXR`, and strict per-profile Autofill/WebAuthn/Cookie/Cache isolation. |
+| 10 | **Anti-Automation & Isolated-World CDP/BiDi** | `third_party/blink/renderer/core/frame/navigator_automation_information.cc`, `v8/src/inspector/v8-runtime-agent-impl.cc`, `core/inspector/inspector_page_agent.cc` | Native `navigator.webdriver = false`, zero `Runtime.enable` object-serialization leaks, stripping `--enable-automation` / `--disable-popup-blocking`, and strictly isolated-world automation evaluation. |
+
+## Why Cross-Layer Coherence Matters More Than Any Single Patch
+
+Enterprise anti-bot systems (Cloudflare Turnstile, DataDome, Akamai, CreepJS, Pixelscan, BrowserScan) detect **contradictions across layers**, not missing single hooks:
+- Windows `User-Agent` + macOS `Metal` WebGL renderer → **instant flag**.
+- Main window `hardwareConcurrency = 8` + Web Worker `hardwareConcurrency = 16` → **instant flag**.
+- Canvas noise applied to `putImageData` write-then-readback test → **instant flag**.
+- Proxy IP in Germany + `Intl.DateTimeFormat` timezone in `Asia/Kolkata` + WebRTC local LAN IP leak → **instant flag**.
+- Local Control Plane listening on `127.0.0.1:17777` answering web-origin port scans → **instant flag**.
+
+Every Prism Browser hardware anchor in `corpus/anchors/` and every C++20 module in `engine/src_overlay/prism/` is verified against all 10 subsystems simultaneously.

@@ -1,0 +1,77 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 221/225] blink/keyboard: enforce Navigator.keyboard.getLayoutMap profile locale coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc b/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
+index a0001ae..b0001ae 100644
+--- a/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
++++ b/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/keyboard/keyboard_layout.h"
+ #include "third_party/blink/renderer/modules/keyboard/keyboard_layout_map.h"
++#include "prism/keyboard_css/prism_keyboard_css_color.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace blink {
+@@ -70,5 +73,30 @@ ScriptPromise<KeyboardLayoutMap> KeyboardLayout::GetKeyboardLayoutMap(
+   if (!IsLocalFrameAttached()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto target_os =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::keyboard_css::TargetOS::kMacOS
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::keyboard_css::TargetOS::kLinux
++            : prism::keyboard_css::TargetOS::kWindows;
++    const std::string_view effective_locale =
++        profile->locale.empty() ? std::string_view("en-US")
++                                : std::string_view(profile->locale);
++    const auto layout =
++        prism::keyboard_css::ResolveKeyboardLayout(effective_locale);
++    const auto entries =
++        prism::keyboard_css::SynthesizeKeyboardLayoutMap(target_os, layout);
++    HashMap<String, String> locale_map;
++    locale_map.ReserveCapacityForSize(static_cast<wtf_size_t>(entries.size()));
++    for (const auto& [code, key] : entries) {
++      locale_map.Set(String::FromUTF8(code), String::FromUTF8(key));
++    }
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<KeyboardLayoutMap>>(
++            script_state);
++    resolver->Resolve(MakeGarbageCollected<KeyboardLayoutMap>(locale_map));
++    return resolver->Promise();
++  }
+   EnsureServiceConnected();
+   return script_promise_resolver_->Promise();
+diff --git a/third_party/blink/renderer/modules/keyboard/keyboard_layout_map.cc b/third_party/blink/renderer/modules/keyboard/keyboard_layout_map.cc
+index a0001af..b0001af 100644
+--- a/third_party/blink/renderer/modules/keyboard/keyboard_layout_map.cc
++++ b/third_party/blink/renderer/modules/keyboard/keyboard_layout_map.cc
+@@ -12,4 +12,6 @@
+ #include "third_party/blink/renderer/modules/keyboard/keyboard_layout_map.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -42,5 +44,17 @@ bool KeyboardLayoutMap::GetMapEntry(ScriptState*,
+                                     const String& key,
+                                     String& value,
+                                     ExceptionState&) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    auto it = layout_map_.find(key);
++    if (it == layout_map_.end()) {
++      return false;
++    }
++    value = it->value;
++    return true;
++  }
+   auto it = layout_map_.find(key);
+   if (it == layout_map_.end()) {
+     return false;
+   }
+   value = it->value;
+   return true;
+ }

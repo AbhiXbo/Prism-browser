@@ -1,0 +1,129 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 567/570] netwerk/protocol/http: enforce OS/engine profile anchor coherence for HTTP/3 GREASE frame and unidirectional stream cadence in Necko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3ControlStream.cpp b/netwerk/protocol/http/Http3ControlStream.cpp
+index 3000567..4000567
+--- a/netwerk/protocol/http/Http3ControlStream.cpp
++++ b/netwerk/protocol/http/Http3ControlStream.cpp
+@@ -20,4 +20,50 @@
+ #include "Http3ControlStream.h"
+ #include "Http3Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismH3UniCadenceSalt = 0x4833554E49434144ULL;
++constexpr uint32_t kPrismH3MaxUniGreaseStreams = 2u;
++
++[[nodiscard]] uint64_t HashPrismH3CadenceScope(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string_view scope = !aProfile.anchor_id.empty()
++                                     ? std::string_view(aProfile.anchor_id)
++                                     : std::string_view(aProfile.profile_id);
++  uint64_t hash = 14695981039346656037ULL ^ aProfile.rects_seed;
++  for (unsigned char ch : scope) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  return hash;
++}
++
++[[nodiscard]] uint32_t ComputePrismUniGreaseStreamCount(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  if (isMobile) {
++    return 1u;
++  }
++  const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      HashPrismH3CadenceScope(aProfile), kPrismH3UniCadenceSalt, 0ULL);
++  return std::clamp(static_cast<uint32_t>(1u + (derived % 2ULL)), 1u,
++                    kPrismH3MaxUniGreaseStreams);
++}
++
++[[nodiscard]] uint64_t DerivePrismUniGreaseStreamType(
++    const prism::PrismRuntimeProfile& aProfile, uint32_t aSlot) noexcept {
++  const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      HashPrismH3CadenceScope(aProfile), kPrismH3UniCadenceSalt ^ 0x54595045ULL,
++      static_cast<uint64_t>(aSlot));
++  const uint64_t n = (derived % 0x3FFFULL) + 1ULL;
++  return (0x1FULL * n) + 0x21ULL;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -148,3 +194,16 @@ nsresult Http3ControlStream::ScheduleGreaseUnidirectionalStreams() {
+   uint32_t streamCount = PickDefaultUniGreaseCount();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      streamCount = ComputePrismUniGreaseStreamCount(*profile);
++      for (uint32_t slot = 0; slot < streamCount; ++slot) {
++        const uint64_t uniType = DerivePrismUniGreaseStreamType(*profile, slot);
++        nsresult rv = OpenGreaseUnidirectionalStreamWithType(uniType);
++        if (NS_FAILED(rv)) {
++          return rv;
++        }
++      }
++      return NS_OK;
++    }
++  }
+   return OpenDefaultGreaseUnidirectionalStreams(streamCount);
+ }
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000667..4000667
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -52,4 +52,38 @@
+ #include "Http3Session.h"
+ #include "Http3ControlStream.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismH3FrameCadenceSalt = 0x4833434144454E43ULL;
++
++[[nodiscard]] uint64_t HashPrismSessionCadenceAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string_view scope = !aProfile.anchor_id.empty()
++                                     ? std::string_view(aProfile.anchor_id)
++                                     : std::string_view(aProfile.profile_id);
++  uint64_t hash = 14695981039346656037ULL ^ aProfile.canvas_seed;
++  for (unsigned char ch : scope) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  return hash;
++}
++
++[[nodiscard]] bool ShouldEmitPrismGreaseFrameAtTurn(
++    const prism::PrismRuntimeProfile& aProfile, uint64_t aTurnIndex) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t stride = isMobile ? 8ULL : 4ULL;
++  const uint64_t phase = prism::PrismProfileLoader::DeriveSubsystemSeed(
++                             HashPrismSessionCadenceAnchor(aProfile),
++                             kPrismH3FrameCadenceSalt, 0ULL) %
++                         stride;
++  return (aTurnIndex % stride) == phase;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -712,3 +746,8 @@ bool Http3Session::ShouldScheduleGreaseFrame(uint64_t aFrameTurn) const {
+   const bool defaultEmit = RollRandomGreaseCadence(aFrameTurn);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return ShouldEmitPrismGreaseFrameAtTurn(*profile, aFrameTurn);
++    }
++  }
+   return defaultEmit;
+ }

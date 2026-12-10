@@ -1,0 +1,62 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 258/260] blink/client_hints: enforce Sec-CH-UA-Form-Factors header and NavigatorUAData profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+index a0001fa..b0001fa 100644
+--- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+@@ -42,4 +42,6 @@
+ #include "third_party/blink/renderer/core/loader/frame_fetch_context.h"
+ #include "services/network/public/cpp/client_hints.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
+ 
+ namespace blink {
+@@ -816,6 +818,25 @@ void FrameFetchContext::AddClientHintsIfNecessary(
+   if (ShouldSendClientHint(
+           ClientHintsMode::kStandard, policy, resource_origin, is_1p_origin,
+           network::mojom::blink::WebClientHintsType::kUAFormFactors,
+           hints_preferences)) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      prism::ua::PrismProfileConfig cfg;
++      cfg.platform = profile->platform.empty() ? "Windows" : profile->platform;
++      cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                    profile->os_family_enum == prism::OsFamily::kIOS);
++      const auto prism_meta = prism::ua::BuildUserAgentMetadata(cfg);
++      const auto ch_headers = prism::ua::BuildHttpClientHintHeaders(prism_meta);
++      request.SetHttpHeaderField(
++          AtomicString(
++              network::GetClientHintToNameMap()
++                  .at(network::mojom::WebClientHintsType::kUAFormFactors)
++                  .c_str()),
++          AtomicString::FromUTF8(ch_headers.sec_ch_ua_form_factors));
++    } else {
+       SetHeaderIfMissing(
+           request, network::mojom::blink::WebClientHintsType::kUAFormFactors,
+           ua_metadata->SerializeFormFactors());
++    }
+   }
+
+diff --git a/third_party/blink/renderer/core/frame/navigator_ua_data.cc b/third_party/blink/renderer/core/frame/navigator_ua_data.cc
+index a0001fb..b0001fb 100644
+--- a/third_party/blink/renderer/core/frame/navigator_ua_data.cc
++++ b/third_party/blink/renderer/core/frame/navigator_ua_data.cc
+@@ -154,4 +154,21 @@ void NavigatorUAData::SetFormFactors(Vector<String> form_factors) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::ua::PrismProfileConfig cfg;
++    cfg.platform = profile->platform.empty() ? "Windows" : profile->platform;
++    cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                  profile->os_family_enum == prism::OsFamily::kIOS);
++    const auto prism_meta = prism::ua::BuildUserAgentMetadata(cfg);
++    const auto snapshot = prism::ua::BuildNavigatorUADataSnapshot(prism_meta);
++    form_factors_.clear();
++    form_factors_.ReserveInitialCapacity(
++        static_cast<wtf_size_t>(snapshot.form_factors.size()));
++    for (const auto& entry : snapshot.form_factors) {
++      form_factors_.push_back(String::FromUTF8(entry));
++    }
++    return;
++  }
+   form_factors_ = std::move(form_factors);
+ }

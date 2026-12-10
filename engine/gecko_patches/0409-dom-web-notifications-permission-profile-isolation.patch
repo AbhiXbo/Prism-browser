@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 409/410] extensions/permissions + dom/notification: partition Web Notifications permission lookups and IPC queries per active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/extensions/permissions/PermissionManager.cpp b/extensions/permissions/PermissionManager.cpp
+index 3000409..4000409
+--- a/extensions/permissions/PermissionManager.cpp
++++ b/extensions/permissions/PermissionManager.cpp
+@@ -32,4 +32,40 @@
+ #include "mozilla/PermissionManager.h"
+ #include "nsIPermissionManager.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++namespace {
++
++constexpr std::string_view kDesktopNotificationType = "desktop-notification";
++
++[[nodiscard]] bool IsDesktopNotificationPermission(
++    const nsACString& aType) noexcept {
++  return std::string_view(aType.BeginReading(), aType.Length()) ==
++         kDesktopNotificationType;
++}
++
++[[nodiscard]] std::string ResolveActivePrismProfilePartition() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return profile->profile_id;
++    }
++    if (!profile->anchor_id.empty()) {
++      return profile->anchor_id;
++    }
++  }
++  return {};
++}
++
++[[nodiscard]] nsCString BuildProfileScopedNotificationType(
++    const std::string& aPartition) {
++  nsCString scoped;
++  scoped.AssignLiteral("desktop-notification::prism:");
++  scoped.Append(aPartition.data(), aPartition.size());
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1640,3 +1676,15 @@ nsresult PermissionManager::TestPermissionFromPrincipal(
+     nsIPrincipal* aPrincipal, const nsACString& aType, uint32_t* aPermission) {
++  if (IsDesktopNotificationPermission(aType)) {
++    const std::string partition = ResolveActivePrismProfilePartition();
++    if (!partition.empty()) {
++      const nsCString scopedType = BuildProfileScopedNotificationType(partition);
++      const nsresult rv =
++          TestPermissionInternal(aPrincipal, scopedType, aPermission);
++      if (NS_FAILED(rv)) {
++        *aPermission = nsIPermissionManager::UNKNOWN_ACTION;
++      }
++      return NS_OK;
++    }
++  }
+   return TestPermissionInternal(aPrincipal, aType, aPermission);
+ }
+@@ -1712,5 +1760,13 @@ nsresult PermissionManager::AddInternal(
+     nsIPrincipal* aPrincipal, const nsACString& aType, uint32_t aPermission,
+     uint32_t aExpireType, int64_t aExpireTime) {
++  if (IsDesktopNotificationPermission(aType)) {
++    const std::string partition = ResolveActivePrismProfilePartition();
++    if (!partition.empty()) {
++      const nsCString scopedType = BuildProfileScopedNotificationType(partition);
++      return AddPermissionRecord(aPrincipal, scopedType, aPermission,
++                                 aExpireType, aExpireTime);
++    }
++  }
+   return AddPermissionRecord(aPrincipal, aType, aPermission, aExpireType,
+                              aExpireTime);
+ }
+diff --git a/dom/notification/NotificationParent.cpp b/dom/notification/NotificationParent.cpp
+index 3000509..4000509
+--- a/dom/notification/NotificationParent.cpp
++++ b/dom/notification/NotificationParent.cpp
+@@ -24,4 +24,6 @@
+ #include "NotificationParent.h"
+ #include "mozilla/dom/Notification.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::dom::notification {
+@@ -148,4 +150,11 @@ mozilla::ipc::IPCResult NotificationParent::RecvGetPermission(
+     nsIPrincipal* aPrincipal, NotificationPermission* aOutPermission) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if ((!profile->profile_id.empty() || !profile->anchor_id.empty()) &&
++        (!aPrincipal || aPrincipal->GetIsNullPrincipal())) {
++      *aOutPermission = NotificationPermission::Default;
++      return IPC_OK();
++    }
++  }
+   *aOutPermission = Notification::GetPermission(aPrincipal);
+   return IPC_OK();
+ }

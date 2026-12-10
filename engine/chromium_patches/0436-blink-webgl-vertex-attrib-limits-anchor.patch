@@ -1,0 +1,107 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 436/440] blink/webgl: anchor WebGL vertex attribute limits and instanced divisor bounds to active profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a000436..b000436
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -52,4 +52,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_vertex_array_object_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -3820,6 +3823,45 @@ ScriptValue WebGLRenderingContextBase::GetIntParameter(
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor WebGL vertex attribute and vertex-stage uniform/varying limits to
++    // the active OS/GPU profile so host discrete GPUs with 32 vertex attributes
++    // or 4096 vertex uniform vectors do not diverge from the profile anchor.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    GLint anchored_ceiling = 0;
++    switch (pname) {
++      case GL_MAX_VERTEX_ATTRIBS:
++        anchored_ceiling = 16;
++        break;
++      case GL_MAX_VERTEX_UNIFORM_VECTORS:
++        anchored_ceiling = is_mobile ? 256 : 1024;
++        break;
++      case GL_MAX_VARYING_VECTORS:
++        anchored_ceiling = is_mobile ? 15 : 30;
++        break;
++      case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS:
++        anchored_ceiling = 16;
++        break;
++      case GL_MAX_VERTEX_ATTRIB_STRIDE:
++        anchored_ceiling = 2048;
++        break;
++      case GL_MAX_VERTEX_ATTRIB_RELATIVE_OFFSET:
++        anchored_ceiling = 2047;
++        break;
++      default:
++        break;
++    }
++    if (anchored_ceiling > 0) {
++      GLint driver_value = 0;
++      ContextGL()->GetIntegerv(pname, &driver_value);
++      const GLint clamped =
++          driver_value > 0 ? std::min(driver_value, anchored_ceiling)
++                           : anchored_ceiling;
++      return WebGLAny(script_state, clamped);
++    }
++  }
+   GLint value = 0;
+   ContextGL()->GetIntegerv(pname, &value);
+   return WebGLAny(script_state, value);
+@@ -6412,5 +6454,16 @@ bool WebGLRenderingContextBase::ValidateVertexAttribIndex(
+     const char* function_name,
+     GLuint index) {
++  if (prism::PrismProfileLoader::GetActive()) {
++    // Enforce the anchored GL_MAX_VERTEX_ATTRIBS ceiling (16) during index
++    // validation so probing vertexAttribPointer/enableVertexAttribArray at
++    // index >= 16 produces identical GL_INVALID_VALUE across host GPUs.
++    constexpr GLuint kAnchoredMaxVertexAttribs = 16;
++    if (index >= kAnchoredMaxVertexAttribs) {
++      SynthesizeGLError(GL_INVALID_VALUE, function_name,
++                        "index out of anchored MAX_VERTEX_ATTRIBS range");
++      return false;
++    }
++  }
+   if (index >= MaxVertexAttribs()) {
+     SynthesizeGLError(GL_INVALID_VALUE, function_name, "index out of range");
+     return false;
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000437..b000437
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_vertex_array_object_base.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -4390,6 +4392,16 @@ void WebGL2RenderingContextBase::vertexAttribDivisor(GLuint index,
+   if (isContextLost()) {
+     return;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    // Keep WebGL2 instanced attribute divisor index bounds coherent with the
++    // anchored MAX_VERTEX_ATTRIBS ceiling.
++    constexpr GLuint kAnchoredMaxVertexAttribs = 16;
++    if (index >= kAnchoredMaxVertexAttribs) {
++      SynthesizeGLError(GL_INVALID_VALUE, "vertexAttribDivisor",
++                        "index out of anchored MAX_VERTEX_ATTRIBS range");
++      return;
++    }
++  }
+   if (!ValidateVertexAttribIndex("vertexAttribDivisor", index)) {
+     return;
+   }

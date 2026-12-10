@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 534/535] layout/generic: quantize CSS Anchor Positioning anchor() and anchor-size() subpixel coordinates in Gecko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/generic/AnchorPositioningUtils.cpp b/layout/generic/AnchorPositioningUtils.cpp
+index 3000534..4000534
+--- a/layout/generic/AnchorPositioningUtils.cpp
++++ b/layout/generic/AnchorPositioningUtils.cpp
+@@ -22,4 +22,39 @@
+ #include "AnchorPositioningUtils.h"
+ #include "nsIFrame.h"
++#include "nsCoord.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++// 1/4 CSS px in Gecko app units (60 app units = 1 CSS px -> 15 app units).
++constexpr nscoord kPrismAnchorSubpixelStepAppUnits = 15;
++
++[[nodiscard]] nscoord QuantizeAnchorAppUnits(
++    nscoord aCoord, const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const double dpr = std::clamp(aProfile.dpr > 0.0 ? aProfile.dpr : 1.0,
++                                1.0, 4.0);
++  const nscoord step = (dpr >= 2.0) ? kPrismAnchorSubpixelStepAppUnits
++                                    : (kPrismAnchorSubpixelStepAppUnits * 2);
++  if (step <= 0) {
++    return aCoord;
++  }
++  const double scaled =
++      std::round(static_cast<double>(aCoord) / static_cast<double>(step));
++  return static_cast<nscoord>(scaled * static_cast<double>(step));
++}
++
++[[nodiscard]] nsRect QuantizeAnchorRect(
++    const nsRect& aRect,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return nsRect(QuantizeAnchorAppUnits(aRect.x, aProfile),
++                QuantizeAnchorAppUnits(aRect.y, aProfile),
++                std::max<nscoord>(0, QuantizeAnchorAppUnits(aRect.width, aProfile)),
++                std::max<nscoord>(0, QuantizeAnchorAppUnits(aRect.height, aProfile)));
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -214,4 +249,11 @@ Maybe<nscoord> AnchorPositioningUtils::ResolveAnchorPosRectOffset(
+     const AnchorPosResolutionParams& aParams) {
+   Maybe<nscoord> resolved = ComputeAnchorPosOffsetImpl(aParams);
++  if (resolved.isSome()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        resolved = Some(QuantizeAnchorAppUnits(resolved.value(), *profile));
++      }
++    }
++  }
+   return resolved;
+ }
+@@ -268,4 +310,13 @@ Maybe<nscoord> AnchorPositioningUtils::ResolveAnchorSize(
+     const AnchorPosResolutionParams& aParams) {
+   Maybe<nscoord> resolved = ComputeAnchorSizeImpl(aParams);
++  if (resolved.isSome()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        const nscoord quantized =
++            std::max<nscoord>(0, QuantizeAnchorAppUnits(resolved.value(), *profile));
++        resolved = Some(quantized);
++      }
++    }
++  }
+   return resolved;
+ }
+diff --git a/layout/generic/AbsoluteContainingBlock.cpp b/layout/generic/AbsoluteContainingBlock.cpp
+index 3000634..4000634
+--- a/layout/generic/AbsoluteContainingBlock.cpp
++++ b/layout/generic/AbsoluteContainingBlock.cpp
+@@ -28,4 +28,23 @@
+ #include "AbsoluteContainingBlock.h"
+ #include "AnchorPositioningUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr nscoord kPrismAbsAnchorStepAppUnits = 15;
++
++[[nodiscard]] nscoord QuantizeInsetAppUnits(nscoord aInset,
++                                            double aDpr) noexcept {
++  const double clampedDpr = std::clamp(aDpr > 0.0 ? aDpr : 1.0, 1.0, 4.0);
++  const nscoord step = (clampedDpr >= 2.0) ? kPrismAbsAnchorStepAppUnits
++                                           : (kPrismAbsAnchorStepAppUnits * 2);
++  const double rounded =
++      std::round(static_cast<double>(aInset) / static_cast<double>(step));
++  return static_cast<nscoord>(rounded * static_cast<double>(step));
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -418,3 +437,11 @@ void AbsoluteContainingBlock::ResolveAnchorPositionedInsets(
+     nsMargin& aInsets) const {
+   ComputeAnchorInsetsImpl(aInsets);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aInsets.top = QuantizeInsetAppUnits(aInsets.top, profile->dpr);
++      aInsets.right = QuantizeInsetAppUnits(aInsets.right, profile->dpr);
++      aInsets.bottom = QuantizeInsetAppUnits(aInsets.bottom, profile->dpr);
++      aInsets.left = QuantizeInsetAppUnits(aInsets.left, profile->dpr);
++    }
++  }
+ }

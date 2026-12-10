@@ -1,0 +1,87 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 27/28] blink/timing+webaudio: apply monotonic high-resolution clock coarsening and bounded jitter clamping
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/performance.cc b/third_party/blink/renderer/core/timing/performance.cc
+index 1000043..2000043 100644
+--- a/third_party/blink/renderer/core/timing/performance.cc
++++ b/third_party/blink/renderer/core/timing/performance.cc
+@@ -52,11 +52,36 @@
+ #include "third_party/blink/renderer/core/timing/performance.h"
+ #include "third_party/blink/renderer/core/timing/performance_timing.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++prism::timing::MonotonicTimingClamper& GetPerformanceTimingClamper(
++    const prism::PrismRuntimeProfile& profile) noexcept {
++  static prism::timing::MonotonicTimingClamper clamper([&profile]() {
++    prism::timing::TimingConfig cfg;
++    cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile.canvas_seed, 0x54494D494E475F30ULL);
++    cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile.audio_seed, 0x54494D494E475F31ULL);
++    cfg.perf_quantum_ms = 0.1;
++    cfg.perf_max_jitter_ms = 0.025;
++    cfg.preserve_zero_origin = true;
++    return cfg;
++  }());
++  return clamper;
++}
++
++}  // namespace
++
+ DOMHighResTimeStamp Performance::now() const {
+   const double raw_ms = MonotonicTimeToDOMHighResTimeStamp(
+       time_origin_, tick_clock_->NowTicks(),
+       /*allow_negative_value=*/false, cross_origin_isolated_capability_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return GetPerformanceTimingClamper(*profile).ClampPerformanceNowMs(raw_ms);
++  }
+   return raw_ms;
+ }
+diff --git a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
+index 1000044..2000044 100644
+--- a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
+@@ -40,10 +40,37 @@
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_destination_node.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++prism::timing::MonotonicTimingClamper& GetAudioTimingClamper(
++    const prism::PrismRuntimeProfile& profile) noexcept {
++  static prism::timing::MonotonicTimingClamper clamper([&profile]() {
++    prism::timing::TimingConfig cfg;
++    cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile.audio_seed, 0x415544494F544D30ULL);
++    cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile.canvas_seed, 0x415544494F544D31ULL);
++    cfg.audio_sample_rate_hz = 48000.0;
++    cfg.audio_render_quantum_frames = 128;
++    cfg.audio_min_quantum_sec = 0.001;
++    cfg.audio_max_jitter_sec = 0.00025;
++    cfg.preserve_zero_origin = true;
++    return cfg;
++  }());
++  return clamper;
++}
++
++}  // namespace
++
+ double BaseAudioContext::currentTime() const {
+   const double raw_sec = destination() ? destination()->CurrentTime() : 0.0;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return GetAudioTimingClamper(*profile).ClampAudioCurrentTimeSec(raw_sec);
++  }
+   return raw_sec;
+ }
+ 

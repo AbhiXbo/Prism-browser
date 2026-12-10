@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 478/480] net/http: bind HttpVaryData matching and cache lookup coherence to active Prism profile and FPI scope
+License: MIT OR Apache-2.0
+
+diff --git a/net/http/http_vary_data.cc b/net/http/http_vary_data.cc
+index a000485..b000485
+--- a/net/http/http_vary_data.cc
++++ b/net/http/http_vary_data.cc
+@@ -12,4 +12,7 @@
+ #include "net/http/http_vary_data.h"
+ #include "net/http/http_request_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -42,12 +45,23 @@ bool HttpVaryData::Init(const HttpRequestInfo& request_info,
+   size_t iter = 0;
+   while (std::optional<std::string_view> name =
+              response_headers.EnumerateHeader(&iter, "vary")) {
+     if (*name == "*") {
+       return false;
+     }
+     AddField(request_info, *name, &ctx);
+     processed_header = true;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Fold active Prism profile identity and FPI network isolation key into
++      // the Vary digest so cached variants never collide across profiles.
++      const std::string profile_vary_salt =
++          "prism_vary_fpi:" + profile->profile_id + "|" + profile->anchor_id +
++          "|" + request_info.network_isolation_key.ToDebugString();
++      ctx.Update(base::as_byte_span(profile_vary_salt));
++      processed_header = true;
++    }
++  }
+   if (!processed_header) {
+     return false;
+   }
+@@ -88,6 +102,29 @@ bool HttpVaryData::MatchesRequest(
+   if (!is_valid_) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_vary_match_mu;
++      static std::string g_last_vary_profile_scope;
++      const std::string active_scope =
++          "prism_vary_fpi:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_vary_match_mu);
++        if (!g_last_vary_profile_scope.empty() &&
++            g_last_vary_profile_scope != active_scope) {
++          profile_switched = true;
++        }
++        g_last_vary_profile_scope = active_scope;
++      }
++      // Refuse Vary cache hits when a profile transition occurred or when the
++      // request lacks a populated First-Party Isolation key.
++      if (profile_switched ||
++          !request_info.network_isolation_key.IsFullyPopulated()) {
++        return false;
++      }
++    }
++  }
+   HttpVaryData new_vary_data;
+   if (!new_vary_data.Init(request_info, cached_response_headers)) {
+     return false;
+diff --git a/net/http/http_cache_lookup_manager.cc b/net/http/http_cache_lookup_manager.cc
+index a000486..b000486
+--- a/net/http/http_cache_lookup_manager.cc
++++ b/net/http/http_cache_lookup_manager.cc
+@@ -10,4 +10,7 @@
+ #include "net/http/http_cache_lookup_manager.h"
+ #include "net/http/http_cache.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -122,6 +125,29 @@ void HttpCacheLookupManager::OnPushPromise(
+   if (!http_cache_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_cache_lookup_mu;
++      static std::string g_last_lookup_scope;
++      const std::string active_scope =
++          "prism_cache_vary:" + profile->profile_id + "|" + profile->anchor_id;
++      bool scope_mismatch = false;
++      {
++        std::lock_guard<std::mutex> lock(g_cache_lookup_mu);
++        if (!g_last_lookup_scope.empty() &&
++            g_last_lookup_scope != active_scope) {
++          scope_mismatch = true;
++        }
++        g_last_lookup_scope = active_scope;
++      }
++      // Drop speculative cache lookup validation if the active Prism profile
++      // changed since the previous lookup, preserving Vary FPI coherence.
++      if (scope_mismatch) {
++        lookup_transactions_.clear();
++        return;
++      }
++    }
++  }
+   GURL pushed_url = spdy::GetUrlFromHeaderBlock(headers);
+   if (!pushed_url.is_valid()) {
+     return;

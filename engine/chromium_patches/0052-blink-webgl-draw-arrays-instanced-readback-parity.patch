@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 52/56] blink/webgl: enforce drawArraysInstanced/drawElementsInstanced readback farbling parity
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h
+index 8000053..9000053 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h
+@@ -1134,6 +1134,11 @@ class MODULES_EXPORT WebGL2RenderingContextBase
+   GLenum last_pbo_pack_format_ = 0;
+   GLenum last_pbo_pack_type_ = 0;
++
++  // Tracks instanced draw invocations so subsequent synchronous or snapshot
++  // readbacks apply identical bounded deterministic WebGL farbling.
++  bool instanced_draw_dirty_ = false;
++  std::uint64_t instanced_draw_epoch_ = 0;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index 8000054..9000054 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -2610,6 +2610,16 @@ void WebGL2RenderingContextBase::drawArraysInstanced(GLenum mode,
+   if (isContextLost()) {
+     return;
+   }
++  if (instance_count < 0) {
++    SynthesizeGLError(GL_INVALID_VALUE, "drawArraysInstanced",
++                      "instanceCount < 0");
++    return;
++  }
++  if (prism::PrismProfileLoader::GetActive()) {
++    instanced_draw_dirty_ = true;
++    ++instanced_draw_epoch_;
++  }
+   ContextGL()->DrawArraysInstancedANGLE(mode, first, count, instance_count);
+ }
+ 
+@@ -2642,6 +2652,16 @@ void WebGL2RenderingContextBase::drawElementsInstanced(GLenum mode,
+   if (isContextLost()) {
+     return;
+   }
++  if (instance_count < 0) {
++    SynthesizeGLError(GL_INVALID_VALUE, "drawElementsInstanced",
++                      "instanceCount < 0");
++    return;
++  }
++  if (prism::PrismProfileLoader::GetActive()) {
++    instanced_draw_dirty_ = true;
++    ++instanced_draw_epoch_;
++  }
+   ContextGL()->DrawElementsInstancedANGLE(
+       mode, count, type, reinterpret_cast<void*>(offset), instance_count);
+ }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 8000055..9000055 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -42,6 +42,7 @@
+ #include "prism/profile_loader/prism_profile_loader.h"
+ #include "prism/webgl/prism_webgl_limits.h"
++#include "prism/canvas/prism_canvas_farbler.h"
+ 
+ namespace blink {
+ 
+@@ -4812,6 +4813,34 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+   ContextGL()->ReadPixels(x, y, width, height, format, type, pixels_data);
++  if (format == GL_RGBA && type == GL_UNSIGNED_BYTE && width > 0 &&
++      height > 0 && pixels_data != nullptr) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
++      const std::size_t byte_len =
++          row_bytes * static_cast<std::size_t>(height);
++      const std::uint64_t seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, prism::seed_domain::kWebGL);
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(
++              reinterpret_cast<std::uint8_t*>(pixels_data), byte_len),
++          static_cast<std::uint32_t>(width),
++          static_cast<std::uint32_t>(height),
++          row_bytes};
++      std::string origin_str = "null";
++      if (auto* ctx = GetTopExecutionContext();
++          ctx && ctx->GetSecurityOrigin()) {
++        origin_str = ctx->GetSecurityOrigin()->ToString().Utf8();
++      }
++      prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(
++          view, seed, origin_str,
++          prism::canvas::CanvasSurface::kMainThreadCanvas);
++    }
++  }
+ }
+ 
+ }  // namespace blink

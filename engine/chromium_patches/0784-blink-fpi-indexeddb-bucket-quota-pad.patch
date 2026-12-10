@@ -1,0 +1,121 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 784/785] blink/fpi: enforce deterministic IndexedDB per-bucket quota padding and write-size alignment under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/indexed_db/instance/bucket_context.cc b/content/browser/indexed_db/instance/bucket_context.cc
+index a000787..b000787
+--- a/content/browser/indexed_db/instance/bucket_context.cc
++++ b/content/browser/indexed_db/instance/bucket_context.cc
+@@ -34,4 +34,9 @@
+ #include "content/browser/indexed_db/instance/bucket_context.h"
+ #include "components/services/storage/public/cpp/buckets/bucket_locator.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <functional>
++#include <string>
+ 
+ namespace content::indexed_db {
+@@ -418,12 +423,53 @@ void BucketContext::CheckCanUseDiskSpace(
+     int64_t space_requested,
+     base::OnceCallback<void(bool)> bucket_space_check_callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  int64_t effective_request = space_requested;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const blink::StorageKey& storage_key = bucket_info_.storage_key;
++      if (storage_key.origin().opaque()) {
++        std::move(bucket_space_check_callback).Run(false);
++        return;
++      }
++      // Apply deterministic per-bucket FPI quota padding aligned to 64 KiB
++      // quanta and seeded from the active Prism profile + StorageKey + bucket
++      // ID so cross-site IndexedDB QuotaExceededError boundaries cannot act
++      // as fine-grained host-disk or sibling-partition size oracles.
++      const bool is_first_party = storage_key.IsFirstPartyContext();
++      constexpr uint64_t kIdbBucketPadDomain = 0x4944424255434B50ULL;
++      constexpr int64_t kPadQuantumBytes = 64LL * 1024LL;
++      constexpr int64_t kFirstPartyMaxPadQuanta = 8LL;   // 64..512 KiB
++      constexpr int64_t kThirdPartyMaxPadQuanta = 16LL;  // 64..1024 KiB
++      constexpr int64_t kThirdPartyBucketCapBytes = 64LL * 1024LL * 1024LL;
++      const uint64_t key_hash = static_cast<uint64_t>(
++          std::hash<std::string>{}(storage_key.Serialize() + "|" +
++                                   profile->profile_id));
++      const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->canvas_seed ^ key_hash, kIdbBucketPadDomain,
++          static_cast<uint64_t>(bucket_info_.id.value()));
++      const int64_t max_quanta =
++          is_first_party ? kFirstPartyMaxPadQuanta : kThirdPartyMaxPadQuanta;
++      const int64_t pad_bytes =
++          (1LL + static_cast<int64_t>(
++                     derived % static_cast<uint64_t>(max_quanta))) *
++          kPadQuantumBytes;
++      const int64_t aligned_req =
++          ((std::max<int64_t>(0LL, space_requested) + kPadQuantumBytes - 1LL) /
++           kPadQuantumBytes) *
++          kPadQuantumBytes;
++      effective_request = aligned_req + pad_bytes;
++      if (!is_first_party && effective_request > kThirdPartyBucketCapBytes) {
++        std::move(bucket_space_check_callback).Run(false);
++        return;
++      }
++    }
++  }
+   if (space_requested <= 0) {
+     std::move(bucket_space_check_callback).Run(true);
+     return;
+   }
+-  quota_manager_proxy_->GetBucketSpaceRemaining(
++  quota_manager_proxy_->GetBucketSpaceRemaining(
+       bucket_locator(), base::SequencedTaskRunner::GetCurrentDefault(),
+       base::BindOnce(&BucketContext::OnGotBucketSpaceRemaining,
+                      weak_factory_.GetWeakPtr(), effective_request,
+                      std::move(bucket_space_check_callback)));
+
+diff --git a/third_party/blink/renderer/modules/indexeddb/idb_object_store.cc b/third_party/blink/renderer/modules/indexeddb/idb_object_store.cc
+index a000788..b000788
+--- a/third_party/blink/renderer/modules/indexeddb/idb_object_store.cc
++++ b/third_party/blink/renderer/modules/indexeddb/idb_object_store.cc
+@@ -38,4 +38,8 @@
+ #include "third_party/blink/renderer/modules/indexeddb/idb_object_store.h"
+ #include "third_party/blink/renderer/modules/indexeddb/idb_value.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string>
+ 
+ namespace blink {
+@@ -784,6 +788,32 @@ IDBRequest* IDBObjectStore::DoPut(ScriptState* script_state,
+   if (exception_state.HadException()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      ExecutionContext* context = ExecutionContext::From(script_state);
++      const bool is_opaque =
++          !context || context->GetStorageKey().origin().opaque();
++      if (is_opaque) {
++        exception_state.ThrowDOMException(
++            DOMExceptionCode::kQuotaExceededError,
++            "IndexedDB write blocked for opaque FPI bucket.");
++        return nullptr;
++      }
++      // Quantize renderer-side IndexedDB serialized payload size accounting
++      // to FPI bucket alignment (64 KiB cross-site, 4 KiB first-party) so
++      // per-record quota pressure cannot leak exact record byte lengths.
++      const bool is_first_party =
++          context->GetStorageKey().IsFirstPartyContext();
++      constexpr size_t kFirstPartyAlign = 4u * 1024u;
++      constexpr size_t kThirdPartyAlign = 64u * 1024u;
++      const size_t quantum =
++          is_first_party ? kFirstPartyAlign : kThirdPartyAlign;
++      const size_t raw_size = value_wrapper.DataLengthBeforeWrapInBytes();
++      const size_t padded_size =
++          ((raw_size + quantum - 1u) / quantum) * quantum;
++      value_wrapper.SetAccountedQuotaSizeForFpi(padded_size);
++    }
++  }
+   std::unique_ptr<IDBKey> key =
+       key_was_auto_generated ? nullptr : std::move(key_from_value);
+   return DoPutImpl(script_state, put_mode, std::move(value_wrapper),

@@ -1,0 +1,72 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 583/585] blink/css: clamp Page and MediaQueryList forced-colors and inverted-colors state to OS profile anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/page/page.cc b/third_party/blink/renderer/core/page/page.cc
+index a000585..b000585
+--- a/third_party/blink/renderer/core/page/page.cc
++++ b/third_party/blink/renderer/core/page/page.cc
+@@ -44,4 +44,6 @@
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <memory>
+ 
+ namespace blink {
+@@ -1142,9 +1144,23 @@ void Page::ColorSchemeChanged() {
+   if (GetSettings().GetForceDarkModeEnabled()) {
+     GetSettings().SetForceDarkModeEnabled(false);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor page-level forced-colors and inverted-colors accessibility
++      // flags to the active OS profile baseline so Windows High Contrast or
++      // macOS/iOS Invert Colors host preferences cannot leak into CSS media
++      // queries or system-color keyword resolution.
++      if (GetSettings().GetInForcedColors()) {
++        GetSettings().SetInForcedColors(false);
++      }
++      if (GetSettings().GetInvertedColors()) {
++        GetSettings().SetInvertedColors(false);
++      }
++    }
++  }
+   for (Frame* frame = MainFrame(); frame; frame = frame->Tree().TraverseNext()) {
+     if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
+       local_frame->GetDocument()->ColorSchemeChanged();
+     }
+   }
+ }
+
+diff --git a/third_party/blink/renderer/core/css/media_query_list.cc b/third_party/blink/renderer/core/css/media_query_list.cc
+index a000586..b000586
+--- a/third_party/blink/renderer/core/css/media_query_list.cc
++++ b/third_party/blink/renderer/core/css/media_query_list.cc
+@@ -24,4 +24,6 @@
+ #include "third_party/blink/renderer/core/css/media_query_list.h"
+ #include "third_party/blink/renderer/core/css/media_query_matcher.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <memory>
+ 
+ namespace blink {
+@@ -94,3 +96,19 @@ bool MediaQueryList::matches() {
+   UpdateMatches();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Clamp matchMedia("(forced-colors: active)") and
++      // matchMedia("(inverted-colors: inverted)") to the anchored OS profile
++      // state so live OS theme switches never surface host accessibility bits.
++      const String query_text = media().LowerASCII();
++      if (query_text.Contains("forced-colors") &&
++          query_text.Contains("active")) {
++        return false;
++      }
++      if (query_text.Contains("inverted-colors") &&
++          query_text.Contains("inverted")) {
++        return false;
++      }
++    }
++  }
+   return matches_;
+ }

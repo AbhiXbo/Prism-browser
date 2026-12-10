@@ -1,0 +1,113 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 453/455] blink/canvas: apply deterministic worker farble seed to OffscreenCanvas 2D readbacks and convertToBlob
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
+index a000455..b000455
+--- a/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
+@@ -26,4 +26,9 @@
+ #include "third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.h"
+ #include "third_party/blink/renderer/core/html/canvas/image_data.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <span>
++#include <string>
+ 
+ namespace blink {
+@@ -418,9 +423,37 @@ ImageData* OffscreenCanvasRenderingContext2D::getImageDataInternal(
+     int sy,
+     int sw,
+     int sh,
+     ImageDataSettings* settings,
+     ExceptionState& exception_state) {
+   ImageData* image_data = BaseRenderingContext2D::getImageDataInternal(
+       sx, sy, sw, sh, settings, exception_state);
++  if (image_data && image_data->data() && !exception_state.HadException()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const auto* exec_ctx = GetTopExecutionContext();
++      const std::string origin =
++          exec_ctx && exec_ctx->GetSecurityOrigin()
++              ? exec_ctx->GetSecurityOrigin()->ToString().Utf8()
++              : profile->profile_id;
++      const auto surface = (exec_ctx && exec_ctx->IsWorkerGlobalScope())
++                               ? prism::canvas::CanvasSurface::kWebWorker
++                               : prism::canvas::CanvasSurface::kOffscreenCanvas;
++      const std::uint32_t w = static_cast<std::uint32_t>(image_data->width());
++      const std::uint32_t h = static_cast<std::uint32_t>(image_data->height());
++      const std::size_t row_bytes = static_cast<std::size_t>(w) * 4u;
++      const std::size_t total_bytes = row_bytes * static_cast<std::size_t>(h);
++      auto* raw_bytes =
++          static_cast<std::uint8_t*>(image_data->data()->Data());
++      if (raw_bytes && total_bytes > 0) {
++        prism::canvas::MutablePixelBufferView view{
++            std::span<std::uint8_t>(raw_bytes, total_bytes), w, h, row_bytes};
++        const prism::canvas::CanvasFarbler farbler;
++        (void)farbler.FarbleInPlace(
++            view,
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->canvas_seed, prism::seed_domain::kCanvas2D, 0),
++            origin, surface);
++      }
++    }
++  }
+   return image_data;
+ }
+diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+index a000456..b000456
+--- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -30,4 +30,9 @@
+ #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
+ #include "third_party/blink/renderer/core/html/canvas/image_encode_options.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <span>
++#include <string>
+ 
+ namespace blink {
+@@ -612,7 +617,41 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
+     ScriptState* script_state,
+     const ImageEncodeOptions* options,
+     ExceptionState& exception_state) {
+   scoped_refptr<StaticBitmapImage> snapshot =
+       context_->GetImage(FlushReason::kCanvasConvertToBlob);
++  if (snapshot) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      SkPixmap pixmap;
++      if (auto paint_image = snapshot->PaintImageForCurrentFrame();
++          paint_image.GetSwSkImage() &&
++          paint_image.GetSwSkImage()->peekPixels(&pixmap) &&
++          pixmap.colorType() == kRGBA_8888_SkColorType) {
++        // Derive the identical profile+origin kCanvas2D farble seed in worker
++        // threads before PNG/WebP encoding so worker convertToBlob matches
++        // main-thread canvas readbacks deterministically.
++        const auto* exec_ctx = ExecutionContext::From(script_state);
++        const std::string origin =
++            exec_ctx && exec_ctx->GetSecurityOrigin()
++                ? exec_ctx->GetSecurityOrigin()->ToString().Utf8()
++                : profile->profile_id;
++        const auto surface = (exec_ctx && exec_ctx->IsWorkerGlobalScope())
++                                 ? prism::canvas::CanvasSurface::kWebWorker
++                                 : prism::canvas::CanvasSurface::kOffscreenCanvas;
++        const std::size_t byte_len =
++            pixmap.rowBytes() * static_cast<std::size_t>(pixmap.height());
++        prism::canvas::MutablePixelBufferView view{
++            std::span<std::uint8_t>(
++                static_cast<std::uint8_t*>(pixmap.writable_addr()), byte_len),
++            static_cast<std::uint32_t>(pixmap.width()),
++            static_cast<std::uint32_t>(pixmap.height()), pixmap.rowBytes()};
++        const prism::canvas::CanvasFarbler farbler;
++        (void)farbler.FarbleInPlace(
++            view,
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->canvas_seed, prism::seed_domain::kCanvas2D, 0),
++            origin, surface);
++      }
++    }
++  }
+   return EncodeImageAsync(script_state, std::move(snapshot), options);
+ }

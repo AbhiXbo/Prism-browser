@@ -1,0 +1,14 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 36/38] blink/webaudio: apply deterministic profile perturbation in OfflineAudioContext
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index 5000036..6000036 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -418,6 +418,9 @@ void OfflineAudioContext::FireCompletionEvent() {
++  if (prism::audio::IsNativeAudioFarblingEnabled()) {
++    prism::audio::ApplyDeterministicPerturbation(rendered_buffer_);
++  }
+   DispatchEvent(*OfflineAudioCompletionEvent::Create(rendered_buffer_));
+ }

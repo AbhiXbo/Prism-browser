@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 68/68] chrome/profile: isolate OS keychain namespace and SQLite cookie database per active Prism profile ID
+License: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+index a000077..b000077 100644
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -48,5 +48,8 @@
+ #include "chrome/browser/net/profile_network_context_service.h"
+ #include "base/files/file_util.h"
++#include "prism/autofill_vault/prism_autofill_isolation.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
+ 
+ namespace {
+ 
+@@ -1012,4 +1015,25 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+   network_context_params->file_paths->cookie_database_name =
+       base::FilePath(chrome::kCookieFilename);
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    std::string safe_id;
++    safe_id.reserve(active->profile_id.size());
++    for (const unsigned char ch : active->profile_id) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    base::FilePath isolated_cookie_dir =
++        profile_->GetPath().AppendASCII("prism_cookies").AppendASCII(safe_id);
++    base::CreateDirectory(isolated_cookie_dir);
++    network_context_params->file_paths->data_directory = isolated_cookie_dir;
++    network_context_params->file_paths->cookie_database_name =
++        base::FilePath::FromUTF8Unsafe("Cookies-" + safe_id);
++    // Guarantee cookie DB encryption stays strictly scoped to this profile.
++    network_context_params->enable_encrypted_cookies = true;
++    prism::autofill_vault::SecureZeroMemory(safe_id.data(), safe_id.size());
++  }
+   network_context_params->restore_old_session_cookies =
+       profile_->ShouldRestoreOldSessionCookies();
+diff --git a/components/os_crypt/sync/key_storage_linux.cc b/components/os_crypt/sync/key_storage_linux.cc
+index a000078..b000078 100644
+--- a/components/os_crypt/sync/key_storage_linux.cc
++++ b/components/os_crypt/sync/key_storage_linux.cc
+@@ -22,5 +22,7 @@
+ #include "components/os_crypt/sync/key_storage_linux.h"
+ #include "components/os_crypt/sync/key_storage_config_linux.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
+ 
+ namespace {
+ 
+@@ -152,6 +154,24 @@ std::unique_ptr<KeyStorageLinux> KeyStorageLinux::CreateServiceInternal(
+     const os_crypt::Config& config) {
+   std::unique_ptr<KeyStorageLinux> key_storage;
++  os_crypt::Config effective_config = config;
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    std::string safe_id;
++    safe_id.reserve(active->profile_id.size());
++    for (const unsigned char ch : active->profile_id) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    // Namespace OS keychain application & user_data_dir per Prism profile ID
++    // so separate personas never share symmetric cookie/credential keys.
++    effective_config.application_name = "prism-keychain-" + safe_id;
++    effective_config.user_data_dir =
++        config.user_data_dir.AppendASCII("prism_keychain").AppendASCII(safe_id);
++  }
+   if (selected_backend == os_crypt::SelectedLinuxBackend::KWALLET) {
+-    key_storage = std::make_unique<KeyStorageKWallet>(config.store,
+-                                                      config.application_name);
++    key_storage = std::make_unique<KeyStorageKWallet>(
++        effective_config.store, effective_config.application_name);
+   }

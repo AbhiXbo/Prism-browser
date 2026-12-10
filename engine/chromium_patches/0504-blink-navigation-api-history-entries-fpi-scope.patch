@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 504/505] blink/navigation_api: enforce FPI same-origin and active Prism profile scoping on Navigation API history entries
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/navigation_api/navigation_api.cc b/third_party/blink/renderer/core/navigation_api/navigation_api.cc
+index a000507..b000507
+--- a/third_party/blink/renderer/core/navigation_api/navigation_api.cc
++++ b/third_party/blink/renderer/core/navigation_api/navigation_api.cc
+@@ -26,4 +26,7 @@
+ #include "third_party/blink/renderer/core/navigation_api/navigation_api.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -286,5 +289,43 @@ HeapVector<Member<NavigationHistoryEntry>> NavigationApi::entries() {
+   if (HasEntriesAndEventsDisabled()) {
+     return HeapVector<Member<NavigationHistoryEntry>>();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_nav_entries_mu;
++      static std::string g_last_nav_entries_scope;
++      const std::string current_scope =
++          "prism_nav_api:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_nav_entries_mu);
++        if (!g_last_nav_entries_scope.empty() &&
++            g_last_nav_entries_scope != current_scope) {
++          profile_switched = true;
++        }
++        g_last_nav_entries_scope = current_scope;
++      }
++      // Purge cached history entries on profile boundary switch and filter
++      // returned entries strictly to the active document's FPI same-origin.
++      if (profile_switched) {
++        entries_.clear();
++        return HeapVector<Member<NavigationHistoryEntry>>();
++      }
++      const SecurityOrigin* active_origin =
++          DomWindow() ? DomWindow()->GetSecurityOrigin() : nullptr;
++      HeapVector<Member<NavigationHistoryEntry>> scoped_entries;
++      for (const auto& entry : entries_) {
++        if (!entry || !active_origin) {
++          continue;
++        }
++        const KURL entry_url(entry->url());
++        const scoped_refptr<const SecurityOrigin> entry_origin =
++            SecurityOrigin::Create(entry_url);
++        if (active_origin->IsSameOriginWith(entry_origin.get())) {
++          scoped_entries.push_back(entry);
++        }
++      }
++      return scoped_entries;
++    }
++  }
+   return entries_;
+ }
+
+diff --git a/third_party/blink/renderer/core/navigation_api/navigation_history_entry.cc b/third_party/blink/renderer/core/navigation_api/navigation_history_entry.cc
+index a000508..b000508
+--- a/third_party/blink/renderer/core/navigation_api/navigation_history_entry.cc
++++ b/third_party/blink/renderer/core/navigation_api/navigation_history_entry.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/core/navigation_api/navigation_history_entry.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ 
+ namespace blink {
+@@ -58,6 +60,19 @@ ScriptValue NavigationHistoryEntry::getState(ScriptState* script_state) const {
+   if (!DomWindow()) {
+     return ScriptValue();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Refuse to deserialize NavigationHistoryEntry state if the entry URL
++      // does not belong to the active window's FPI same-origin scope.
++      const SecurityOrigin* window_origin = DomWindow()->GetSecurityOrigin();
++      const scoped_refptr<const SecurityOrigin> entry_origin =
++          SecurityOrigin::Create(url_);
++      if (!window_origin ||
++          !window_origin->IsSameOriginWith(entry_origin.get())) {
++        return ScriptValue::CreateNull(script_state->GetIsolate());
++      }
++    }
++  }
+   if (!state_) {
+     return ScriptValue();
+   }

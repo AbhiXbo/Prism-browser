@@ -1,0 +1,91 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 629/630] dom/html + dom/base: enforce Fenced Frames and Protected Audience cross-site FPI isolation gate under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/html/HTMLFencedFrameElement.cpp b/dom/html/HTMLFencedFrameElement.cpp
+index 3000629..4000629
+--- a/dom/html/HTMLFencedFrameElement.cpp
++++ b/dom/html/HTMLFencedFrameElement.cpp
+@@ -22,4 +22,29 @@
+ #include "mozilla/dom/HTMLFencedFrameElement.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismFencedFrameFpiGateActive(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] bool IsSameFpiPartition(
++    const mozilla::OriginAttributes& aEmbedderOA,
++    const mozilla::OriginAttributes& aConfigOA) noexcept {
++  return aEmbedderOA.mFirstPartyDomain == aConfigOA.mFirstPartyDomain &&
++         aEmbedderOA.mPartitionKey == aConfigOA.mPartitionKey &&
++         aEmbedderOA.mPrivateBrowsingId == aConfigOA.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -184,7 +209,15 @@ nsresult HTMLFencedFrameElement::AttachFencedFrameConfig(
+     const FencedFrameConfig& aConfig,
+     const OriginAttributes& aEmbedderOriginAttributes) {
+   if (!aConfig.IsValid()) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (IsPrismFencedFrameFpiGateActive(aEmbedderOriginAttributes)) {
++    if (aConfig.IsProtectedAudienceOpaqueUrn() ||
++        !IsSameFpiPartition(aEmbedderOriginAttributes,
++                            aConfig.OriginAttributesRef())) {
++      ClearAttachedFencedFrameConfig();
++      return NS_ERROR_DOM_SECURITY_ERR;
++    }
++  }
+   return CommitFencedFrameConfigNavigation(aConfig, aEmbedderOriginAttributes);
+ }
+diff --git a/dom/base/nsGlobalWindowInner.cpp b/dom/base/nsGlobalWindowInner.cpp
+index 3000729..4000729
+--- a/dom/base/nsGlobalWindowInner.cpp
++++ b/dom/base/nsGlobalWindowInner.cpp
+@@ -64,4 +64,21 @@
+ #include "nsGlobalWindowInner.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldBlockFencedFrameReportEventUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -7140,6 +7157,9 @@ nsresult nsGlobalWindowInner::DispatchFencedFrameReportEvent(
+     const nsAString& aEventType, const OriginAttributes& aOriginAttributes) {
+   if (aEventType.IsEmpty()) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (ShouldBlockFencedFrameReportEventUnderFpi(aOriginAttributes)) {
++    return NS_OK;
++  }
+   return SendProtectedAudienceFenceBeacon(aEventType, aOriginAttributes);
+ }

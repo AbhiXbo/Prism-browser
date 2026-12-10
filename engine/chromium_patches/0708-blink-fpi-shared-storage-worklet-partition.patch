@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 708/710] blink/fpi: enforce First-Party Isolation on Shared Storage Worklet origin partition key
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/shared_storage/shared_storage_document_service_impl.cc b/content/browser/shared_storage/shared_storage_document_service_impl.cc
+index a00070a..b00070a
+--- a/content/browser/shared_storage/shared_storage_document_service_impl.cc
++++ b/content/browser/shared_storage/shared_storage_document_service_impl.cc
+@@ -20,4 +20,6 @@
+ #include "content/browser/shared_storage/shared_storage_document_service_impl.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -148,6 +150,28 @@ void SharedStorageDocumentServiceImpl::CreateWorklet(
+     network::mojom::SharedStorageDataOriginType data_origin_type,
+     CreateWorkletCallback callback) {
+   const url::Origin& frame_origin = render_frame_host().GetLastCommittedOrigin();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_shared_storage_worklet_key:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Enforce strict First-Party Isolation on Shared Storage Worklet origin
++      // partition keys: require same-site alignment with the outermost top-level
++      // site and reject cross-site script-origin worklet partitioning.
++      const net::SchemefulSite top_site =
++          render_frame_host().GetStorageKey().top_level_site();
++      const net::SchemefulSite script_site(script_source_url);
++      const net::SchemefulSite frame_site(frame_origin);
++      if (top_site.opaque() || frame_site != top_site || script_site != top_site) {
++        std::move(callback).Run(
++            /*success=*/false,
++            /*error_message=*/
++            "Shared Storage Worklet origin partition blocked under Prism FPI.");
++        return;
++      }
++    }
++  }
+   if (frame_origin.opaque()) {
+     std::move(callback).Run(
+         /*success=*/false, /*error_message=*/"Opaque origin not permitted.");
+
+diff --git a/third_party/blink/renderer/modules/shared_storage/shared_storage.cc b/third_party/blink/renderer/modules/shared_storage/shared_storage.cc
+index a00070b..b00070b
+--- a/third_party/blink/renderer/modules/shared_storage/shared_storage.cc
++++ b/third_party/blink/renderer/modules/shared_storage/shared_storage.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/renderer/modules/shared_storage/shared_storage.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -364,6 +366,27 @@ ScriptPromise<SharedStorageWorklet> SharedStorage::createWorklet(
+     const SharedStorageWorkletOptions* options,
+     ExceptionState& exception_state) {
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_blink_ss_worklet_origin:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Enforce First-Party Isolation partition key on Blink createWorklet():
++      // reject cross-origin dataOrigin overrides or non-top-level frames.
++      LocalDOMWindow* window = DynamicTo<LocalDOMWindow>(execution_context);
++      const bool is_isolated_top_frame =
++          window && window->GetFrame() &&
++          window->GetFrame()->IsOutermostMainFrame() &&
++          window->GetSecurityOrigin() &&
++          !window->GetSecurityOrigin()->IsOpaque();
++      if (!is_isolated_top_frame || (options && options->hasDataOrigin())) {
++        exception_state.ThrowSecurityError(
++            "Shared Storage Worklet partition key restricted under Prism FPI.");
++        return EmptyPromise();
++      }
++    }
++  }
+   if (!execution_context) {
+     return EmptyPromise();
+   }

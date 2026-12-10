@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 91/94] dom/canvas + gfx/2d: quantize Canvas2D filter blur radii and software Gaussian blur sigma for cross-backend determinism
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000091..4000091 100644
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -66,5 +66,23 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/ImageData.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++float QuantizePrismBlurRadius(float aRadius, uint64_t aCanvasSeed) {
++  if (!std::isfinite(aRadius) || aRadius <= 0.0f) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aRadius, 0.0f, 128.0f);
++  const float snapped = std::round(clamped * 4.0f) * 0.25f;
++  const int32_t jitterBucket =
++      static_cast<int32_t>((aCanvasSeed ^ 0x9E3779B97F4A7C15ULL) & 0x3ULL) - 1;
++  return std::max(0.0f, snapped + static_cast<float>(jitterBucket) * 1e-4f);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -2640,5 +2658,13 @@ void CanvasRenderingContext2D::UpdateFilter() {
+   if (mTarget && CurrentState().filterString.EqualsLiteral("none")) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    for (auto& filterOp : CurrentState().filterChain) {
++      if (filterOp.IsBlur()) {
++        filterOp.SetBlurRadius(
++            QuantizePrismBlurRadius(filterOp.BlurRadius(), profile->canvas_seed));
++      }
++    }
++  }
+   ApplyParsedFilterChain();
+ }
+diff --git a/gfx/2d/FilterNodeSoftware.cpp b/gfx/2d/FilterNodeSoftware.cpp
+index 3000191..4000191 100644
+--- a/gfx/2d/FilterNodeSoftware.cpp
++++ b/gfx/2d/FilterNodeSoftware.cpp
+@@ -22,4 +22,7 @@
+ #include "FilterNodeSoftware.h"
+ #include "Blur.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace mozilla::gfx {
+@@ -1842,5 +1845,11 @@ void FilterNodeGaussianBlurSoftware::SetAttribute(uint32_t aIndex,
+   if (aIndex == ATT_GAUSSIAN_BLUR_STD_DEVIATION) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (std::isfinite(aValue) && aValue > 0.0f) {
++        const float clamped = std::clamp(aValue, 0.0f, 128.0f);
++        aValue = std::round(clamped * 16.0f) * 0.0625f;
++      }
++    }
+     mStdDeviation = aValue;
+     Invalidate();
+   }
+ }

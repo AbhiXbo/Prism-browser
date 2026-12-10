@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 422/425] blink/canvas: normalize Path2D isPointInPath and isPointInStroke subpixel boundary hit-testing per active profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index a000423..b000423
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -34,4 +34,7 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h"
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/path_2d.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -1842,6 +1845,23 @@ bool BaseRenderingContext2D::IsPointInPathInternal(
+   if (!std::isfinite(x) || !std::isfinite(y)) {
+     return false;
+   }
++  double eval_x = x;
++  double eval_y = y;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Quantize Path2D hit-test coordinates to a deterministic 1/64-pixel grid
++    // so Skia/architecture floating-point edge rounding cannot be extracted
++    // via dense subpixel boundary probes.
++    constexpr double kSubpixelGrid = 64.0;
++    eval_x = std::floor(eval_x * kSubpixelGrid + 0.5) / kSubpixelGrid;
++    eval_y = std::floor(eval_y * kSubpixelGrid + 0.5) / kSubpixelGrid;
++    if (eval_x == 0.0) {
++      eval_x = 0.0;
++    }
++    if (eval_y == 0.0) {
++      eval_y = 0.0;
++    }
++    (void)profile;
++  }
+   gfx::PointF point(ClampTo<float>(eval_x), ClampTo<float>(eval_y));
+   AffineTransform ctm = GetState().GetTransform();
+   if (!ctm.IsInvertible()) {
+@@ -1886,6 +1906,22 @@ bool BaseRenderingContext2D::IsPointInStrokeInternal(
+   if (!std::isfinite(x) || !std::isfinite(y)) {
+     return false;
+   }
++  double eval_x = x;
++  double eval_y = y;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Keep isPointInStroke coordinate quantization strictly coherent with
++    // isPointInPath across main-thread Canvas2D and OffscreenCanvas realms.
++    constexpr double kSubpixelGrid = 64.0;
++    eval_x = std::floor(eval_x * kSubpixelGrid + 0.5) / kSubpixelGrid;
++    eval_y = std::floor(eval_y * kSubpixelGrid + 0.5) / kSubpixelGrid;
++    if (eval_x == 0.0) {
++      eval_x = 0.0;
++    }
++    if (eval_y == 0.0) {
++      eval_y = 0.0;
++    }
++    (void)profile;
++  }
+   gfx::PointF point(ClampTo<float>(eval_x), ClampTo<float>(eval_y));
+   AffineTransform ctm = GetState().GetTransform();
+   if (!ctm.IsInvertible()) {
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/path_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/path_2d.cc
+index a000424..b000424
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/path_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/path_2d.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/path_2d.h"
+ #include "third_party/blink/renderer/core/geometry/dom_matrix_read_only.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -96,6 +98,20 @@ void Path2D::addPath(Path2D* path,
+   if (!path) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Canonicalize subnormal affine components to +0.0 before Path2D merging
++    // so denormal FPU behavior does not cause cross-CPU tessellation drift.
++    auto canonicalize = [](double v) -> double {
++      return (std::abs(v) < 1e-12) ? 0.0 : v;
++    };
++    if (transform && transform->hasA()) {
++      transform->setA(canonicalize(transform->a()));
++    }
++    if (transform && transform->hasD()) {
++      transform->setD(canonicalize(transform->d()));
++    }
++    (void)profile;
++  }
+   DOMMatrixReadOnly* matrix =
+       DOMMatrixReadOnly::fromMatrix(transform, exception_state);
+   if (exception_state.HadException() || !matrix) {

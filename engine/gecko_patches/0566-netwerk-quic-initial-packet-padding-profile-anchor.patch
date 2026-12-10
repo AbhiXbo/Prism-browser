@@ -1,0 +1,141 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 566/570] netwerk/protocol/http: anchor QUIC v1/v2 Initial packet padding size and transport parameters to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/QuicSocketControl.cpp b/netwerk/protocol/http/QuicSocketControl.cpp
+index 3000566..4000566
+--- a/netwerk/protocol/http/QuicSocketControl.cpp
++++ b/netwerk/protocol/http/QuicSocketControl.cpp
+@@ -24,4 +24,65 @@
+ #include "QuicSocketControl.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint32_t kQuicMinInitialPacketBytes = 1200u;
++constexpr uint32_t kQuicMaxInitialPacketBytes = 1357u;
++constexpr uint64_t kPrismQuicInitialPadSalt = 0x51554943494E4954ULL;
++constexpr uint64_t kPrismQuicTpProfileSalt = 0x5155494354504152ULL;
++
++struct PrismQuicTransportAnchor {
++  uint32_t initialPaddingBytes;
++  uint32_t maxUdpPayloadSize;
++  uint64_t maxIdleTimeoutMs;
++  uint64_t initialMaxData;
++  uint64_t initialMaxStreamsBidi;
++  uint64_t initialMaxStreamsUni;
++  uint8_t activeConnectionIdLimit;
++  bool enableGreaseQuicBit;
++};
++
++[[nodiscard]] uint64_t HashPrismQuicScope(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string_view scope = !aProfile.anchor_id.empty()
++                                     ? std::string_view(aProfile.anchor_id)
++                                     : std::string_view(aProfile.profile_id);
++  uint64_t hash = 14695981039346656037ULL ^ aProfile.canvas_seed;
++  for (unsigned char ch : scope) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  return hash;
++}
++
++[[nodiscard]] PrismQuicTransportAnchor ResolvePrismQuicTransportAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      HashPrismQuicScope(aProfile), kPrismQuicInitialPadSalt,
++      static_cast<uint64_t>(aProfile.os_family_enum));
++  // RFC 9000 Section 14.1 requires >= 1200 bytes; anchor within OS/engine MTU envelope.
++  const uint32_t basePad = isMobile ? 1232u : 1280u;
++  const uint32_t padStep = static_cast<uint32_t>((seed % 4ULL) * 16ULL);
++  const uint32_t initialPad = std::clamp(
++      basePad + padStep, kQuicMinInitialPacketBytes, kQuicMaxInitialPacketBytes);
++
++  const uint64_t tpSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      HashPrismQuicScope(aProfile), kPrismQuicTpProfileSalt, 0ULL);
++  const uint64_t idleTimeout = isMobile ? 30000ULL : 60000ULL;
++  const uint64_t maxData = isMobile ? 6291456ULL : 15728640ULL;
++  const uint8_t cidLimit = static_cast<uint8_t>(4u + (tpSeed % 5ULL));
++
++  return PrismQuicTransportAnchor{
++      initialPad, isMobile ? 1350u : 1472u, idleTimeout, maxData,
++      100ULL,     103ULL,                   cidLimit,    true};
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -218,4 +279,20 @@ nsresult QuicSocketControl::ConfigureInitialTransportParameters(
+     QuicTransportParams& aParams) {
+   PopulateDefaultQuicTransportParams(aParams);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const PrismQuicTransportAnchor anchor =
++          ResolvePrismQuicTransportAnchor(*profile);
++      aParams.mInitialPacketPaddingBytes = anchor.initialPaddingBytes;
++      aParams.mMaxUdpPayloadSize = anchor.maxUdpPayloadSize;
++      aParams.mMaxIdleTimeoutMs = anchor.maxIdleTimeoutMs;
++      aParams.mInitialMaxData = anchor.initialMaxData;
++      aParams.mInitialMaxStreamsBidi = anchor.initialMaxStreamsBidi;
++      aParams.mInitialMaxStreamsUni = anchor.initialMaxStreamsUni;
++      aParams.mActiveConnectionIdLimit = anchor.activeConnectionIdLimit;
++      aParams.mGreaseQuicBit = anchor.enableGreaseQuicBit;
++      aParams.mPreferQuicV2Compatible =
++          profile->os_family_enum != prism::OsFamily::kUnknown;
++    }
++  }
+   return NS_OK;
+ }
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000666..4000666
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -44,4 +44,24 @@
+ #include "Http3Session.h"
+ #include "QuicSocketControl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kMinQuicInitialDatagramBytes = 1200u;
++constexpr uint32_t kMaxQuicInitialDatagramBytes = 1357u;
++
++[[nodiscard]] uint32_t ClampPrismInitialDatagramPadding(
++    uint32_t aRequestedBytes, const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const uint32_t osCeiling =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS)
++          ? 1280u
++          : kMaxQuicInitialDatagramBytes;
++  return std::clamp(aRequestedBytes, kMinQuicInitialDatagramBytes, osCeiling);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -638,4 +658,15 @@ nsresult Http3Session::ApplyQuicInitialPacketPadding(
+     uint32_t aProposedPaddingBytes) {
+   uint32_t targetPadding = aProposedPaddingBytes;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      QuicTransportParams anchoredParams{};
++      if (mSocketControl &&
++          NS_SUCCEEDED(mSocketControl->ConfigureInitialTransportParameters(
++              anchoredParams))) {
++        targetPadding = ClampPrismInitialDatagramPadding(
++            anchoredParams.mInitialPacketPaddingBytes, *profile);
++      }
++    }
++  }
+   return SetNeqoInitialDatagramSize(targetPadding);
+ }

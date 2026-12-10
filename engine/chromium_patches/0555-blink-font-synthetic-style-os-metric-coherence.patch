@@ -1,0 +1,110 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 555/555] blink/fonts: enforce OS-registry metric coherence for CSS font-synthesis synthetic oblique and faux-bold styles
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+index a00055a..b00055a
+--- a/third_party/blink/renderer/platform/fonts/font_platform_data.cc
++++ b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+@@ -24,4 +24,9 @@
+ #include "third_party/blink/renderer/platform/fonts/font_platform_data.h"
+ #include "third_party/blink/renderer/platform/fonts/font_variation_settings.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <string>
+ 
+ namespace blink {
+@@ -162,5 +167,29 @@ void FontPlatformData::SetupSkFont(SkFont* font,
+   font->setTypeface(typeface_);
+   font->setSize(SkFloatToScalar(text_size_));
+   font->setEmbolden(synthetic_bold_);
+   font->setSkewX(synthetic_italic_ ? -SK_Scalar1 / 4 : 0);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && typeface_) {
++      SkString family_name;
++      typeface_->getFamilyName(&family_name);
++      const std::string family_utf8(family_name.c_str(), family_name.size());
++      if (prism::fonts::IsBundledFontAllowedForOs(profile->os_family,
++                                                  family_utf8)) {
++        // Anchor synthetic oblique slant angle and faux-bold emboldening
++        // flags to deterministic OS-registry parameters so DirectWrite,
++        // CoreText, and FreeType synthetic-style metrics cannot diverge.
++        constexpr float kAnchoredSyntheticSkewX = -0.25f;
++        if (synthetic_italic_) {
++          font->setSkewX(SkFloatToScalar(kAnchoredSyntheticSkewX));
++        } else {
++          font->setSkewX(SkFloatToScalar(0.0f));
++        }
++        font->setEmbolden(synthetic_bold_);
++        if (synthetic_bold_ || synthetic_italic_) {
++          const float q_size = std::floor(text_size_ * 16.0f + 0.5f) / 16.0f;
++          font->setSize(SkFloatToScalar(std::max(1.0f, q_size)));
++        }
++      }
++    }
++  }
+ }
+
+diff --git a/third_party/blink/renderer/platform/fonts/simple_font_data.cc b/third_party/blink/renderer/platform/fonts/simple_font_data.cc
+index a00055b..b00055b
+--- a/third_party/blink/renderer/platform/fonts/simple_font_data.cc
++++ b/third_party/blink/renderer/platform/fonts/simple_font_data.cc
+@@ -26,4 +26,9 @@
+ #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
+ #include "third_party/blink/renderer/platform/fonts/font_platform_data.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <string>
+ 
+ namespace blink {
+@@ -312,4 +317,24 @@ float SimpleFontData::PlatformWidthForGlyph(Glyph glyph) const {
+   SkScalar width = 0;
+   font_.getWidths(&glyph, 1, &width);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        (platform_data_.SyntheticBold() || platform_data_.SyntheticItalic())) {
++      // Quantize synthetic bold advance expansion and synthetic oblique glyph
++      // widths onto a deterministic 1/16px OS-coherent grid so measureText()
++      // and DOM layout cannot probe host font-synthesis rasterizers.
++      const bool is_apple =
++          profile->os_family_enum == prism::OsFamily::kMacOS ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const float bold_delta = platform_data_.SyntheticBold()
++                                   ? (is_apple ? 0.5f : 1.0f)
++                                   : 0.0f;
++      const float raw_width = SkScalarToFloat(width);
++      const float base_quantized =
++          std::isfinite(raw_width)
++              ? (std::floor(raw_width * 16.0f + 0.5f) / 16.0f)
++              : 0.0f;
++      return std::max(0.0f, base_quantized + bold_delta);
++    }
++  }
+   return SkScalarToFloat(width);
+ }
+@@ -342,4 +367,20 @@ gfx::RectF SimpleFontData::PlatformBoundsForGlyph(Glyph glyph) const {
+   SkRect bounds;
+   font_.getBounds(&glyph, 1, &bounds, nullptr);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        (platform_data_.SyntheticBold() || platform_data_.SyntheticItalic())) {
++      // Round synthetic-style glyph bounding boxes deterministically onto a
++      // 1/16px lattice so oblique shear overhang and faux-bold stroke bounds
++      // stay coherent across host platforms.
++      auto quantize = [](float v) noexcept -> float {
++        return std::isfinite(v) ? (std::floor(v * 16.0f + 0.5f) / 16.0f) : 0.0f;
++      };
++      const float x = quantize(SkScalarToFloat(bounds.x()));
++      const float y = quantize(SkScalarToFloat(bounds.y()));
++      const float w = std::max(0.0f, quantize(SkScalarToFloat(bounds.width())));
++      const float h = std::max(0.0f, quantize(SkScalarToFloat(bounds.height())));
++      return gfx::RectF(x, y, w, h);
++    }
++  }
+   return gfx::RectF(bounds.x(), bounds.y(), bounds.width(), bounds.height());
+ }

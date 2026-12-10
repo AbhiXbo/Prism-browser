@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 55/56] dom/media/webrtc: enforce mDNS host candidate obfuscation and SDP ICE candidate sanitization
+License: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+index 3000055..4000055 100644
+--- a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
++++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+@@ -34,6 +34,37 @@
+ #include "PeerConnectionImpl.h"
+ #include "PeerConnectionMedia.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webrtc/prism_webrtc_sdp.h"
++
++namespace {
++
++prism::webrtc_sdp::WebRtcSdpConfig BuildPrismMdnsSdpConfig(
++    const prism::PrismRuntimeProfile& profile) {
++  prism::webrtc_sdp::WebRtcSdpConfig cfg =
++      prism::webrtc_sdp::ConfigStore::GetConfig();
++  cfg.enabled = true;
++  cfg.session_seed =
++      profile.canvas_seed != 0 ? profile.canvas_seed : 0x505249534D353500ULL;
++  if (profile.webrtc_policy_enum == prism::WebRtcPolicy::kProxyOnly ||
++      profile.webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++    cfg.host_mode = prism::webrtc_sdp::HostRewriteMode::kDropHost;
++  } else {
++    cfg.host_mode = prism::webrtc_sdp::HostRewriteMode::kMdnsLocal;
++  }
++  if (cfg.synthetic_mdns_hostname.empty()) {
++    cfg.synthetic_mdns_hostname = prism::webrtc_sdp::SynthesizeMdnsHostname(
++        cfg.session_seed,
++        profile.profile_id.empty() ? std::string_view("prism-host")
++                                   : std::string_view(profile.profile_id));
++  }
++  cfg.sanitize_raddr = true;
++  cfg.strip_network_id = true;
++  cfg.strip_network_cost = true;
++  cfg.rewrite_sdp_connection_lines = true;
++  return cfg;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+ 
+@@ -2418,5 +2449,17 @@ void PeerConnectionImpl::OnCandidateFound(const std::string& aCandidate,
+                                           const std::string& aMid,
+                                           uint16_t aLevel,
+                                           const std::string& aUfrag) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto cfg = BuildPrismMdnsSdpConfig(*profile);
++    prism::webrtc_sdp::RewriteStats stats;
++    auto rewritten =
++        prism::webrtc_sdp::RewriteCandidateLine(aCandidate, cfg, &stats);
++    if (!rewritten.has_value()) {
++      // Drop raw host/non-proxied candidate under strict mDNS/proxy guard.
++      return;
++    }
++    OnCandidateFoundInternal(*rewritten, aMid, aLevel, aUfrag);
++    return;
++  }
+   OnCandidateFoundInternal(aCandidate, aMid, aLevel, aUfrag);
+ }
+ 
+@@ -2640,5 +2683,12 @@ void PeerConnectionImpl::FinalizeLocalSdp(std::string& aSdp) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto cfg = BuildPrismMdnsSdpConfig(*profile);
++    prism::webrtc_sdp::RewriteStats stats;
++    aSdp = prism::webrtc_sdp::RewriteSdp(aSdp, cfg, &stats);
++  }
+   FinalizeLocalSdpInternal(aSdp);
+ }
+diff --git a/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp b/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp
+index 3000155..4000155 100644
+--- a/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp
++++ b/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp
+@@ -26,5 +26,7 @@
+ #include "PeerConnectionMedia.h"
+ #include "transport/nricectx.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webrtc/prism_webrtc_sdp.h"
+ 
+ namespace mozilla {
+ 
+@@ -312,5 +314,14 @@ nsresult PeerConnectionMedia::InitProxyConfig() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Enforce mDNS host candidate obfuscation regardless of user pref state so
++    // local RFC1918 and ULA interface addresses are never leaked in ICE.
++    mObfuscateHostAddresses = true;
++    if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kProxyOnly ||
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++      mDisableNonProxiedUdp = true;
++    }
++  }
+   return InitProxyConfigInternal();
+ }

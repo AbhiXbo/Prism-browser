@@ -1,0 +1,141 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 61/62] dom/base + netwerk/protocol/http: enforce NavigatorUAData high-entropy hints and Sec-CH-UA-* HTTP header parity
+License: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000061..4000061 100644
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -42,5 +42,49 @@
+ #include "Navigator.h"
+ #include "nsGlobalWindowInner.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
++
++namespace {
++
++prism::ua::PrismProfileConfig BuildPrismHighEntropyConfig(
++    const prism::PrismRuntimeProfile& profile) {
++  prism::ua::PrismProfileConfig cfg;
++  switch (profile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      cfg.platform = "macOS";
++      cfg.platform_version = "15.2.0";
++      cfg.architecture = "arm";
++      cfg.bitness = "64";
++      cfg.mobile = false;
++      break;
++    case prism::OsFamily::kLinux:
++      cfg.platform = "Linux";
++      cfg.platform_version = "6.11.0";
++      cfg.architecture = "x86";
++      cfg.bitness = "64";
++      cfg.mobile = false;
++      break;
++    case prism::OsFamily::kAndroid:
++      cfg.platform = "Android";
++      cfg.platform_version = "15.0.0";
++      cfg.architecture = "arm";
++      cfg.bitness = "64";
++      cfg.model = "Pixel 9";
++      cfg.mobile = true;
++      break;
++    default:
++      cfg.platform = "Windows";
++      cfg.platform_version = "19.0.0";
++      cfg.architecture = "x86";
++      cfg.bitness = "64";
++      cfg.mobile = false;
++      break;
++  }
++  cfg.form_factors = prism::ua::ResolveFormFactors(cfg);
++  return cfg;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+ 
+@@ -1690,7 +1734,29 @@ void Navigator::GetPrismHighEntropyUAData(
+     nsACString& aArchitecture, nsACString& aBitness, nsACString& aModel,
+     nsACString& aPlatformVersion, nsACString& aUaFullVersion, bool& aWow64,
+     nsTArray<nsCString>& aFormFactors) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto cfg = BuildPrismHighEntropyConfig(*profile);
++    const auto metadata = prism::ua::BuildUserAgentMetadata(cfg, false);
++    const auto headers = prism::ua::BuildHttpClientHintHeaders(metadata);
++    const auto snapshot = prism::ua::BuildNavigatorUADataSnapshot(metadata);
++    if (prism::ua::VerifyHttpJsParity(metadata, headers, snapshot)) {
++      aArchitecture.Assign(snapshot.architecture.data(),
++                           snapshot.architecture.size());
++      aBitness.Assign(snapshot.bitness.data(), snapshot.bitness.size());
++      aModel.Assign(snapshot.model.data(), snapshot.model.size());
++      aPlatformVersion.Assign(snapshot.platform_version.data(),
++                              snapshot.platform_version.size());
++      aUaFullVersion.Assign(snapshot.ua_full_version.data(),
++                            snapshot.ua_full_version.size());
++      aWow64 = snapshot.wow64;
++      aFormFactors.Clear();
++      for (const auto& factor : snapshot.form_factors) {
++        aFormFactors.AppendElement(nsCString(factor.data(), factor.size()));
++      }
++      return;
++    }
++  }
+   GetPrismHighEntropyUADataFallback(aArchitecture, aBitness, aModel,
+                                     aPlatformVersion, aUaFullVersion, aWow64,
+                                     aFormFactors);
+ }
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000161..4000161 100644
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -46,5 +46,7 @@
+ #include "nsHttpChannel.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
+ 
+ namespace mozilla::net {
+ 
+@@ -7460,2 +7462,40 @@ nsresult nsHttpChannel::ApplyClientHintHeaders() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::ua::PrismProfileConfig cfg;
++    cfg.platform = profile->os_family_enum == prism::OsFamily::kMacOS
++                       ? "macOS"
++                       : (profile->os_family_enum == prism::OsFamily::kLinux
++                              ? "Linux"
++                              : (profile->os_family_enum ==
++                                         prism::OsFamily::kAndroid
++                                     ? "Android"
++                                     : "Windows"));
++    cfg.architecture = (profile->os_family_enum == prism::OsFamily::kMacOS ||
++                        profile->os_family_enum == prism::OsFamily::kAndroid)
++                           ? "arm"
++                           : "x86";
++    cfg.bitness = "64";
++    cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                  profile->os_family_enum == prism::OsFamily::kIOS);
++    cfg.form_factors = prism::ua::ResolveFormFactors(cfg);
++    const auto metadata = prism::ua::BuildUserAgentMetadata(cfg, false);
++    const auto headers = prism::ua::BuildHttpClientHintHeaders(metadata);
++    const auto snapshot = prism::ua::BuildNavigatorUADataSnapshot(metadata);
++    if (prism::ua::VerifyHttpJsParity(metadata, headers, snapshot)) {
++      (void)SetRequestHeader("Sec-CH-UA"_ns,
++                             nsDependentCSubstring(headers.sec_ch_ua.data(),
++                                                   headers.sec_ch_ua.size()),
++                             false);
++      (void)SetRequestHeader(
++          "Sec-CH-UA-Mobile"_ns,
++          nsDependentCSubstring(headers.sec_ch_ua_mobile.data(),
++                                headers.sec_ch_ua_mobile.size()),
++          false);
++      (void)SetRequestHeader(
++          "Sec-CH-UA-Platform"_ns,
++          nsDependentCSubstring(headers.sec_ch_ua_platform.data(),
++                                headers.sec_ch_ua_platform.size()),
++          false);
++    }
++  }
+   return ApplyClientHintHeadersInternal();
+ }

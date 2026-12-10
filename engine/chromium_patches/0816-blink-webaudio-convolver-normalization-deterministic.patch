@@ -1,0 +1,88 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 816/820] blink/webaudio: enforce deterministic Reverb normalization scale and FFT stage kernel scaling for ConvolverNode
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/reverb.cc b/third_party/blink/renderer/platform/audio/reverb.cc
+index a000816..b000816
+--- a/third_party/blink/renderer/platform/audio/reverb.cc
++++ b/third_party/blink/renderer/platform/audio/reverb.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/platform/audio/reverb.h"
+ #include "third_party/blink/renderer/platform/audio/audio_bus.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -42,10 +45,35 @@ float CalculateNormalizationScale(AudioBus* response) {
+   unsigned number_of_channels = response->NumberOfChannels();
+   size_t length = response->length();
+   float power = 0.0f;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Accumulate impulse-response RMS power in strict IEEE-754 double order
++      // with subnormal flush-to-zero and deterministic float32 quantization
++      // to eliminate FMA/SIMD microarchitecture variance across hosts.
++      double deterministic_power = 0.0;
++      for (unsigned i = 0; i < number_of_channels; ++i) {
++        const float* channel_data = response->Channel(i)->Data();
++        for (size_t j = 0; j < length; ++j) {
++          double sample = static_cast<double>(channel_data[j]);
++          if (!std::isfinite(sample) || std::fabs(sample) < 1e-30) {
++            sample = 0.0;
++          }
++          deterministic_power += sample * sample;
++        }
++      }
++      deterministic_power =
++          std::sqrt(deterministic_power /
++                    (static_cast<double>(number_of_channels) *
++                     static_cast<double>(length)));
++      constexpr double kMinPower = 0.000125;
++      if (!std::isfinite(deterministic_power) ||
++          deterministic_power < kMinPower) {
++        deterministic_power = kMinPower;
++      }
++      double scale = (1.0 / deterministic_power) * std::pow(10.0, -58.0 * 0.05);
++      return static_cast<float>(std::floor(scale * 16777216.0 + 0.5) /
++                                16777216.0);
++    }
++  }
+   for (unsigned i = 0; i < number_of_channels; ++i) {
+     float channel_power =
+         vector_math::Vsvesq(response->Channel(i)->Data(), 1, length);
+     power += channel_power;
+   }
+
+diff --git a/third_party/blink/renderer/platform/audio/reverb_convolver_stage.cc b/third_party/blink/renderer/platform/audio/reverb_convolver_stage.cc
+index a000817..b000817
+--- a/third_party/blink/renderer/platform/audio/reverb_convolver_stage.cc
++++ b/third_party/blink/renderer/platform/audio/reverb_convolver_stage.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/platform/audio/reverb_convolver_stage.h"
+ #include "third_party/blink/renderer/platform/audio/audio_float_array.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -62,6 +64,21 @@ ReverbConvolverStage::ReverbConvolverStage(
+     size_t stage_offset,
+     size_t stage_length,
+     size_t fft_size,
+     float scale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize partitioned FFT stage impulse scale to a deterministic
++      // 24-bit mantissa grid and flush subnormal kernel samples to +0.0f.
++      const double quantized_scale =
++          std::floor(static_cast<double>(scale) * 16777216.0 + 0.5) /
++          16777216.0;
++      scale = static_cast<float>(quantized_scale);
++      if (!std::isfinite(scale) || std::fabs(scale) < 1e-30f) {
++        scale = 0.0f;
++      }
++    }
++  }
+   DCHECK(impulse_response);
+   fft_kernel_ = std::make_unique<FFTFrame>(fft_size);

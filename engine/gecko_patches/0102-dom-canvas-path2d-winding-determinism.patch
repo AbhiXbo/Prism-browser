@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 102/105] dom/canvas: quantize Path2D control coordinates and winding hit-testing for cross-backend determinism
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasPath.cpp b/dom/canvas/CanvasPath.cpp
+index 3000102..4000102 100644
+--- a/dom/canvas/CanvasPath.cpp
++++ b/dom/canvas/CanvasPath.cpp
+@@ -20,4 +20,23 @@
+ #include "CanvasPath.h"
+ #include "mozilla/gfx/2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++double QuantizePrismPathCoord(double aCoord, uint64_t aCanvasSeed) {
++  if (!std::isfinite(aCoord)) {
++    return aCoord;
++  }
++  const double clamped = std::clamp(aCoord, -1048576.0, 1048576.0);
++  const double snapped = std::round(clamped * 256.0) / 256.0;
++  const int32_t tieBreak =
++      static_cast<int32_t>((aCanvasSeed ^ 0xA0761D6478BD642FULL) & 0x3ULL) - 1;
++  return snapped + static_cast<double>(tieBreak) * 1e-6;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -148,5 +167,9 @@ void CanvasPath::LineTo(double aX, double aY) {
+   if (!std::isfinite(aX) || !std::isfinite(aY)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    aX = QuantizePrismPathCoord(aX, profile->canvas_seed);
++    aY = QuantizePrismPathCoord(aY, profile->canvas_seed);
++  }
+   EnsurePathBuilder();
+   mPathBuilder->LineTo(gfx::Point(aX, aY));
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000202..4000202 100644
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -66,5 +66,8 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/CanvasPath.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -3410,6 +3413,17 @@ bool CanvasRenderingContext2D::IsPointInPath(const CanvasPath& aPath,
+   if (!std::isfinite(aX) || !std::isfinite(aY)) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto quantize = [seed = profile->canvas_seed](double v) -> double {
++      const double clamped = std::clamp(v, -1048576.0, 1048576.0);
++      const double snapped = std::round(clamped * 256.0) / 256.0;
++      const int32_t tieBreak =
++          static_cast<int32_t>((seed ^ 0xA0761D6478BD642FULL) & 0x3ULL) - 1;
++      return snapped + static_cast<double>(tieBreak) * 1e-6;
++    };
++    aX = quantize(aX);
++    aY = quantize(aY);
++  }
+   RefPtr<gfx::Path> path = aPath.GetPath(aWinding, mTarget);
+   return path && path->ContainsPoint(gfx::Point(aX, aY), CurrentState().transform);
+ }

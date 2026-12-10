@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 663/665] blink/fpi: disable Protected Audience interest group bidding and auction IPC under Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/interest_group/ad_auction_service_impl.cc b/content/browser/interest_group/ad_auction_service_impl.cc
+index a000665..b000665
+--- a/content/browser/interest_group/ad_auction_service_impl.cc
++++ b/content/browser/interest_group/ad_auction_service_impl.cc
+@@ -26,4 +26,7 @@
+ #include "content/browser/interest_group/ad_auction_service_impl.h"
+ #include "content/browser/interest_group/interest_group_manager_impl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <optional>
++#include <string>
+ 
+ namespace content {
+@@ -218,5 +221,17 @@ void AdAuctionServiceImpl::JoinInterestGroup(
+     const blink::InterestGroup& group,
+     JoinInterestGroupCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_join_interest_group:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable browser-side Protected Audience joinAdInterestGroup under
++      // active Prism FPI so no cross-site interest cohort is persisted.
++      std::move(callback).Run(/*failed_well_known_check=*/false);
++      return;
++    }
++  }
+   if (!IsInterestGroupAPIAllowed(
+           ContentBrowserClient::InterestGroupApiOperation::kJoin,
+           group.owner)) {
+@@ -342,5 +357,17 @@ void AdAuctionServiceImpl::RunAdAuction(
+     mojo::PendingReceiver<blink::mojom::AbortableAdAuction> abort_receiver,
+     RunAdAuctionCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_run_ad_auction:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Disable browser-side Protected Audience runAdAuction under active
++      // Prism FPI so on-device bidding auctions return no winning ad config.
++      std::move(callback).Run(/*aborted_by_script=*/false, std::nullopt);
++      return;
++    }
++  }
+   if (!IsInterestGroupAPIAllowed(
+           ContentBrowserClient::InterestGroupApiOperation::kSell,
+           config.seller)) {
+
+diff --git a/third_party/blink/renderer/modules/ad_auction/navigator_auction.cc b/third_party/blink/renderer/modules/ad_auction/navigator_auction.cc
+index a000666..b000666
+--- a/third_party/blink/renderer/modules/ad_auction/navigator_auction.cc
++++ b/third_party/blink/renderer/modules/ad_auction/navigator_auction.cc
+@@ -36,4 +36,6 @@
+ #include "third_party/blink/renderer/modules/ad_auction/navigator_auction.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -2518,3 +2520,14 @@ ScriptPromise<IDLUndefined> NavigatorAuction::leaveAdInterestGroup(
+     const AuctionAdInterestGroupKey* group,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_leave_interest_group:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Reject Protected Audience leaveAdInterestGroup under Prism FPI to
++      // prevent interest-group membership probing.
++      return ToResolvedUndefinedPromise(script_state);
++    }
++  }
+   ExecutionContext* context = ExecutionContext::From(script_state);
+@@ -2572,3 +2585,14 @@ void NavigatorAuction::updateAdInterestGroups(
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_update_interest_groups:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Suppress Protected Audience updateAdInterestGroups network refreshes
++      // under active Prism FPI.
++      return;
++    }
++  }
+   ExecutionContext* context = ExecutionContext::From(script_state);

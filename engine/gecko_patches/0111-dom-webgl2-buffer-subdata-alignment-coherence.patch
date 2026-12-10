@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 111/115] dom/canvas: enforce WebGL2 bufferSubData alignment limits and copy-buffer coherence per active Prism GPU profile
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000111..4000111 100644
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -36,4 +36,30 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLContextUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismBufferAlignmentProfile {
++  GLuint uniformBufferOffsetAlignment;
++  uint64_t maxBufferSubDataBytes;
++};
++
++PrismBufferAlignmentProfile ResolvePrismBufferAlignmentProfile(
++    prism::OsFamily aOsFamily) {
++  switch (aOsFamily) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return {256u, 16ULL * 1024ULL * 1024ULL};
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    default:
++      return {256u, 64ULL * 1024ULL * 1024ULL};
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -2840,6 +2866,25 @@ void ClientWebGLContext::BufferSubData(GLenum target, GLintptr dstByteOffset,
+   if (IsContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismBufferAlignmentProfile alignProfile =
++        ResolvePrismBufferAlignmentProfile(profile->os_family_enum);
++    if (dstByteOffset < 0) {
++      ErrorInvalidValue("bufferSubData: negative dstByteOffset.");
++      return;
++    }
++    if (target == LOCAL_GL_UNIFORM_BUFFER && (dstByteOffset % 4) != 0) {
++      ErrorInvalidValue(
++          "bufferSubData: uniform buffer offset must be 4-byte aligned.");
++      return;
++    }
++    if (static_cast<uint64_t>(srcData.size()) >
++        alignProfile.maxBufferSubDataBytes) {
++      ErrorInvalidValue(
++          "bufferSubData: transfer size exceeds active Prism GPU profile limit.");
++      return;
++    }
++  }
+   BufferSubDataInternal(target, dstByteOffset, srcData, srcElemOffset,
+                         srcElemLengthOverride);
+ }
+@@ -2890,6 +2935,19 @@ void ClientWebGLContext::CopyBufferSubData(GLenum readTarget,
+   if (IsContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismBufferAlignmentProfile alignProfile =
++        ResolvePrismBufferAlignmentProfile(profile->os_family_enum);
++    if (readOffset < 0 || writeOffset < 0 || size < 0) {
++      ErrorInvalidValue("copyBufferSubData: negative offset or size.");
++      return;
++    }
++    if (static_cast<uint64_t>(size) > alignProfile.maxBufferSubDataBytes) {
++      ErrorInvalidValue(
++          "copyBufferSubData: copy size exceeds active Prism GPU profile limit.");
++      return;
++    }
++  }
+   CopyBufferSubDataInternal(readTarget, writeTarget, readOffset, writeOffset,
+                             size);
+ }
+diff --git a/dom/canvas/WebGLContextState.cpp b/dom/canvas/WebGLContextState.cpp
+index 3000211..4000211 100644
+--- a/dom/canvas/WebGLContextState.cpp
++++ b/dom/canvas/WebGLContextState.cpp
+@@ -16,4 +16,5 @@
+ #include "WebGLContext.h"
+ #include "GLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+@@ -412,5 +413,10 @@ JS::Value WebGLContext::GetParameter(JSContext* cx, GLenum pname,
+   if (IsContextLost()) {
+     return JS::NullValue();
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    if (pname == LOCAL_GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT) {
++      return JS::Int32Value(256);
++    }
++  }
+   return GetParameterInternal(cx, pname, rv);
+ }

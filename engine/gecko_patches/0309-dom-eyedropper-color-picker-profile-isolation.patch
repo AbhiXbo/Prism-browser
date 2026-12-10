@@ -1,0 +1,78 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 309/310] dom/eyedropper: enforce profile isolation for EyeDropper color picker sessions and sRGB sampling
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/eyedropper/EyeDropper.cpp b/dom/eyedropper/EyeDropper.cpp
+index 3000309..4000309
+--- a/dom/eyedropper/EyeDropper.cpp
++++ b/dom/eyedropper/EyeDropper.cpp
+@@ -18,4 +18,22 @@
+ #include "EyeDropper.h"
+ #include "EyeDropperSession.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedEyeDropperScope(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aOriginKey) {
++  nsCString scoped;
++  scoped.AssignLiteral("prism_eyedropper:");
++  scoped.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aOriginKey.IsEmpty()) {
++    scoped.Append('|');
++    scoped.Append(aOriginKey);
++  }
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -104,4 +122,9 @@ already_AddRefed<Promise> EyeDropper::Open(
+   nsAutoCString pickerScope(aOriginKey);
+   MOZ_ASSERT(!pickerScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      pickerScope = BuildProfileIsolatedEyeDropperScope(*profile, pickerScope);
++    }
++  }
+   return StartProfileScopedColorPicker(pickerScope, aOptions);
+ }
+@@ -168,4 +191,9 @@ bool EyeDropper::SampleScreenColor(
+   nsAutoCString sampleScope(aOriginKey);
+   MOZ_ASSERT(!sampleScope.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      sampleScope = BuildProfileIsolatedEyeDropperScope(*profile, sampleScope);
++    }
++  }
+   return ReadProfileViewportSrgbPixel(sampleScope, aPoint, aOutColor);
+ }
+diff --git a/dom/eyedropper/EyeDropperSession.cpp b/dom/eyedropper/EyeDropperSession.cpp
+index 3000409..4000409
+--- a/dom/eyedropper/EyeDropperSession.cpp
++++ b/dom/eyedropper/EyeDropperSession.cpp
+@@ -16,4 +16,6 @@
+ #include "EyeDropperSession.h"
+ #include "mozilla/gfx/2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::dom {
+@@ -98,4 +100,14 @@ void EyeDropperSession::BindCaptureSurfacePartition(
+   nsAutoCString surfacePartition(aOriginKey);
+   MOZ_ASSERT(!surfacePartition.IsEmpty());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      std::string scoped("prism_eyedropper_surface:");
++      scoped.append(profile->profile_id);
++      scoped.push_back('|');
++      scoped.append(surfacePartition.BeginReading(),
++                    surfacePartition.Length());
++      surfacePartition.Assign(scoped.data(), scoped.size());
++    }
++  }
+   AttachIsolatedCaptureSurface(surfacePartition, mSessionId);
+ }

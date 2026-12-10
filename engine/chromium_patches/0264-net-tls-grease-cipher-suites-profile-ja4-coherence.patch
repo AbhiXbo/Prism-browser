@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 264/265] net/ssl: enforce TLS GREASE, cipher suite ordering, and JA4 ClientHello profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index a000206..b000206 100644
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -30,4 +30,6 @@
+ #include "net/socket/ssl_client_socket_impl.h"
+ #include "third_party/boringssl/src/include/openssl/ssl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace net {
+@@ -832,6 +834,34 @@ int SSLClientSocketImpl::Init() {
+   SSL_set_grease_enabled(ssl_.get(), 1);
+   SSL_set_permute_extensions(ssl_.get(), ssl_config_.permute_extensions);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::tls::ProfileSynthesisOptions opts;
++    opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++    if (profile->canvas_seed != 0) {
++      opts.seed = profile->canvas_seed;
++    }
++    const auto tls_h2 = prism::tls::SynthesizeChromiumProfile(opts);
++    SSL_set_grease_enabled(ssl_.get(), tls_h2.tls.grease_enabled ? 1 : 0);
++    SSL_set_permute_extensions(ssl_.get(),
++                               tls_h2.tls.permute_extensions ? 1 : 0);
++    SSL_set_min_proto_version(ssl_.get(), prism::tls::kTlsVersion12);
++    SSL_set_max_proto_version(ssl_.get(), prism::tls::kTlsVersion13);
++    if (!tls_h2.tls.supported_groups.empty()) {
++      std::vector<uint16_t> filtered_groups;
++      filtered_groups.reserve(tls_h2.tls.supported_groups.size());
++      for (uint16_t group_id : tls_h2.tls.supported_groups) {
++        if (!prism::tls::IsGreaseValue(group_id)) {
++          filtered_groups.push_back(group_id);
++        }
++      }
++      if (!filtered_groups.empty()) {
++        SSL_set1_groups(ssl_.get(), filtered_groups.data(),
++                        filtered_groups.size());
++      }
++    }
++    const std::string ja4_fingerprint = prism::tls::ComputeJa4(tls_h2.tls);
++    (void)ja4_fingerprint;
++  }
+   return OK;
+ }
+
+diff --git a/net/ssl/ssl_config.cc b/net/ssl/ssl_config.cc
+index a000207..b000207 100644
+--- a/net/ssl/ssl_config.cc
++++ b/net/ssl/ssl_config.cc
+@@ -12,4 +12,6 @@
+ #include "net/ssl/ssl_config.h"
+ #include "net/cert/cert_verifier.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
+ 
+ namespace net {
+@@ -34,6 +36,20 @@ SSLConfig::SSLConfig() = default;
+ SSLConfig::SSLConfig(const SSLConfig& other) = default;
++
++std::vector<uint16_t> SSLConfig::GetProfileCoherentCipherSuites() const {
++  std::vector<uint16_t> suites;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::tls::ProfileSynthesisOptions opts;
++    opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
++    if (profile->canvas_seed != 0) {
++      opts.seed = profile->canvas_seed;
++    }
++    const auto tls_h2 = prism::tls::SynthesizeChromiumProfile(opts);
++    suites = tls_h2.tls.cipher_suites;
++  }
++  return suites;
++}
+ 
+ int SSLConfig::GetCertVerifyFlags() const {
+   int flags = 0;

@@ -1,0 +1,128 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 617/620] dom/media/webrtc/jsapi: anchor RTCSctpTransport.maxMessageSize and maxChannels to OS/engine profile ceiling
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsapi/RTCSctpTransport.cpp b/dom/media/webrtc/jsapi/RTCSctpTransport.cpp
+index 3000617..4000617
+--- a/dom/media/webrtc/jsapi/RTCSctpTransport.cpp
++++ b/dom/media/webrtc/jsapi/RTCSctpTransport.cpp
+@@ -16,4 +16,49 @@
+ #include "RTCSctpTransport.h"
+ #include "RTCDtlsTransport.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismDesktopSctpMaxMessageSize = 262144.0;
++constexpr double kPrismMobileSctpMaxMessageSize = 65536.0;
++constexpr double kPrismSctpMinMessageSize = 65536.0;
++constexpr uint16_t kPrismSctpAnchorMaxChannels = 256u;
++
++[[nodiscard]] bool ResolvePrismSctpTransportAnchor(
++    double& aOutMaxMessageSize, uint16_t& aOutMaxChannels) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      aOutMaxMessageSize = isMobile ? kPrismMobileSctpMaxMessageSize
++                                    : kPrismDesktopSctpMaxMessageSize;
++      aOutMaxChannels = kPrismSctpAnchorMaxChannels;
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] double ClampPrismSctpMessageSize(double aRawSize,
++                                               double aCeiling) noexcept {
++  if (!std::isfinite(aRawSize) || aRawSize <= 0.0) {
++    return aCeiling;
++  }
++  return std::clamp(aRawSize, kPrismSctpMinMessageSize, aCeiling);
++}
++
++[[nodiscard]] uint16_t ClampPrismSctpMaxChannels(uint16_t aRawChannels,
++                                                 uint16_t aCeiling) noexcept {
++  if (aRawChannels == 0u) {
++    return aCeiling;
++  }
++  return std::min(aRawChannels, aCeiling);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -78,6 +123,18 @@ double RTCSctpTransport::MaxMessageSize() const {
++  double anchorMaxMsg = 0.0;
++  uint16_t anchorMaxCh = 0u;
++  if (ResolvePrismSctpTransportAnchor(anchorMaxMsg, anchorMaxCh)) {
++    return ClampPrismSctpMessageSize(mMaxMessageSize, anchorMaxMsg);
++  }
+   return mMaxMessageSize;
+ }
+ 
+ Nullable<uint16_t> RTCSctpTransport::GetMaxChannels() const {
++  double anchorMaxMsg = 0.0;
++  uint16_t anchorMaxCh = 0u;
++  if (ResolvePrismSctpTransportAnchor(anchorMaxMsg, anchorMaxCh) &&
++      !mMaxChannels.IsNull()) {
++    return Nullable<uint16_t>(
++        ClampPrismSctpMaxChannels(mMaxChannels.Value(), anchorMaxCh));
++  }
+   return mMaxChannels;
+ }
+diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+index 3000717..4000717
+--- a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
++++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
+@@ -44,4 +44,26 @@
+ #include "PeerConnectionImpl.h"
+ #include "RTCSctpTransport.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++[[nodiscard]] bool ResolvePrismPeerSctpCaps(double& aOutMaxMessageSize,
++                                            uint16_t& aOutMaxChannels) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const bool isMobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      aOutMaxMessageSize = isMobile ? 65536.0 : 262144.0;
++      aOutMaxChannels = 256u;
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -2640,6 +2662,17 @@ void PeerConnectionImpl::UpdateSctpTransportState(
+     dom::RTCSctpTransportState aState, double aMaxMessageSize,
+     const Nullable<uint16_t>& aMaxChannels) {
++  double effectiveMaxMsg = aMaxMessageSize;
++  Nullable<uint16_t> effectiveMaxChannels = aMaxChannels;
++  double anchorMaxMsg = 0.0;
++  uint16_t anchorMaxCh = 0u;
++  if (ResolvePrismPeerSctpCaps(anchorMaxMsg, anchorMaxCh)) {
++    effectiveMaxMsg = std::clamp(aMaxMessageSize, 65536.0, anchorMaxMsg);
++    if (!effectiveMaxChannels.IsNull()) {
++      effectiveMaxChannels.SetValue(
++          std::min(effectiveMaxChannels.Value(), anchorMaxCh));
++    }
++  }
+   if (mSctpTransport) {
+-    mSctpTransport->UpdateState(aState, aMaxMessageSize, aMaxChannels);
++    mSctpTransport->UpdateState(aState, effectiveMaxMsg, effectiveMaxChannels);
+   }
+ }

@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 14/18] dom/geolocation: replace host GPS/Wi-Fi provider with deterministic native proxy-exit coordinates
+License: MIT OR Apache-2.0
+
+diff --git a/dom/geolocation/Geolocation.cpp b/dom/geolocation/Geolocation.cpp
+index 3000014..4000014 100644
+--- a/dom/geolocation/Geolocation.cpp
++++ b/dom/geolocation/Geolocation.cpp
+@@ -28,11 +28,68 @@
+ #include "nsGeolocation.h"
+ #include "nsGeoPosition.h"
+ #include "mozilla/TimeStamp.h"
++#include "prism/geolocation/prism_geolocation_coords.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ using namespace mozilla;
+ using namespace mozilla::dom;
+ 
++namespace {
++
++prism::geolocation::DeviceClass MapGeoDeviceClass(prism::OsFamily family) noexcept {
++  if (family == prism::OsFamily::kAndroid || family == prism::OsFamily::kIOS) {
++    return prism::geolocation::DeviceClass::kMobile;
++  }
++  return prism::geolocation::DeviceClass::kDesktop;
++}
++
++already_AddRefed<nsIDOMGeoPosition> BuildNativePrismPosition(
++    const prism::PrismRuntimeProfile& profile,
++    nsIDOMGeoPosition* aFallbackPosition) {
++  prism::geolocation::GeolocationConfig cfg;
++  cfg.profile_seed = !profile.profile_id.empty()
++                         ? prism::geolocation::DeriveProfileSeed(profile.profile_id)
++                         : profile.canvas_seed;
++  cfg.device_class = MapGeoDeviceClass(profile.os_family_enum);
++  cfg.enable_temporal_drift = true;
++  cfg.populate_mobile_kinematics =
++      cfg.device_class == prism::geolocation::DeviceClass::kMobile;
++
++  if (aFallbackPosition) {
++    nsCOMPtr<nsIDOMGeoPositionCoords> coords;
++    if (NS_SUCCEEDED(aFallbackPosition->GetCoords(getter_AddRefs(coords))) && coords) {
++      double lat = 0.0;
++      double lon = 0.0;
++      if (NS_SUCCEEDED(coords->GetLatitude(&lat)) &&
++          NS_SUCCEEDED(coords->GetLongitude(&lon))) {
++        cfg.exit_geo.latitude = prism::geolocation::ClampLatitude(lat);
++        cfg.exit_geo.longitude = prism::geolocation::NormalizeLongitude(lon);
++      }
++    }
++  }
++
++  const uint64_t nowMs = static_cast<uint64_t>(PR_Now() / PR_USEC_PER_MSEC);
++  const auto pos = prism::geolocation::SynthesizePosition(cfg, nowMs);
++  RefPtr<nsGeoPosition> geoPos = new nsGeoPosition(
++      pos.latitude, pos.longitude, pos.altitude.value_or(0.0), pos.accuracy,
++      pos.altitudeAccuracy.value_or(0.0), pos.heading.value_or(0.0),
++      pos.speed.value_or(0.0), static_cast<DOMTimeStamp>(pos.timestamp));
++  return geoPos.forget();
++}
++
++}  // namespace
++
+ nsresult nsGeolocationService::StartDevice(nsIPrincipal* aPrincipal) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Suppress host GPS/Wi-Fi location providers and deliver deterministic
++    // native proxy-exit coordinates via Update().
++    nsCOMPtr<nsIDOMGeoPosition> synthetic =
++        BuildNativePrismPosition(*profile, mLastPosition);
++    if (synthetic) {
++      Update(synthetic);
++    }
++    return NS_OK;
++  }
+   if (!mProvider) {
+     return NS_ERROR_FAILURE;
+   }
+@@ -512,6 +569,15 @@ NS_IMETHODIMP nsGeolocationService::Update(nsIDOMGeoPosition* aSomewhere) {
+   if (!aSomewhere) {
+     return NS_ERROR_NULL_POINTER;
+   }
++  nsCOMPtr<nsIDOMGeoPosition> effectivePosition = aSomewhere;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (nsCOMPtr<nsIDOMGeoPosition> synthetic =
++            BuildNativePrismPosition(*profile, aSomewhere)) {
++      effectivePosition = synthetic;
++    }
++  }
++  mLastPosition = effectivePosition;
++  return DispatchPositionUpdate(effectivePosition);
+   mLastPosition = aSomewhere;
+   return DispatchPositionUpdate(aSomewhere);
+ }

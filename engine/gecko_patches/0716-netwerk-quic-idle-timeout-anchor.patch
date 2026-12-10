@@ -1,0 +1,112 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 716/720] netwerk/protocol/http: anchor QUIC RFC 9000 max_idle_timeout transport parameter and connection-manager idle deadline to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/nsHttpConnectionMgr.cpp b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+index 3000716..4000716
+--- a/netwerk/protocol/http/nsHttpConnectionMgr.cpp
++++ b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+@@ -58,4 +58,39 @@
+ #include "nsHttpConnectionMgr.h"
+ #include "Http3Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++// RFC 9000 Section 18.2 transport parameter 0x01 (max_idle_timeout):
++// Anchor connection-manager QUIC idle reclamation windows to the active
++// Prism OS/engine profile so host timer prefs cannot fingerprint handshakes.
++constexpr uint64_t kPrismConnMgrQuicDesktopIdleMs = 60000ULL;
++constexpr uint64_t kPrismConnMgrQuicMobileIdleMs = 30000ULL;
++constexpr uint64_t kPrismConnMgrQuicMinIdleMs = 15000ULL;
++constexpr uint64_t kPrismConnMgrQuicMaxIdleMs = 120000ULL;
++constexpr uint64_t kPrismConnMgrQuicIdleSalt = 0x51554943434D4954ULL;
++
++[[nodiscard]] bool IsPrismConnMgrQuicIdleAnchorActive(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++[[nodiscard]] uint64_t ResolvePrismConnMgrQuicIdleTimeoutMs(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, kPrismConnMgrQuicIdleSalt,
++      static_cast<uint64_t>(aProfile.os_family_enum));
++  const uint64_t baseMs = isMobile ? kPrismConnMgrQuicMobileIdleMs
++                                   : kPrismConnMgrQuicDesktopIdleMs;
++  const uint64_t quantizedOffsetMs = (seed % 3ULL) * 5000ULL;
++  return std::clamp(baseMs + quantizedOffsetMs, kPrismConnMgrQuicMinIdleMs,
++                    kPrismConnMgrQuicMaxIdleMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -2610,5 +2645,11 @@ uint64_t nsHttpConnectionMgr::ResolveQuicConnectionIdleTimeoutMs(
+     uint64_t aRequestedIdleTimeoutMs) const {
+   uint64_t effectiveMs = aRequestedIdleTimeoutMs;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (IsPrismConnMgrQuicIdleAnchorActive(*profile)) {
++      effectiveMs = ResolvePrismConnMgrQuicIdleTimeoutMs(*profile);
++      return effectiveMs;
++    }
++  }
+   return std::clamp(effectiveMs, kPrismConnMgrQuicMinIdleMs,
+                     kPrismConnMgrQuicMaxIdleMs);
+ }
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000816..4000816
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -66,4 +66,31 @@
+ #include "Http3Session.h"
+ #include "nsHttpConnectionMgr.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismH3DesktopIdleDeadlineMs = 60000ULL;
++constexpr uint64_t kPrismH3MobileIdleDeadlineMs = 30000ULL;
++constexpr uint64_t kPrismH3MinIdleDeadlineMs = 15000ULL;
++constexpr uint64_t kPrismH3MaxIdleDeadlineMs = 120000ULL;
++
++[[nodiscard]] uint64_t NegotiatePrismQuicIdleDeadlineMs(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint64_t aPeerParamMs) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t anchoredLocalMs = isMobile ? kPrismH3MobileIdleDeadlineMs
++                                            : kPrismH3DesktopIdleDeadlineMs;
++  if (aPeerParamMs == 0ULL) {
++    return std::clamp(anchoredLocalMs, kPrismH3MinIdleDeadlineMs,
++                      kPrismH3MaxIdleDeadlineMs);
++  }
++  return std::clamp(std::min(anchoredLocalMs, aPeerParamMs),
++                    kPrismH3MinIdleDeadlineMs, kPrismH3MaxIdleDeadlineMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1148,7 +1175,14 @@ uint64_t Http3Session::ComputeEffectiveQuicIdleDeadlineMs(
+     uint64_t aLocalParamMs, uint64_t aPeerParamMs) {
+   uint64_t deadlineMs = aLocalParamMs;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      deadlineMs = NegotiatePrismQuicIdleDeadlineMs(*profile, aPeerParamMs);
++      mAnchoredQuicIdleDeadlineMs = deadlineMs;
++      return deadlineMs;
++    }
++  }
+   if (aPeerParamMs > 0ULL && (deadlineMs == 0ULL || aPeerParamMs < deadlineMs)) {
+     deadlineMs = aPeerParamMs;
+   }
+   return deadlineMs;
+ }

@@ -1,0 +1,68 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 145/145] dom/base + layout/style: enforce Navigator::MaxTouchPoints desktop and mobile touch-capability coherence
+License: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000145..4000145
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,24 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++uint32_t ResolvePrismMaxTouchPoints(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return 5u;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    default:
++      return 0u;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1480,6 +1500,9 @@ uint32_t Navigator::MaxTouchPoints(CallerType aCallerType) {
+   if (ShouldResistFingerprinting(RFPTarget::MaxTouchPoints)) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismMaxTouchPoints(*profile);
++  }
+   nsCOMPtr<nsIWidget> widget = GetWidget();
+   return widget ? widget->GetMaxTouchPoints() : 0u;
+ }
+diff --git a/layout/style/MediaFeatures.cpp b/layout/style/MediaFeatures.cpp
+index 3000245..4000245
+--- a/layout/style/MediaFeatures.cpp
++++ b/layout/style/MediaFeatures.cpp
+@@ -32,4 +32,6 @@
+ #include "mozilla/MediaFeatures.h"
+ #include "mozilla/LookAndFeel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "mozilla/PointerCapabilities.h"
+ 
+ namespace mozilla {
+@@ -512,4 +514,13 @@ PointerCapabilities Gecko_MediaFeatures_GetPointerCapabilities(
+     const Document* aDocument) {
+   MOZ_ASSERT(aDocument);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    if (isMobile) {
++      return PointerCapabilities::Coarse;
++    }
++    return PointerCapabilities::Fine | PointerCapabilities::Hover;
++  }
+   return GetPointerCapabilitiesInternal(aDocument);
+ }

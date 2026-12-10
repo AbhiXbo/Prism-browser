@@ -1,0 +1,137 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 801/805] blink/webaudio: enforce deterministic BiquadFilterNode DSP recurrence and parameter coefficient evaluation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/biquad.cc b/third_party/blink/renderer/platform/audio/biquad.cc
+index a000801..b000801
+--- a/third_party/blink/renderer/platform/audio/biquad.cc
++++ b/third_party/blink/renderer/platform/audio/biquad.cc
+@@ -24,4 +24,8 @@
+ #include "third_party/blink/renderer/platform/audio/biquad.h"
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -112,6 +116,65 @@ void Biquad::Process(const float* source_p,
+                      float* dest_p,
+                      uint32_t frames_to_process) {
+   if (has_sample_accurate_values_) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Bypass architecture-specific SIMD/FMA kernels (AVX2/NEON/vDSP) and
++        // execute a non-contracted IEEE-754 float64 Direct Form I recurrence
++        // with explicit subnormal suppression and profile-anchored sub-LSB
++        // tie-breaking so impulse and frequency responses match across CPUs.
++        constexpr float kSampleQuantum = 1e-6f;
++        constexpr float kSubnormalFloor = 1e-30f;
++        constexpr std::uint64_t kBiquadProcessSalt = 0x42495150524F4331ULL;
++        double tie_breaker = 0.0;
++        if (profile->audio_seed != 0) {
++          const std::uint64_t derived =
++              prism::PrismProfileLoader::DeriveSubsystemSeed(
++                  profile->audio_seed, prism::seed_domain::kWebAudio,
++                  kBiquadProcessSalt);
++          tie_breaker =
++              (static_cast<double>(derived & 0xFFULL) / 255.0 - 0.5) * 1e-8;
++        }
++        auto no_fma_mul = [](double a, double b) -> double {
++          volatile double prod = a * b;
++          return prod;
++        };
++        auto flush_subnormal = [&](double v) -> double {
++          return (!std::isfinite(v) || std::fabs(v) < kSubnormalFloor) ? 0.0 : v;
++        };
++        double x1 = flush_subnormal(x1_);
++        double x2 = flush_subnormal(x2_);
++        double y1 = flush_subnormal(y1_);
++        double y2 = flush_subnormal(y2_);
++        const double* b0_p = b0_.Data();
++        const double* b1_p = b1_.Data();
++        const double* b2_p = b2_.Data();
++        const double* a1_p = a1_.Data();
++        const double* a2_p = a2_.Data();
++        for (uint32_t i = 0; i < frames_to_process; ++i) {
++          const double x = flush_subnormal(static_cast<double>(source_p[i]));
++          const double y = flush_subnormal(
++              no_fma_mul(b0_p[i], x) + no_fma_mul(b1_p[i], x1) +
++              no_fma_mul(b2_p[i], x2) - no_fma_mul(a1_p[i], y1) -
++              no_fma_mul(a2_p[i], y2));
++          x2 = x1;
++          x1 = x;
++          y2 = y1;
++          y1 = y;
++          float out = static_cast<float>(y + tie_breaker);
++          if (!std::isfinite(out) || std::fabs(out) < kSubnormalFloor) {
++            out = 0.0f;
++          } else {
++            out = std::nearbyintf(out / kSampleQuantum) * kSampleQuantum;
++          }
++          dest_p[i] = (out == 0.0f) ? 0.0f : out;
++        }
++        x1_ = x1;
++        x2_ = x2;
++        y1_ = y1;
++        y2_ = y2;
++        return;
++      }
++    }
+     ProcessSliceFast(source_p, dest_p, frames_to_process);
+   } else {
+     ProcessFast(source_p, dest_p, frames_to_process);
+
+diff --git a/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc b/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc
+index a000802..b000802
+--- a/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc
++++ b/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.h"
+ #include "third_party/blink/renderer/platform/audio/biquad.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -88,6 +91,39 @@ void BiquadDSPKernel::UpdateCoefficients(int number_of_frames,
+                                          const float* gain,
+                                          const float* detune) {
+   double nyquist = this->Nyquist();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && nyquist > 0.0) {
++      // Evaluate detune scaling and normalized cutoff frequency in
++      // non-contracted float64 and quantize AudioParam inputs onto a 1e-6
++      // grid so cross-platform libm pow/exp differences cannot shift biquad
++      // pole/zero placement.
++      constexpr double kParamQuantum = 1e-6;
++      auto no_fma_mul = [](double a, double b) -> double {
++        volatile double prod = a * b;
++        return prod;
++      };
++      auto canon_param = [&](float raw, double lo, double hi) -> double {
++        if (!std::isfinite(raw)) {
++          return lo;
++        }
++        const double clamped = std::clamp(static_cast<double>(raw), lo, hi);
++        const double q = std::nearbyint(clamped / kParamQuantum) * kParamQuantum;
++        return (q == 0.0) ? 0.0 : q;
++      };
++      for (int k = 0; k < number_of_frames; ++k) {
++        const double detune_cents = canon_param(detune[k], -153600.0, 153600.0);
++        const double detune_scale =
++            (detune_cents == 0.0) ? 1.0 : std::pow(2.0, detune_cents / 1200.0);
++        const double cutoff_hz = canon_param(cutoff_frequency[k], 0.0, nyquist);
++        const double norm_freq =
++            std::clamp(no_fma_mul(cutoff_hz, detune_scale) / nyquist, 0.0, 1.0);
++        const double q_val = canon_param(q[k], -1000.0, 1000.0);
++        const double gain_val = canon_param(gain[k], -40.0, 40.0);
++        UpdateCoefficientsForFrame(k, norm_freq, q_val, gain_val);
++      }
++      return;
++    }
++  }
+   for (int k = 0; k < number_of_frames; ++k) {
+     double normalized_frequency = cutoff_frequency[k] / nyquist;
+     if (detune[k]) {

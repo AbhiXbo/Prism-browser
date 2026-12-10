@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 697/700] dom/webgpu: coarsen WebGPU Queue::OnSubmittedWorkDone completion timing under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/Queue.cpp b/dom/webgpu/Queue.cpp
+index 3000697..4000697
+--- a/dom/webgpu/Queue.cpp
++++ b/dom/webgpu/Queue.cpp
+@@ -20,4 +20,37 @@
+ #include "Queue.h"
+ #include "mozilla/dom/Promise.h"
++#include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismWebGpuQueueRfpStepMs = 4.0;
++constexpr double kPrismWebGpuQueueDefaultStepMs = 2.0;
++constexpr double kPrismWebGpuQueueMaxDelayMs = 64.0;
++
++[[nodiscard]] bool IsPrismWebGpuQueueTimingGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double ComputePrismQueueResolutionDelayMs(
++    double aElapsedMs, bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aElapsedMs) || aElapsedMs < 0.0) {
++    return aRfpEnabled ? kPrismWebGpuQueueRfpStepMs
++                       : kPrismWebGpuQueueDefaultStepMs;
++  }
++  const double step =
++      aRfpEnabled ? kPrismWebGpuQueueRfpStepMs : kPrismWebGpuQueueDefaultStepMs;
++  const double target = std::ceil((aElapsedMs + 0.001) / step) * step;
++  const double delta = target - aElapsedMs;
++  return std::clamp(delta, 0.0, kPrismWebGpuQueueMaxDelayMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -148,7 +181,16 @@ already_AddRefed<dom::Promise> Queue::OnSubmittedWorkDone(ErrorResult& aRv) {
+   RefPtr<dom::Promise> promise = dom::Promise::Create(GetParentObject(), aRv);
+   if (MOZ_UNLIKELY(aRv.Failed())) {
+     return nullptr;
+   }
++  const TimeStamp submitTime = TimeStamp::Now();
++  const bool rfpEnabled = ShouldResistFingerprintingForQueue();
++  if (rfpEnabled || IsPrismWebGpuQueueTimingGuardActive()) {
++    DispatchSubmittedWorkDoneWithCoarsen(
++        promise, submitTime, [rfpEnabled](double aElapsedMs) noexcept {
++          return ComputePrismQueueResolutionDelayMs(aElapsedMs, rfpEnabled);
++        });
++    return promise.forget();
++  }
+   DispatchSubmittedWorkDoneImmediate(promise);
+   return promise.forget();
+ }
+diff --git a/dom/webgpu/ipc/WebGPUChild.cpp b/dom/webgpu/ipc/WebGPUChild.cpp
+index 3000797..4000797
+--- a/dom/webgpu/ipc/WebGPUChild.cpp
++++ b/dom/webgpu/ipc/WebGPUChild.cpp
+@@ -24,4 +24,28 @@
+ #include "WebGPUChild.h"
+ #include "mozilla/ipc/ProtocolUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismWebGpuIpcFenceStepMs = 4.0;
++
++[[nodiscard]] bool ShouldCoarsenPrismWebGpuFence() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismFenceDurationMs(double aDurationMs) noexcept {
++  if (!std::isfinite(aDurationMs) || aDurationMs <= 0.0) {
++    return kPrismWebGpuIpcFenceStepMs;
++  }
++  return std::ceil(aDurationMs / kPrismWebGpuIpcFenceStepMs) *
++         kPrismWebGpuIpcFenceStepMs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -512,3 +536,8 @@ RefPtr<QueueSubmittedWorkDonePromise> WebGPUChild::QueueOnSubmittedWorkDone(
+     RawId aSelfId) {
++  if (ShouldCoarsenPrismWebGpuFence()) {
++    const double minFenceWindowMs =
++        CoarsenPrismFenceDurationMs(kPrismWebGpuIpcFenceStepMs);
++    return SendQueueOnSubmittedWorkDoneCoarsened(aSelfId, minFenceWindowMs);
++  }
+   return SendQueueOnSubmittedWorkDone(aSelfId);
+ }

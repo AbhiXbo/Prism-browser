@@ -1,0 +1,84 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 627/630] blink/canvas: anchor Canvas 2D textRendering geometricPrecision and optimizeLegibility shaping to bundled OS font registry
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index a000628..b000628
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h"
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/platform/fonts/text_rendering_mode.h"
+ 
+ namespace blink {
+@@ -1842,8 +1844,24 @@ void BaseRenderingContext2D::setTextRendering(
+     const String& text_rendering_string) {
+   TextRenderingMode text_rendering_mode;
+   if (!StringToTextRenderingMode(text_rendering_string, text_rendering_mode)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor Canvas 2D textRendering geometricPrecision and
++      // optimizeLegibility transitions to deterministic bundled OS shaping
++      // so host kerning/ligature engine heuristics cannot leak through
++      // Canvas 2D text rasterization or measureText() advances.
++      if (text_rendering_mode == kOptimizeLegibility ||
++          text_rendering_mode == kGeometricPrecision) {
++        const bool is_apple =
++            profile->os_family_enum == prism::OsFamily::kMacOS ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        text_rendering_mode =
++            is_apple ? kGeometricPrecision : kOptimizeLegibility;
++      }
++    }
++  }
+   GetState().SetTextRendering(text_rendering_mode, GetFontSelector());
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+index a000629..b000629
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+@@ -26,4 +26,7 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h"
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -428,8 +431,30 @@ void CanvasRenderingContext2DState::SetTextRendering(
+     TextRenderingMode text_rendering,
+     FontSelector* selector) {
+   text_rendering_ = text_rendering;
+   FontDescription font_description = font_.GetFontDescription();
+   font_description.SetTextRendering(text_rendering);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        (text_rendering == kGeometricPrecision ||
++         text_rendering == kOptimizeLegibility)) {
++      // Enforce bundled OS font registry shaping coherence for
++      // geometricPrecision and optimizeLegibility by normalizing kerning and
++      // common ligature states against the active OS profile.
++      const std::string primary_family =
++          font_description.Family().FamilyName().Utf8();
++      const bool bundled_allowed = prism::fonts::IsBundledFontAllowedForOs(
++          profile->os_family, primary_family);
++      if (bundled_allowed) {
++        font_description.SetKerning(FontDescription::kNormalKerning);
++        font_description.SetCommonLigaturesState(
++            FontDescription::kNormalLigaturesState);
++      } else {
++        font_description.SetKerning(FontDescription::kNoneKerning);
++        font_description.SetCommonLigaturesState(
++            FontDescription::kDisabledLigaturesState);
++      }
++    }
++  }
+   font_ = Font(font_description, selector);
+ }
+ 

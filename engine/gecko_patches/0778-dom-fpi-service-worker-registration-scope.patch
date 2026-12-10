@@ -1,0 +1,137 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 778/780] dom/serviceworkers: enforce First-Party Isolation OriginAttributes binding on ServiceWorkerContainer registration and ServiceWorkerManager scope lookup
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/serviceworkers/ServiceWorkerContainer.cpp b/dom/serviceworkers/ServiceWorkerContainer.cpp
+index 3000778..4000778
+--- a/dom/serviceworkers/ServiceWorkerContainer.cpp
++++ b/dom/serviceworkers/ServiceWorkerContainer.cpp
+@@ -26,4 +26,52 @@
+ #include "ServiceWorkerContainer.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismSwScopeFpiGuardActive(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty() ||
++         aOriginAttrs.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] bool HasValidSwFpiPartitionTuple(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty();
++}
++
++nsAutoCString BuildFpiBoundSwScopeKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs,
++    const nsACString& aNormalizedScope) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString bound;
++  bound.AssignLiteral("prism_sw_fpi:");
++  bound.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  bound.Append('|');
++  bound.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  bound.Append('|');
++  bound.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  bound.Append('|');
++  bound.AppendInt(aOriginAttrs.mUserContextId);
++  bound.Append('|');
++  bound.AppendInt(aOriginAttrs.mPrivateBrowsingId);
++  bound.Append('|');
++  bound.Append(aNormalizedScope);
++  return bound;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -264,8 +312,20 @@ nsresult ServiceWorkerContainer::ValidateRegistrationScopeForPrincipal(
+     const OriginAttributes& aOriginAttrs, const nsACString& aScopeURL,
+     nsACString& aOutScopedKey) {
+   if (aScopeURL.IsEmpty()) {
+     return NS_ERROR_DOM_SECURITY_ERR;
+   }
++  if (IsPrismSwScopeFpiGuardActive(aOriginAttrs)) {
++    if (!HasValidSwFpiPartitionTuple(aOriginAttrs)) {
++      return NS_ERROR_DOM_SECURITY_ERR;
++    }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        aOutScopedKey =
++            BuildFpiBoundSwScopeKey(*profile, aOriginAttrs, aScopeURL);
++        return NS_OK;
++      }
++    }
++  }
+   aOutScopedKey.Assign(aScopeURL);
+   return NS_OK;
+ }
+diff --git a/dom/serviceworkers/ServiceWorkerManager.cpp b/dom/serviceworkers/ServiceWorkerManager.cpp
+index 3000878..4000878
+--- a/dom/serviceworkers/ServiceWorkerManager.cpp
++++ b/dom/serviceworkers/ServiceWorkerManager.cpp
+@@ -30,4 +30,32 @@
+ #include "ServiceWorkerManager.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldEnforceSwManagerFpiMatch(
++    const mozilla::OriginAttributes& aRequestAttrs) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aRequestAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aRequestAttrs.mPartitionKey.IsEmpty() ||
++         aRequestAttrs.mPrivateBrowsingId != 0;
++}
++
++[[nodiscard]] bool OriginAttributesMatchSwFpiScope(
++    const mozilla::OriginAttributes& aRequestAttrs,
++    const mozilla::OriginAttributes& aRegistrationAttrs) noexcept {
++  return aRequestAttrs.mFirstPartyDomain.Equals(
++             aRegistrationAttrs.mFirstPartyDomain) &&
++         aRequestAttrs.mPartitionKey.Equals(aRegistrationAttrs.mPartitionKey) &&
++         aRequestAttrs.mUserContextId == aRegistrationAttrs.mUserContextId &&
++         aRequestAttrs.mPrivateBrowsingId ==
++             aRegistrationAttrs.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1148,6 +1176,16 @@ already_AddRefed<ServiceWorkerRegistrationInfo>
+ ServiceWorkerManager::GetScopeRegistration(
+     const OriginAttributes& aRequestAttrs, const nsACString& aScope) {
+   RefPtr<ServiceWorkerRegistrationInfo> candidate =
+       FindLongestPrefixRegistration(aRequestAttrs, aScope);
++  if (candidate && ShouldEnforceSwManagerFpiMatch(aRequestAttrs)) {
++    if (aRequestAttrs.mFirstPartyDomain.IsEmpty() &&
++        aRequestAttrs.mPartitionKey.IsEmpty()) {
++      return nullptr;
++    }
++    const OriginAttributes& regAttrs = candidate->PrincipalOriginAttributes();
++    if (!OriginAttributesMatchSwFpiScope(aRequestAttrs, regAttrs)) {
++      return nullptr;
++    }
++  }
+   return candidate.forget();
+ }

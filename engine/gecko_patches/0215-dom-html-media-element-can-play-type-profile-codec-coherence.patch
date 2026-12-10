@@ -1,0 +1,150 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 215/215] dom/html: enforce HTMLMediaElement canPlayType profile codec coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/html/HTMLMediaElement.cpp b/dom/html/HTMLMediaElement.cpp
+index 3000215..4000215
+--- a/dom/html/HTMLMediaElement.cpp
++++ b/dom/html/HTMLMediaElement.cpp
+@@ -44,4 +44,130 @@
+ #include "mozilla/dom/HTMLMediaElement.h"
+ #include "mozilla/dom/HTMLMediaElementBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
++#include <string_view>
++
++namespace {
++
++std::string NormalizeCanPlayToken(std::string_view aInput) {
++  size_t begin = 0u;
++  size_t end = aInput.size();
++  while (begin < end &&
++         std::isspace(static_cast<unsigned char>(aInput[begin]))) {
++    ++begin;
++  }
++  while (end > begin &&
++         std::isspace(static_cast<unsigned char>(aInput[end - 1u]))) {
++    --end;
++  }
++  std::string out;
++  out.reserve(end - begin);
++  for (size_t i = begin; i < end; ++i) {
++    const unsigned char ch = static_cast<unsigned char>(aInput[i]);
++    if (ch == '"' || ch == '\'') {
++      continue;
++    }
++    out.push_back(static_cast<char>(std::tolower(ch)));
++  }
++  return out;
++}
++
++bool IsPrismCanPlayCodecAllowed(const prism::PrismRuntimeProfile& aProfile,
++                                std::string_view aContainer,
++                                std::string_view aCodec) noexcept {
++  const bool isApple =
++      aProfile.os_family_enum == prism::OsFamily::kMacOS ||
++      aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const bool isMobile =
++      aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++      aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const bool isHighTierDesktop =
++      !isMobile && aProfile.cpu_cores >= 8u && aProfile.device_memory_gb >= 8.0;
++  if (aContainer == "video/mp4") {
++    return aCodec.starts_with("avc1.") || aCodec.starts_with("vp09.") ||
++           aCodec.starts_with("mp4a.40.") || aCodec == "opus" ||
++           (isHighTierDesktop && aCodec.starts_with("av01.")) ||
++           (isApple &&
++            (aCodec.starts_with("hvc1.") || aCodec.starts_with("hev1.")));
++  }
++  if (aContainer == "audio/mp4") {
++    return aCodec.starts_with("mp4a.40.") || aCodec == "opus" ||
++           aCodec == "flac";
++  }
++  if (aContainer == "video/webm") {
++    return aCodec == "vp8" || aCodec == "vp9" || aCodec.starts_with("vp09.") ||
++           aCodec == "opus" || aCodec == "vorbis" ||
++           (isHighTierDesktop && aCodec.starts_with("av01."));
++  }
++  if (aContainer == "audio/webm") {
++    return aCodec == "opus" || aCodec == "vorbis";
++  }
++  if (aContainer == "video/ogg") {
++    return aCodec == "theora" || aCodec == "vorbis" || aCodec == "opus";
++  }
++  if (aContainer == "audio/ogg") {
++    return aCodec == "vorbis" || aCodec == "opus" || aCodec == "flac";
++  }
++  if (aContainer == "audio/wav") {
++    return aCodec == "1";
++  }
++  return false;
++}
++
++const char* ResolvePrismCanPlayType(const prism::PrismRuntimeProfile& aProfile,
++                                    std::string_view aRawType) {
++  const std::string normalized = NormalizeCanPlayToken(aRawType);
++  if (normalized.empty()) {
++    return "";
++  }
++  const size_t semi = normalized.find(';');
++  const std::string container =
++      NormalizeCanPlayToken(std::string_view(normalized).substr(0u, semi));
++  const bool isKnownContainer =
++      container == "video/mp4" || container == "audio/mp4" ||
++      container == "video/webm" || container == "audio/webm" ||
++      container == "video/ogg" || container == "audio/ogg" ||
++      container == "audio/mpeg" || container == "audio/wav" ||
++      container == "audio/flac";
++  if (!isKnownContainer) {
++    return "";
++  }
++  if (semi == std::string::npos) {
++    return "maybe";
++  }
++  const size_t codecsPos = normalized.find("codecs=", semi + 1u);
++  if (codecsPos == std::string::npos) {
++    return "maybe";
++  }
++  std::string_view codecList =
++      std::string_view(normalized).substr(codecsPos + 7u);
++  const size_t nextSemi = codecList.find(';');
++  if (nextSemi != std::string_view::npos) {
++    codecList = codecList.substr(0u, nextSemi);
++  }
++  size_t start = 0u;
++  bool sawCodec = false;
++  while (start <= codecList.size()) {
++    const size_t comma = codecList.find(',', start);
++    const std::string token = NormalizeCanPlayToken(
++        codecList.substr(start, comma == std::string_view::npos
++                                    ? std::string_view::npos
++                                    : comma - start));
++    if (!token.empty()) {
++      sawCodec = true;
++      if (!IsPrismCanPlayCodecAllowed(aProfile, container, token)) {
++        return "";
++      }
++    }
++    if (comma == std::string_view::npos) {
++      break;
++    }
++    start = comma + 1u;
++  }
++  return sawCodec ? "probably" : "maybe";
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -2112,2 +2238,9 @@ void HTMLMediaElement::CanPlayType(const nsAString& aType, nsAString& aResult) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    NS_ConvertUTF16toUTF8 utf8Type(aType);
++    const char* verdict = ResolvePrismCanPlayType(
++        *profile, std::string_view(utf8Type.get(), utf8Type.Length()));
++    aResult.AssignASCII(verdict);
++    return;
++  }
+   CanPlayTypeInternal(aType, aResult);
+ }

@@ -1,0 +1,57 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 443/445] blink/timing: coarsen TaskAttributionTiming and PerformanceLongAnimationFrameTiming under active Prism profiles
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/task_attribution_timing.cc b/third_party/blink/renderer/core/timing/task_attribution_timing.cc
+index a000445..b000445
+--- a/third_party/blink/renderer/core/timing/task_attribution_timing.cc
++++ b/third_party/blink/renderer/core/timing/task_attribution_timing.cc
+@@ -12,4 +12,6 @@
+ #include "third_party/blink/renderer/core/timing/task_attribution_timing.h"
+ #include "third_party/blink/renderer/core/timing/performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -28,7 +30,17 @@ TaskAttributionTiming* TaskAttributionTiming::Create(
+     DOMHighResTimeStamp start_time,
+     DOMHighResTimeStamp duration,
+     const AtomicString& container_type,
+     const AtomicString& container_src,
+     const AtomicString& container_id,
+     const AtomicString& container_name) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Coarsen TaskAttributionTiming start_time and duration to 1 ms
++      // steps so longtask attribution entries never expose finer
++      // clock resolution than the enclosing LongTask entry.
++      constexpr double kLongTaskQuantumMs = 1.0;
++      start_time = std::floor(start_time / kLongTaskQuantumMs) * kLongTaskQuantumMs;
++      duration = std::floor(duration / kLongTaskQuantumMs) * kLongTaskQuantumMs;
++    }
++  }
+   return MakeGarbageCollected<TaskAttributionTiming>(
+diff --git a/third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.cc b/third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.cc
+index a000446..b000446
+--- a/third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.cc
++++ b/third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.cc
+@@ -14,4 +14,6 @@
+ #include "third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.h"
+ #include "third_party/blink/renderer/core/timing/performance.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -94,4 +96,12 @@ DOMHighResTimeStamp PerformanceLongAnimationFrameTiming::blockingDuration() const {
+   DOMHighResTimeStamp blocking_duration =
+       info_->BlockingDuration().InMillisecondsF();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize Long Animation Frame blockingDuration to 5 ms buckets
++      // to mitigate sub-millisecond main-thread scheduling side channels.
++      constexpr double kLoafQuantumMs = 5.0;
++      return std::floor(blocking_duration / kLoafQuantumMs) * kLoafQuantumMs;
++    }
++  }
+   return blocking_duration;
+ }

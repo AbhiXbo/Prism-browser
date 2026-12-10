@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 47/50] blink/canvas: enforce deterministic subpixel kerning and bounding-box parity in measureText
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/html/canvas/text_metrics.cc b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
+index 7000049..8000049 100644
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.cc
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
+@@ -221,6 +221,19 @@ void TextMetrics::Update(const Font& font,
+     font_bounding_box_ascent_ = norm.font_bounding_box_ascent;
+     font_bounding_box_descent_ = norm.font_bounding_box_descent;
++    const double left_delta = prism::fonts::ComputeSubpixelDelta(
++        key, /*metric_channel=*/5u, prism::fonts::kDefaultMaxPerturbationPx);
++    const double right_delta = prism::fonts::ComputeSubpixelDelta(
++        key, /*metric_channel=*/6u, prism::fonts::kDefaultMaxPerturbationPx);
++    actual_bounding_box_left_ += left_delta;
++    actual_bounding_box_right_ += right_delta;
++    if (actual_bounding_box_right_ < -actual_bounding_box_left_) {
++      actual_bounding_box_right_ = -actual_bounding_box_left_;
++    }
+   }
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 7000050..8000050 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -42,6 +42,8 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h"
+ #include "third_party/blink/renderer/core/html/canvas/text_metrics.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -2760,6 +2762,27 @@ TextMetrics* BaseRenderingContext2D::measureText(const String& text) {
+   TextMetrics* metrics = MakeGarbageCollected<TextMetrics>(
+       font, direction, GetState().GetTextBaseline(), GetState().GetTextAlign(),
+       text);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    std::string origin_str = profile->profile_id;
++    if (auto* ctx = GetTopExecutionContext();
++        ctx && ctx->GetSecurityOrigin()) {
++      origin_str = ctx->GetSecurityOrigin()->ToString().Utf8();
++    }
++    const std::string family_utf8 =
++        font.GetFontDescription().Family().FamilyName().Utf8();
++    const std::string text_utf8 = text.Utf8();
++    prism::fonts::MetricsPerturbationKey key{
++        .profile_seed = profile->rects_seed,
++        .origin = origin_str,
++        .font_family = family_utf8,
++        .text = text_utf8,
++    };
++    const double kerning_delta = prism::fonts::ComputeSubpixelDelta(
++        key, /*metric_channel=*/7u, prism::fonts::kDefaultMaxPerturbationPx);
++    metrics->AdjustSubpixelKerningWidthForPrism(kerning_delta);
++  }
+   return metrics;
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/html/canvas/text_metrics.h b/third_party/blink/renderer/core/html/canvas/text_metrics.h
+index 7000051..8000051 100644
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.h
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.h
+@@ -78,6 +78,12 @@ class CORE_EXPORT TextMetrics final : public ScriptWrappable {
+   double actualBoundingBoxAscent() const { return actual_bounding_box_ascent_; }
+   double actualBoundingBoxDescent() const { return actual_bounding_box_descent_; }
+ 
++  void AdjustSubpixelKerningWidthForPrism(double delta_px) {
++    if (width_ + delta_px >= 0.0) {
++      width_ += delta_px;
++    }
++  }
++
+  private:
+   void Update(const Font&,
+               const TextDirection&,

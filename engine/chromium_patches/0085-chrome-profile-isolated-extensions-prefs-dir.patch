@@ -1,0 +1,75 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 85/85] chrome/profile: isolate extensions install directory and Preferences storage per active Prism profile ID
+License: MIT OR Apache-2.0
+
+diff --git a/chrome/browser/extensions/extension_system_impl.cc b/chrome/browser/extensions/extension_system_impl.cc
+index a00009d..b00009d 100644
+--- a/chrome/browser/extensions/extension_system_impl.cc
++++ b/chrome/browser/extensions/extension_system_impl.cc
+@@ -38,4 +38,7 @@
+ #include "chrome/browser/extensions/extension_system_impl.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
+ 
+ namespace extensions {
+@@ -162,5 +165,22 @@ void ExtensionSystemImpl::Shared::InitPrefs() {
+   base::FilePath install_directory =
+       profile_->GetPath().AppendASCII(kInstallDirectoryName);
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    std::string safe_id;
++    safe_id.reserve(active->profile_id.size());
++    for (const unsigned char ch : active->profile_id) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    install_directory = profile_->GetPath()
++                            .AppendASCII("prism_extensions")
++                            .AppendASCII(safe_id)
++                            .AppendASCII(kInstallDirectoryName);
++    base::CreateDirectory(install_directory);
++  }
+   extension_prefs_ = ExtensionPrefs::Create(
+       profile_, profile_->GetPrefs(), install_directory,
+       ExtensionPrefValueMapFactory::GetForBrowserContext(profile_),
+diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browser/prefs/chrome_pref_service_factory.cc
+index a00009e..b00009e 100644
+--- a/chrome/browser/prefs/chrome_pref_service_factory.cc
++++ b/chrome/browser/prefs/chrome_pref_service_factory.cc
+@@ -44,4 +44,7 @@
+ #include "chrome/browser/prefs/chrome_pref_service_factory.h"
+ #include "base/files/file_util.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cctype>
++#include <string>
+ 
+ namespace chrome_prefs {
+@@ -368,6 +371,22 @@ std::unique_ptr<sync_preferences::PrefServiceSyncable> CreateProfilePrefs(
+     const base::FilePath& profile_path,
+     mojo::PendingRemote<prefs::mojom::TrackedPreferenceValidationDelegate>
+         validation_delegate) {
++  base::FilePath effective_profile_path = profile_path;
++  if (auto active = prism::PrismProfileLoader::GetActive()) {
++    std::string safe_id;
++    safe_id.reserve(active->profile_id.size());
++    for (const unsigned char ch : active->profile_id) {
++      if (std::isalnum(ch) || ch == '-' || ch == '_') {
++        safe_id.push_back(static_cast<char>(ch));
++      }
++    }
++    if (safe_id.empty()) {
++      safe_id = "default";
++    }
++    effective_profile_path =
++        profile_path.AppendASCII("prism_prefs").AppendASCII(safe_id);
++    base::CreateDirectory(effective_profile_path);
++  }
+   return CreatePrefService(
+-      profile_path, std::move(validation_delegate));
++      effective_profile_path, std::move(validation_delegate));
+ }

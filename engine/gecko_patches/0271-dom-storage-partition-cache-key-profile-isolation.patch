@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 271/275] dom/storage: enforce profile-isolated partition cache keys for DOM storage
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/storage/StoragePrincipalHelper.cpp b/dom/storage/StoragePrincipalHelper.cpp
+index 3000271..4000271
+--- a/dom/storage/StoragePrincipalHelper.cpp
++++ b/dom/storage/StoragePrincipalHelper.cpp
+@@ -24,4 +24,22 @@
+ #include "StoragePrincipalHelper.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedStoragePartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aPartitionKey) {
++  nsCString partitioned;
++  partitioned.AssignLiteral("prism_storage:");
++  partitioned.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aPartitionKey.IsEmpty()) {
++    partitioned.Append('|');
++    partitioned.Append(aPartitionKey);
++  }
++  return partitioned;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -184,5 +202,10 @@ nsresult StoragePrincipalHelper::PrepareEffectiveStoragePrincipal(
+   nsAutoCString partitionKey;
+   CopyUTF16toUTF8(aAttrs.mPartitionKey, partitionKey);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      partitionKey = BuildProfileIsolatedStoragePartitionKey(*profile, partitionKey);
++    }
++  }
+   return ApplyPartitionKeyToPrincipal(aChannel, partitionKey, aOutPrincipal);
+ }
+@@ -310,5 +333,10 @@ nsresult StoragePrincipalHelper::GetOriginAttributes(
+   nsAutoCString cacheKey;
+   CopyUTF16toUTF8(aOutAttrs.mPartitionKey, cacheKey);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      cacheKey = BuildProfileIsolatedStoragePartitionKey(*profile, cacheKey);
++    }
++  }
+   return FinalizeOriginAttributesPartition(cacheKey, aOutAttrs);
+ }
+diff --git a/dom/storage/LocalStorageCache.cpp b/dom/storage/LocalStorageCache.cpp
+index 3000371..4000371
+--- a/dom/storage/LocalStorageCache.cpp
++++ b/dom/storage/LocalStorageCache.cpp
+@@ -30,4 +30,5 @@
+ #include "LocalStorageCache.h"
+ #include "LocalStorageManager2.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -248,6 +249,11 @@ nsCString LocalStorageCache::BuildCachePartitionKey(
+   nsCString key;
+   aOriginAttrs.CreateSuffix(key);
+   key.Append(aOriginKey);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return BuildProfileScopedLocalStorageKey(profile->profile_id, key);
++    }
++  }
+   return key;
+ }

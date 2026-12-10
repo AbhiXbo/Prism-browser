@@ -1,0 +1,132 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 719/720] dom/browsingtopics: enforce First-Party Isolation partitioning on Topics API epoch and caller observation store
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/browsingtopics/BrowsingTopicsEpochStore.cpp b/dom/browsingtopics/BrowsingTopicsEpochStore.cpp
+index 3000719..4000719
+--- a/dom/browsingtopics/BrowsingTopicsEpochStore.cpp
++++ b/dom/browsingtopics/BrowsingTopicsEpochStore.cpp
+@@ -20,4 +20,41 @@
+ #include "BrowsingTopicsEpochStore.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool HasTopicsEpochFpiBoundary(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString BuildTopicsEpochCallerPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aCallerOrigin, uint64_t aEpochIndex) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_topics_ep:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  key.Append('|');
++  key.Append(aCallerOrigin);
++  key.Append('|');
++  key.AppendInt(aEpochIndex);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -128,5 +165,17 @@ nsresult BrowsingTopicsEpochStore::RecordCallerObservation(
+     const OriginAttributes& aOriginAttributes, const nsACString& aCallerOrigin,
+     uint64_t aEpochIndex, uint32_t aTopicId) {
+   nsAutoCString partitionKey(aCallerOrigin);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasTopicsEpochFpiBoundary(aOriginAttributes) ||
++          aCallerOrigin.IsEmpty()) {
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      partitionKey = BuildTopicsEpochCallerPartitionKey(
++          *profile, aOriginAttributes, aCallerOrigin, aEpochIndex);
++      return RecordCallerObservationPartitioned(partitionKey, aEpochIndex,
++                                                aTopicId);
++    }
++  }
+   return RecordCallerObservationPartitioned(partitionKey, aEpochIndex, aTopicId);
+ }
+diff --git a/dom/browsingtopics/BrowsingTopicsService.cpp b/dom/browsingtopics/BrowsingTopicsService.cpp
+index 3000819..4000819
+--- a/dom/browsingtopics/BrowsingTopicsService.cpp
++++ b/dom/browsingtopics/BrowsingTopicsService.cpp
+@@ -24,4 +24,40 @@
+ #include "BrowsingTopicsService.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsTopicsQueryFpiPartitioned(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString BuildTopicsServiceEpochKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aCallerOrigin, uint64_t aCurrentEpoch) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString key("prism_topics_ep:");
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  key.Append('|');
++  key.Append(aCallerOrigin);
++  key.Append('|');
++  key.AppendInt(aCurrentEpoch);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -214,5 +250,17 @@ nsresult BrowsingTopicsService::QueryEpochTopicsForCaller(
+     const OriginAttributes& aOriginAttributes, const nsACString& aCallerOrigin,
+     uint64_t aCurrentEpoch, nsTArray<uint32_t>& aOutTopics) {
+   nsAutoCString queryKey(aCallerOrigin);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!IsTopicsQueryFpiPartitioned(aOriginAttributes) ||
++          aCallerOrigin.IsEmpty()) {
++        aOutTopics.Clear();
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      queryKey = BuildTopicsServiceEpochKey(*profile, aOriginAttributes,
++                                            aCallerOrigin, aCurrentEpoch);
++      return QueryEpochTopicsByKey(queryKey, aCurrentEpoch, aOutTopics);
++    }
++  }
+   return QueryEpochTopicsByKey(queryKey, aCurrentEpoch, aOutTopics);
+ }

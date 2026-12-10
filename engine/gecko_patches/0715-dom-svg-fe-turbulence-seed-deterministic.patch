@@ -1,0 +1,124 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 715/715] dom/svg + gfx/2d: enforce deterministic float32 Perlin noise rasterization and seed normalization for SVG feTurbulence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/2d/FilterNodeSoftware.cpp b/gfx/2d/FilterNodeSoftware.cpp
+index 3000715..4000715
+--- a/gfx/2d/FilterNodeSoftware.cpp
++++ b/gfx/2d/FilterNodeSoftware.cpp
+@@ -36,4 +36,40 @@
+ #include "FilterNodeSoftware.h"
+ #include "Tools.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismTurbulenceFloatGrid = 65536.0f;
++constexpr float kPrismTurbulenceSubnormalFloor = 1.0e-7f;
++
++[[nodiscard]] bool IsPrismTurbulenceRasterDeterminismActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float CanonicalizePrismPerlinFloat32(float aValue) noexcept {
++  if (!std::isfinite(aValue) || std::fabs(aValue) < kPrismTurbulenceSubnormalFloor) {
++    return 0.0f;
++  }
++  const float clamped = std::clamp(aValue, 0.0f, 1.0f);
++  const float snapped =
++      std::floor(clamped * kPrismTurbulenceFloatGrid + 0.5f) /
++      kPrismTurbulenceFloatGrid;
++  return (snapped == 0.0f) ? 0.0f : snapped;
++}
++
++[[nodiscard]] uint8_t QuantizePrismPerlinChannel(float aChannel) noexcept {
++  const float canonical = CanonicalizePrismPerlinFloat32(aChannel);
++  const int32_t scaled =
++      static_cast<int32_t>(std::floor(canonical * 255.0f + 0.5f));
++  return static_cast<uint8_t>(std::clamp(scaled, 0, 255));
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -3348,7 +3384,23 @@ already_AddRefed<DataSourceSurface> FilterNodeTurbulenceSoftware::Render(
+     const IntRect& aRect) {
+   RefPtr<DataSourceSurface> target = RenderTurbulenceBase(aRect);
+   if (!target) {
+     return nullptr;
+   }
++  if (IsPrismTurbulenceRasterDeterminismActive()) {
++    DataSourceSurface::ScopedMap map(target, DataSourceSurface::READ_WRITE);
++    if (map.IsMapped()) {
++      const IntSize size = target->GetSize();
++      for (int32_t y = 0; y < size.height; ++y) {
++        uint8_t* row = map.GetData() + y * map.GetStride();
++        for (int32_t x = 0; x < size.width; ++x) {
++          uint8_t* px = row + x * 4;
++          for (int32_t c = 0; c < 4; ++c) {
++            const float normalized = static_cast<float>(px[c]) / 255.0f;
++            px[c] = QuantizePrismPerlinChannel(normalized);
++          }
++        }
++      }
++    }
++  }
+   return target.forget();
+ }
+diff --git a/gfx/2d/FilterNodeCapture.cpp b/gfx/2d/FilterNodeCapture.cpp
+index 3000815..4000815
+--- a/gfx/2d/FilterNodeCapture.cpp
++++ b/gfx/2d/FilterNodeCapture.cpp
+@@ -20,4 +20,31 @@
+ #include "FilterNodeCapture.h"
+ #include "mozilla/gfx/Filters.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismTurbulenceSeedCeiling = 16777215.0f;
++
++[[nodiscard]] bool ShouldNormalizePrismTurbulenceSeed() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float NormalizePrismTurbulenceSeedFloat32(float aSeed) noexcept {
++  if (!std::isfinite(aSeed)) {
++    return 0.0f;
++  }
++  const float truncated = std::trunc(aSeed);
++  const float clamped =
++      std::clamp(truncated, -kPrismTurbulenceSeedCeiling, kPrismTurbulenceSeedCeiling);
++  return (clamped == 0.0f) ? 0.0f : clamped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -142,5 +169,13 @@ void FilterNodeCapture::SetAttribute(uint32_t aIndex, float aValue) {
++  if (aIndex == ATT_TURBULENCE_SEED && ShouldNormalizePrismTurbulenceSeed()) {
++    const float normalizedSeed = NormalizePrismTurbulenceSeedFloat32(aValue);
++    mAttributes.Set(aIndex, normalizedSeed);
++    if (mFilterNode) {
++      mFilterNode->SetAttribute(aIndex, normalizedSeed);
++    }
++    return;
++  }
+   mAttributes.Set(aIndex, aValue);
+   if (mFilterNode) {
+     mFilterNode->SetAttribute(aIndex, aValue);
+   }
+ }

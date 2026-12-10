@@ -1,0 +1,116 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 362/365] blink/webgl+gpu: anchor WebGL extensions list to active OS and GPU hardware profile
+License: MIT OR Apache-2.0
+
+diff --git a/gpu/command_buffer/client/gles2_implementation.cc b/gpu/command_buffer/client/gles2_implementation.cc
+index a0002d2..b0002d2
+--- a/gpu/command_buffer/client/gles2_implementation.cc
++++ b/gpu/command_buffer/client/gles2_implementation.cc
+@@ -34,4 +34,10 @@
+ #include "gpu/command_buffer/client/gles2_implementation.h"
+ #include "gpu/command_buffer/common/gles2_cmd_utils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl/prism_webgl_limits.h"
++#include <algorithm>
++#include <optional>
++#include <string>
++#include <string_view>
+ 
+ namespace gpu {
+@@ -1910,4 +1916,46 @@ const GLubyte* GLES2Implementation::GetString(GLenum name) {
+   if (name == GL_EXTENSIONS) {
+     const char* raw_extensions = GetStringHelper(name);
++    if (raw_extensions) {
++      if (auto profile = prism::PrismProfileLoader::GetActive()) {
++        prism::webgl::TargetOs target_os = prism::webgl::TargetOs::kWindows;
++        prism::webgl::GpuPreset gpu_preset =
++            prism::webgl::GpuPreset::kNvidiaRtx4070;
++        switch (profile->os_family_enum) {
++          case prism::OsFamily::kMacOS:
++            target_os = prism::webgl::TargetOs::kMacOs;
++            gpu_preset = prism::webgl::GpuPreset::kAppleM3;
++            break;
++          case prism::OsFamily::kLinux:
++            target_os = prism::webgl::TargetOs::kLinux;
++            gpu_preset = prism::webgl::GpuPreset::kAmdRx7800Xt;
++            break;
++          case prism::OsFamily::kAndroid:
++            target_os = prism::webgl::TargetOs::kAndroid;
++            gpu_preset = prism::webgl::GpuPreset::kQualcommAdreno750;
++            break;
++          case prism::OsFamily::kWindows:
++          case prism::OsFamily::kIOS:
++          case prism::OsFamily::kUnknown:
++            target_os = prism::webgl::TargetOs::kWindows;
++            gpu_preset = prism::webgl::GpuPreset::kNvidiaRtx4070;
++            break;
++        }
++        if (const std::optional<prism::webgl::WebGlProfile> anchor =
++                prism::webgl::SynthesizeWebGlProfile(target_os, gpu_preset);
++            anchor.has_value()) {
++          const auto& allowed =
++              anchor->ExtensionsFor(prism::webgl::WebGlVersion::kWebGl2);
++          thread_local std::string anchored_extensions;
++          anchored_extensions.clear();
++          for (const std::string& ext : allowed) {
++            if (!anchored_extensions.empty()) {
++              anchored_extensions.push_back(' ');
++            }
++            anchored_extensions.append(ext);
++          }
++          return reinterpret_cast<const GLubyte*>(anchored_extensions.c_str());
++        }
++      }
++    }
+     return reinterpret_cast<const GLubyte*>(raw_extensions);
+   }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a0002d3..b0002d3
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -52,4 +52,9 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_extension.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webgl/prism_webgl_limits.h"
++#include <algorithm>
++#include <optional>
++#include <string>
+ 
+ namespace blink {
+@@ -2640,5 +2645,35 @@ bool WebGLRenderingContextBase::ExtensionSupportedAndAllowed(
+   if (!tracker || !tracker->MatchesNameWithPrefixes(name)) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::webgl::TargetOs target_os = prism::webgl::TargetOs::kWindows;
++    prism::webgl::GpuPreset gpu_preset =
++        prism::webgl::GpuPreset::kNvidiaRtx4070;
++    if (profile->os_family_enum == prism::OsFamily::kMacOS) {
++      target_os = prism::webgl::TargetOs::kMacOs;
++      gpu_preset = prism::webgl::GpuPreset::kAppleM3;
++    } else if (profile->os_family_enum == prism::OsFamily::kLinux) {
++      target_os = prism::webgl::TargetOs::kLinux;
++      gpu_preset = prism::webgl::GpuPreset::kAmdRx7800Xt;
++    } else if (profile->os_family_enum == prism::OsFamily::kAndroid) {
++      target_os = prism::webgl::TargetOs::kAndroid;
++      gpu_preset = prism::webgl::GpuPreset::kQualcommAdreno750;
++    }
++    if (const std::optional<prism::webgl::WebGlProfile> anchor =
++            prism::webgl::SynthesizeWebGlProfile(target_os, gpu_preset);
++        anchor.has_value()) {
++      const prism::webgl::WebGlVersion version =
++          IsWebGL2() ? prism::webgl::WebGlVersion::kWebGl2
++                     : prism::webgl::WebGlVersion::kWebGl1;
++      const auto& allowed = anchor->ExtensionsFor(version);
++      const std::string requested_utf8 = name.Utf8();
++      const bool in_anchor =
++          std::find(allowed.begin(), allowed.end(), requested_utf8) !=
++          allowed.end();
++      if (!in_anchor) {
++        return false;
++      }
++    }
++  }
+   return ExtensionEnabled(tracker->GetExtensionName());
+ }

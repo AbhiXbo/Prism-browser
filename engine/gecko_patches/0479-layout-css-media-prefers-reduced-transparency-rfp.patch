@@ -1,0 +1,72 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 479/480] toolkit/resistfingerprinting + layout/base: align CSS prefers-reduced-transparency RFP evaluation with active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/toolkit/components/resistfingerprinting/nsRFPService.cpp b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+index 3000479..4000479
+--- a/toolkit/components/resistfingerprinting/nsRFPService.cpp
++++ b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+@@ -38,4 +38,26 @@
+ #include "nsRFPService.h"
+ #include "mozilla/dom/Document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] mozilla::StylePrefersReducedTransparency
++ResolvePrismReducedTransparencyPolicy(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  // Anchor prefers-reduced-transparency to NoPreference across OS families
++  // so host OS accessibility transparency toggles never leak across profiles.
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kUnknown:
++    default:
++      return mozilla::StylePrefersReducedTransparency::NoPreference;
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1298,4 +1320,12 @@ StylePrefersReducedTransparency
+ nsRFPService::GetSpoofedPrefersReducedTransparency(
+     const dom::Document* aDocument) {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    return ResolvePrismReducedTransparencyPolicy(*profile);
++  }
++  if (aDocument &&
++      aDocument->ShouldResistFingerprinting(
++          RFPTarget::CSSPrefersReducedTransparency)) {
++    return StylePrefersReducedTransparency::NoPreference;
++  }
+   return StylePrefersReducedTransparency::NoPreference;
+ }
+diff --git a/layout/base/nsPresContext.cpp b/layout/base/nsPresContext.cpp
+index 3000579..4000579
+--- a/layout/base/nsPresContext.cpp
++++ b/layout/base/nsPresContext.cpp
+@@ -44,4 +44,5 @@
+ #include "nsPresContext.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla {
+@@ -1612,4 +1613,12 @@ StylePrefersReducedTransparency
+ nsPresContext::PrefersReducedTransparency() const {
+   const dom::Document* doc = Document();
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    return nsRFPService::GetSpoofedPrefersReducedTransparency(doc);
++  }
++  if (doc &&
++      doc->ShouldResistFingerprinting(
++          RFPTarget::CSSPrefersReducedTransparency)) {
++    return nsRFPService::GetSpoofedPrefersReducedTransparency(doc);
++  }
+   return PrefersReducedTransparencyImpl();
+ }

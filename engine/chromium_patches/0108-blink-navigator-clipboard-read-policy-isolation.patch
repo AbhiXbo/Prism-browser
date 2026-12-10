@@ -1,0 +1,71 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 108/110] blink/navigator: enforce profile-isolated navigator.clipboard.read() policy and user-activation gating
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/clipboard/clipboard.cc b/third_party/blink/renderer/modules/clipboard/clipboard.cc
+index a0000ca..b0000ca 100644
+--- a/third_party/blink/renderer/modules/clipboard/clipboard.cc
++++ b/third_party/blink/renderer/modules/clipboard/clipboard.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/clipboard/clipboard.h"
+ #include "third_party/blink/renderer/modules/clipboard/clipboard_promise.h"
++#include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -78,6 +80,24 @@ ScriptPromise<IDLSequence<ClipboardItem>> Clipboard::read(
+     return EmptyPromise();
+   }
+ 
++  if (prism::PrismProfileLoader::GetActive()) {
++    LocalDOMWindow* window = DomWindow();
++    LocalFrame* frame = window ? window->GetFrame() : nullptr;
++    Document* doc = window ? window->document() : nullptr;
++    const bool is_allowed_context =
++        window && window->IsSecureContext() && frame && doc &&
++        doc->hasFocus() && !doc->hidden() &&
++        !frame->IsCrossOriginToOutermostMainFrame() &&
++        LocalFrame::HasTransientUserActivation(frame);
++    if (!is_allowed_context) {
++      auto* resolver = MakeGarbageCollected<
++          ScriptPromiseResolver<IDLSequence<ClipboardItem>>>(script_state);
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          "Clipboard read blocked by active Prism profile isolation policy."));
++      return resolver->Promise();
++    }
++  }
+   return ClipboardPromise::CreateForRead(GetExecutionContext(), script_state,
+                                          options, exception_state);
+ }
+diff --git a/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc b/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc
+index a0000cb..b0000cb 100644
+--- a/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc
++++ b/third_party/blink/renderer/modules/clipboard/clipboard_promise.cc
+@@ -162,6 +162,26 @@ ScriptPromise<IDLSequence<ClipboardItem>> ClipboardPromise::CreateForRead(
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<ClipboardItem>>>(
+           script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    auto* window = DynamicTo<LocalDOMWindow>(context);
++    auto* frame = window ? window->GetFrame() : nullptr;
++    auto* doc = window ? window->document() : nullptr;
++    if (!context || !context->IsSecureContext() || !frame || !doc ||
++        !doc->hasFocus() || doc->hidden() ||
++        frame->IsCrossOriginToOutermostMainFrame() ||
++        !LocalFrame::HasTransientUserActivation(frame)) {
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          "Clipboard item read requires focused top-level activation."));
++      return resolver->Promise();
++    }
++    if (profile->profile_id.empty()) {
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          "Clipboard read denied without an active profile scope."));
++      return resolver->Promise();
++    }
++  }
+   ClipboardPromise* clipboard_promise = MakeGarbageCollected<ClipboardPromise>(
+       context, resolver, exception_state);
+   return resolver->Promise();

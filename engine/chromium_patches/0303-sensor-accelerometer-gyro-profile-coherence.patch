@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 303/305] sensors: enforce profile-coherent accelerometer and gyroscope exposure and deterministic readings
+License: MIT OR Apache-2.0
+
+diff --git a/services/device/generic_sensor/platform_sensor_provider_base.cc b/services/device/generic_sensor/platform_sensor_provider_base.cc
+index a000254..b000254 100644
+--- a/services/device/generic_sensor/platform_sensor_provider_base.cc
++++ b/services/device/generic_sensor/platform_sensor_provider_base.cc
+@@ -16,4 +16,6 @@
+ #include "services/device/generic_sensor/platform_sensor_provider_base.h"
+ #include "services/device/public/mojom/sensor.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace device {
+@@ -84,6 +86,28 @@ void PlatformSensorProviderBase::CreateSensor(
+     mojom::SensorType type,
+     CreateSensorCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig sensor_cfg;
++    sensor_cfg.profile_seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D313000ULL;
++    sensor_cfg.os_platform =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)   ? prism::sensors::OsPlatform::kMacOS :
++        (profile->os_family_enum == prism::OsFamily::kLinux)   ? prism::sensors::OsPlatform::kLinux :
++        (profile->os_family_enum == prism::OsFamily::kAndroid) ? prism::sensors::OsPlatform::kAndroid :
++        (profile->os_family_enum == prism::OsFamily::kIOS)     ? prism::sensors::OsPlatform::kIOS :
++                                                                 prism::sensors::OsPlatform::kWindows;
++    prism::sensors::PrismSensorPermissionApi sensor_api(sensor_cfg);
++    if ((type == mojom::SensorType::ACCELEROMETER ||
++         type == mojom::SensorType::LINEAR_ACCELERATION) &&
++        !sensor_api.IsSensorExposed(prism::sensors::SensorType::kAccelerometer)) {
++      std::move(callback).Run(nullptr);
++      return;
++    }
++    if (type == mojom::SensorType::GYROSCOPE &&
++        !sensor_api.IsSensorExposed(prism::sensors::SensorType::kGyroscope)) {
++      std::move(callback).Run(nullptr);
++      return;
++    }
++  }
+   auto sensor = GetSensor(type);
+   if (sensor) {
+     std::move(callback).Run(std::move(sensor));
+
+diff --git a/third_party/blink/renderer/modules/sensor/sensor_proxy_impl.cc b/third_party/blink/renderer/modules/sensor/sensor_proxy_impl.cc
+index a000255..b000255 100644
+--- a/third_party/blink/renderer/modules/sensor/sensor_proxy_impl.cc
++++ b/third_party/blink/renderer/modules/sensor/sensor_proxy_impl.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/modules/sensor/sensor_proxy_impl.h"
+ #include "services/device/public/cpp/generic_sensor/sensor_reading.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
+ 
+ namespace blink {
+@@ -178,6 +180,32 @@ void SensorProxyImpl::UpdateSensorReading() {
+   device::SensorReading reading_data;
+   if (!shared_buffer_reader_->GetReading(&reading_data)) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig sensor_cfg;
++    sensor_cfg.profile_seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D313000ULL;
++    sensor_cfg.os_platform =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)   ? prism::sensors::OsPlatform::kMacOS :
++        (profile->os_family_enum == prism::OsFamily::kLinux)   ? prism::sensors::OsPlatform::kLinux :
++        (profile->os_family_enum == prism::OsFamily::kAndroid) ? prism::sensors::OsPlatform::kAndroid :
++        (profile->os_family_enum == prism::OsFamily::kIOS)     ? prism::sensors::OsPlatform::kIOS :
++                                                                 prism::sensors::OsPlatform::kWindows;
++    prism::sensors::PrismSensorPermissionApi sensor_api(sensor_cfg);
++    const std::uint64_t ts_ms =
++        static_cast<std::uint64_t>(reading_data.timestamp() * 1000.0);
++    if (type_ == device::mojom::blink::SensorType::ACCELEROMETER) {
++      const auto res = sensor_api.ReadAccelerometer(ts_ms);
++      if (res.available && res.reading.has_value()) {
++        reading_data.accel.x = res.reading->x;
++        reading_data.accel.y = res.reading->y;
++        reading_data.accel.z = res.reading->z;
++      }
++    } else if (type_ == device::mojom::blink::SensorType::GYROSCOPE) {
++      const auto res = sensor_api.ReadGyroscope(ts_ms);
++      if (res.available && res.reading.has_value()) {
++        reading_data.gyro.x = res.reading->x;
++        reading_data.gyro.y = res.reading->y;
++        reading_data.gyro.z = res.reading->z;
++      }
++    }
++  }
+   reading_ = reading_data;
+   NotifySensorReadingChanged();
+ }

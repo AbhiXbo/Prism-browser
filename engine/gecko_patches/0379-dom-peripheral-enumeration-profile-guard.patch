@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 379/380] dom/gamepad + dom/base: enforce Prism profile guard on peripheral enumeration and hardware hotplug dispatch
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/gamepad/GamepadManager.cpp b/dom/gamepad/GamepadManager.cpp
+index 3000379..4000379
+--- a/dom/gamepad/GamepadManager.cpp
++++ b/dom/gamepad/GamepadManager.cpp
+@@ -26,4 +26,16 @@
+ #include "mozilla/dom/GamepadManager.h"
+ #include "mozilla/dom/Gamepad.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool IsPrismPeripheralGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -242,7 +254,10 @@ void GamepadManager::AddGamepad(
+     uint32_t aIndex, const nsAString& aId, GamepadMappingType aMapping,
+     GamepadHand aHand, GamepadServiceType aServiceType, uint32_t aNumButtons,
+     uint32_t aNumAxes, uint32_t aNumHaptics, uint32_t aNumLightIndicator,
+     uint32_t aNumTouchEvents) {
++  if (IsPrismPeripheralGuardActive()) {
++    return;
++  }
+   RefPtr<Gamepad> gamepad = new Gamepad(
+       nullptr, aId, aIndex, aMapping, aHand, aNumButtons, aNumAxes,
+       aNumHaptics, aNumLightIndicator, aNumTouchEvents);
+@@ -318,6 +333,9 @@ void GamepadManager::SyncGamepadState(
+     uint32_t aIndex, Gamepad* aGamepad) {
+   if (!aGamepad) {
+     return;
+   }
++  if (IsPrismPeripheralGuardActive()) {
++    return;
++  }
+   SyncGamepadStateInternal(aIndex, aGamepad);
+ }
+diff --git a/dom/base/PeripheralEnumerationGuard.cpp b/dom/base/PeripheralEnumerationGuard.cpp
+index 3000479..4000479
+--- a/dom/base/PeripheralEnumerationGuard.cpp
++++ b/dom/base/PeripheralEnumerationGuard.cpp
+@@ -18,4 +18,8 @@
+ #include "mozilla/dom/PeripheralEnumerationGuard.h"
+ #include "nsIPrincipal.h"
++#include "prism/hardware_bus/prism_nfc_serial_midi_guard.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
+ 
+ namespace mozilla::dom {
+@@ -64,7 +68,24 @@ bool PeripheralEnumerationGuard::AllowHardwareEnumeration(
+     nsIPrincipal* aPrincipal, PeripheralBusKind aBusKind,
+     bool aHasUserActivation, bool aIsSecureContext) {
+   if (!aPrincipal || !aIsSecureContext) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      nsAutoCString originUtf8;
++      aPrincipal->GetOriginNoSuffix(originUtf8);
++      const std::string_view originView(originUtf8.BeginReading(),
++                                        originUtf8.Length());
++      prism::hardware_bus::HardwareBusIsolationGuard guard(
++          prism::hardware_bus::BusPolicyMode::kVirtualizeEmpty);
++      const auto surface = MapBusKindToPrismSurface(aBusKind);
++      const auto decision = guard.EvaluateRequest(
++          profile->profile_id, originView, surface, aHasUserActivation,
++          aIsSecureContext);
++      if (!decision.allowed) {
++        return false;
++      }
++    }
++  }
+   return AllowHardwareEnumerationDefault(aPrincipal, aBusKind);
+ }

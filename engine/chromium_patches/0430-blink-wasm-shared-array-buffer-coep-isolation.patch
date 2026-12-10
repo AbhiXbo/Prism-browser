@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 430/430] blink/v8+wasm: enforce strict COEP/COOP cross-origin isolation for SharedArrayBuffer and shared WebAssembly.Memory
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+index a00042e..b00042e
+--- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+@@ -42,4 +42,6 @@
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/policy_container.h"
++#include "services/network/public/mojom/cross_origin_embedder_policy.mojom-blink.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -398,7 +400,28 @@ bool SharedArrayBufferConstructorEnabledCallback(
+   ExecutionContext* execution_context =
+       ExecutionContext::From(ScriptState::From(isolate, context));
+   if (!execution_context) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Require strict COEP isolation (require-corp or credentialless) in
++      // addition to CrossOriginIsolatedCapability() before exposing
++      // SharedArrayBuffer under an active Prism profile.
++      if (!execution_context->CrossOriginIsolatedCapability()) {
++        return false;
++      }
++      const PolicyContainer* policy_container =
++          execution_context->GetPolicyContainer();
++      if (!policy_container) {
++        return false;
++      }
++      const auto coep =
++          policy_container->GetPolicies().cross_origin_embedder_policy.value;
++      if (coep != network::mojom::blink::CrossOriginEmbedderPolicyValue::kRequireCorp &&
++          coep != network::mojom::blink::CrossOriginEmbedderPolicyValue::kCredentialless) {
++        return false;
++      }
++    }
++  }
+   return execution_context->SharedArrayBufferTransferAllowed();
+ }
+diff --git a/v8/src/wasm/wasm-js.cc b/v8/src/wasm/wasm-js.cc
+index a00042f..b00042f
+--- a/v8/src/wasm/wasm-js.cc
++++ b/v8/src/wasm/wasm-js.cc
+@@ -34,5 +34,6 @@
+ #include "src/wasm/wasm-js.h"
+ #include "src/wasm/wasm-objects-inl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -1648,6 +1649,17 @@ void WebAssemblyMemoryImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   if (is_shared) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Deny shared WebAssembly.Memory construction unless the embedder
++        // verified COEP/COOP cross-origin isolation for this native context.
++        if (!i_isolate->is_shared_array_buffer_constructor_enabled()) {
++          thrower.TypeError(
++              "Shared WebAssembly.Memory requires COEP cross-origin isolation.");
++          return;
++        }
++      }
++    }
+     if (!has_maximum) {
+       thrower.TypeError(
+           "If shared is true, maximum must be defined");
+       return;
+     }

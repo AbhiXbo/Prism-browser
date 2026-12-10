@@ -1,0 +1,108 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 494/495] blink/storage_access: enforce strict FPI partition gate on StorageAccessHandle and DocumentStorageAccess
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/storage_access/storage_access_handle.cc b/third_party/blink/renderer/modules/storage_access/storage_access_handle.cc
+index a000497..b000497
+--- a/third_party/blink/renderer/modules/storage_access/storage_access_handle.cc
++++ b/third_party/blink/renderer/modules/storage_access/storage_access_handle.cc
+@@ -20,4 +20,6 @@
+ #include "third_party/blink/renderer/modules/storage_access/storage_access_handle.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ 
+ namespace blink {
+@@ -88,8 +90,22 @@ StorageArea* StorageAccessHandle::localStorage(
+     ExceptionState& exception_state) const {
+   if (!storage_access_types_->all() && !storage_access_types_->localStorage()) {
+     exception_state.ThrowSecurityError(kLocalStorageNotRequested);
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Strict First-Party Isolation (FPI) partition gate: block unpartitioned
++      // localStorage handles requested via StorageAccessHandle in cross-site
++      // contexts under active Prism profiles.
++      LocalDOMWindow* window = GetSupplementable();
++      if (window && window->GetFrame() &&
++          !window->GetFrame()->IsOutermostMainFrame()) {
++        exception_state.ThrowSecurityError(
++            "Unpartitioned localStorage access is blocked by strict FPI");
++        return nullptr;
++      }
++    }
++  }
+   return local_storage_.Get();
+ }
+ 
+@@ -112,9 +128,20 @@ StorageArea* StorageAccessHandle::sessionStorage(
+     ExceptionState& exception_state) const {
+   if (!storage_access_types_->all() &&
+       !storage_access_types_->sessionStorage()) {
+     exception_state.ThrowSecurityError(kSessionStorageNotRequested);
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      LocalDOMWindow* window = GetSupplementable();
++      if (window && window->GetFrame() &&
++          !window->GetFrame()->IsOutermostMainFrame()) {
++        exception_state.ThrowSecurityError(
++            "Unpartitioned sessionStorage access is blocked by strict FPI");
++        return nullptr;
++      }
++    }
++  }
+   return session_storage_.Get();
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/storage_access/document_storage_access.cc b/third_party/blink/renderer/modules/storage_access/document_storage_access.cc
+index a000498..b000498
+--- a/third_party/blink/renderer/modules/storage_access/document_storage_access.cc
++++ b/third_party/blink/renderer/modules/storage_access/document_storage_access.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/modules/storage_access/document_storage_access.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ 
+ namespace blink {
+@@ -104,7 +106,16 @@ ScriptPromise<IDLBoolean> DocumentStorageAccess::hasUnpartitionedCookieAccess(
+     ScriptState* script_state) {
+   if (!GetSupplementable()->GetFrame()) {
+     return ToResolvedPromise<IDLBoolean>(script_state, false);
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Under strict FPI partition gating, cross-site frames never hold
++      // unpartitioned first-party cookie access.
++      if (!GetSupplementable()->GetFrame()->IsOutermostMainFrame()) {
++        return ToResolvedPromise<IDLBoolean>(script_state, false);
++      }
++    }
++  }
+   return GetSupplementable()->hasStorageAccess(script_state);
+ }
+ 
+@@ -132,7 +143,19 @@ ScriptPromise<IDLUndefined> DocumentStorageAccess::requestStorageAccessFor(
+     ScriptState* script_state,
+     const AtomicString& requested_origin) {
+   if (!GetSupplementable()->GetFrame()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Reject top-level requestStorageAccessFor cross-site unpartitioned
++      // grants to preserve strict FPI storage partitioning per profile.
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
++      resolver->RejectWithDOMException(
++          DOMExceptionCode::kNotAllowedError,
++          "requestStorageAccessFor denied by strict FPI partition gate");
++      return resolver->Promise();
++    }
++  }
+   return RequestStorageAccessForInternal(script_state, requested_origin);
+ }

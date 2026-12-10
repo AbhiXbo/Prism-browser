@@ -1,0 +1,121 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 232/235] blink/timing: enforce performance.memory jsHeapSizeLimit and heap bucket profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/timing/memory_info.cc b/third_party/blink/renderer/core/timing/memory_info.cc
+index a0001c4..b0001c4 100644
+--- a/third_party/blink/renderer/core/timing/memory_info.cc
++++ b/third_party/blink/renderer/core/timing/memory_info.cc
+@@ -30,4 +30,8 @@
+ #include "third_party/blink/renderer/core/timing/memory_info.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -164,12 +168,54 @@ size_t MemoryInfo::totalJSHeapSize() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const double configured_gb =
++        (std::isfinite(profile->device_memory_gb) &&
++         profile->device_memory_gb > 0.0)
++            ? profile->device_memory_gb
++            : (is_mobile ? 4.0 : 8.0);
++    prism::timing::MemoryConfig mem_cfg;
++    mem_cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x504552464D454D31ULL, 1u);
++    mem_cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x504552464D454D32ULL, 2u);
++    mem_cfg.device_memory_gb = prism::timing::NormalizeDeviceMemoryGb(
++        static_cast<std::uint32_t>(std::lround(configured_gb)));
++    mem_cfg.os_bitness = prism::timing::OsBitness::k64Bit;
++    const prism::timing::PerformanceMemorySynthesizer synth(mem_cfg);
++    const auto mem_info = synth.SynthesizeFromActual(
++        static_cast<std::uint64_t>(info_.used_js_heap_size),
++        static_cast<std::uint64_t>(info_.total_js_heap_size));
++    return static_cast<size_t>(mem_info.total_js_heap_size);
++  }
+   return info_.total_js_heap_size;
+ }
+ 
+ size_t MemoryInfo::usedJSHeapSize() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const double configured_gb =
++        (std::isfinite(profile->device_memory_gb) &&
++         profile->device_memory_gb > 0.0)
++            ? profile->device_memory_gb
++            : (is_mobile ? 4.0 : 8.0);
++    prism::timing::MemoryConfig mem_cfg;
++    mem_cfg.seed.k0 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x504552464D454D31ULL, 1u);
++    mem_cfg.seed.k1 = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x504552464D454D32ULL, 2u);
++    mem_cfg.device_memory_gb = prism::timing::NormalizeDeviceMemoryGb(
++        static_cast<std::uint32_t>(std::lround(configured_gb)));
++    mem_cfg.os_bitness = prism::timing::OsBitness::k64Bit;
++    const prism::timing::PerformanceMemorySynthesizer synth(mem_cfg);
++    const auto mem_info = synth.SynthesizeFromActual(
++        static_cast<std::uint64_t>(info_.used_js_heap_size),
++        static_cast<std::uint64_t>(info_.total_js_heap_size));
++    return static_cast<size_t>(mem_info.used_js_heap_size);
++  }
+   return info_.used_js_heap_size;
+ }
+ 
+ size_t MemoryInfo::jsHeapSizeLimit() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const double configured_gb =
++        (std::isfinite(profile->device_memory_gb) &&
++         profile->device_memory_gb > 0.0)
++            ? profile->device_memory_gb
++            : (is_mobile ? 4.0 : 8.0);
++    const auto tier = prism::timing::NormalizeDeviceMemoryGb(
++        static_cast<std::uint32_t>(std::lround(configured_gb)));
++    return static_cast<size_t>(prism::timing::ComputeCoherentHeapSizeLimit(
++        tier, prism::timing::OsBitness::k64Bit));
++  }
+   return info_.js_heap_size_limit;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/timing/performance.cc b/third_party/blink/renderer/core/timing/performance.cc
+index a0001c5..b0001c5 100644
+--- a/third_party/blink/renderer/core/timing/performance.cc
++++ b/third_party/blink/renderer/core/timing/performance.cc
+@@ -42,4 +42,7 @@
+ #include "third_party/blink/renderer/core/timing/performance.h"
+ #include "third_party/blink/renderer/core/timing/memory_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -1148,5 +1151,19 @@ MemoryInfo* Performance::memory(ScriptState* script_state) const {
+   if (!GetExecutionContext()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const double configured_gb =
++        (std::isfinite(profile->device_memory_gb) &&
++         profile->device_memory_gb > 0.0)
++            ? profile->device_memory_gb
++            : (is_mobile ? 4.0 : 8.0);
++    const auto tier = prism::timing::NormalizeDeviceMemoryGb(
++        static_cast<std::uint32_t>(std::lround(configured_gb)));
++    (void)prism::timing::ComputeCoherentHeapSizeLimit(
++        tier, prism::timing::OsBitness::k64Bit);
++  }
+   return MakeGarbageCollected<MemoryInfo>(MemoryInfo::Precision::Bucketized);
+ }

@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 487/490] v8/intl+blink/text: anchor Intl.ListFormat format/formatToParts and PlatformLocale creation to active Prism profile locale
+License: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-list-format.cc b/v8/src/objects/js-list-format.cc
+index a000488..b000488
+--- a/v8/src/objects/js-list-format.cc
++++ b/v8/src/objects/js-list-format.cc
+@@ -22,4 +22,6 @@
+ #include "src/objects/js-list-format.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace v8 {
+@@ -268,5 +270,23 @@ MaybeDirectHandle<String> JSListFormat::FormatList(
+   icu::ListFormatter* formatter = format_holder->icu_formatter()->raw();
+   CHECK_NOT_NULL(formatter);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor ICU ListFormatter execution to the active Prism profile locale
++      // so conjunction/disjunction literals remain coherent across realms.
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale anchored_locale =
++          icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++      if (U_SUCCESS(status) && !anchored_locale.isBogus()) {
++        std::unique_ptr<icu::ListFormatter> anchored_formatter(
++            icu::ListFormatter::createInstance(
++                anchored_locale, GetIcuType(format_holder->type()),
++                GetIcuWidth(format_holder->style()), status));
++        if (U_SUCCESS(status) && anchored_formatter) {
++          return FormatListCommon(isolate, anchored_formatter.get(), list);
++        }
++      }
++    }
++  }
+   return FormatListCommon(isolate, formatter, list);
+ }
+ 
+@@ -304,5 +327,24 @@ MaybeDirectHandle<JSArray> JSListFormat::FormatListToParts(
+   icu::ListFormatter* formatter = format_holder->icu_formatter()->raw();
+   CHECK_NOT_NULL(formatter);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Ensure formatToParts emits element/literal spans strictly anchored to
++      // the active Prism profile locale instead of host OS ICU defaults.
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale anchored_locale =
++          icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++      if (U_SUCCESS(status) && !anchored_locale.isBogus()) {
++        std::unique_ptr<icu::ListFormatter> anchored_formatter(
++            icu::ListFormatter::createInstance(
++                anchored_locale, GetIcuType(format_holder->type()),
++                GetIcuWidth(format_holder->style()), status));
++        if (U_SUCCESS(status) && anchored_formatter) {
++          return FormatListToPartsCommon(isolate, anchored_formatter.get(),
++                                         list);
++        }
++      }
++    }
++  }
+   return FormatListToPartsCommon(isolate, formatter, list);
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/text/platform_locale.cc b/third_party/blink/renderer/platform/text/platform_locale.cc
+index a000489..b000489
+--- a/third_party/blink/renderer/platform/text/platform_locale.cc
++++ b/third_party/blink/renderer/platform/text/platform_locale.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/platform/text/platform_locale.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -64,3 +66,14 @@ std::unique_ptr<Locale> Locale::Create(const String& locale) {
+   String normalized_locale = locale;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Resolve empty or host-sentinel locale tags to the active Prism
++      // profile locale anchor for Blink/V8 formatting coherence.
++      if (normalized_locale.empty() || normalized_locale == "C" ||
++          normalized_locale == "POSIX") {
++        normalized_locale = String::FromUTF8(profile->locale.c_str(),
++                                             profile->locale.size());
++      }
++    }
++  }
+   return std::make_unique<LocaleICU>(normalized_locale.Utf8().c_str());
+ }

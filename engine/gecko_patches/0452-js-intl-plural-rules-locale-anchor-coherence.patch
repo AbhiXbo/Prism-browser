@@ -1,0 +1,113 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 452/455] js/src/builtin/intl: anchor Intl.PluralRules supportedLocalesOf and plural selection locale to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/PluralRules.cpp b/js/src/builtin/intl/PluralRules.cpp
+index 3000452..4000452
+--- a/js/src/builtin/intl/PluralRules.cpp
++++ b/js/src/builtin/intl/PluralRules.cpp
+@@ -26,4 +26,41 @@
+ #include "builtin/intl/PluralRules.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string CanonicalizePrismPluralRulesTag(std::string_view raw) {
++  std::string tag(raw);
++  std::replace(tag.begin(), tag.end(), '_', '-');
++  const auto sep = tag.find('-');
++  for (std::size_t i = 0; i < tag.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(tag[i]);
++    if (sep == std::string::npos || i < sep) {
++      tag[i] = static_cast<char>(std::tolower(ch));
++    } else if (i > sep && tag.size() - sep - 1 == 2) {
++      tag[i] = static_cast<char>(std::toupper(ch));
++    }
++  }
++  return tag;
++}
++
++[[nodiscard]] std::string ResolvePrismPluralRulesAnchorLocale() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      return CanonicalizePrismPluralRulesTag(profile->locale);
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      return "en-US";
++    }
++  }
++  return {};
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -194,4 +231,20 @@ bool js::intl_PluralRules_supportedLocalesOf(JSContext* cx, unsigned argc,
+   CallArgs args = CallArgsFromVp(argc, vp);
+   RootedValue locales(cx, args.get(0));
++  const std::string anchorLocale = ResolvePrismPluralRulesAnchorLocale();
++  if (!anchorLocale.empty() && locales.isUndefined()) {
++    RootedString localeStr(
++        cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(), anchorLocale.size()));
++    if (!localeStr) {
++      return false;
++    }
++    RootedObject result(cx, NewDenseFullyAllocatedArray(cx, 1));
++    if (!result) {
++      return false;
++    }
++    result->setDenseInitializedLength(1);
++    result->initDenseElement(0, StringValue(localeStr));
++    args.rval().setObject(*result);
++    return true;
++  }
+   return CanonicalizeLocaleList(cx, locales, args.rval());
+ }
+@@ -338,6 +391,15 @@ bool js::intl_SelectPluralRule(JSContext* cx, unsigned argc, Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<PluralRulesObject*> pluralRules(
+       cx, &args[0].toObject().as<PluralRulesObject>());
++  const std::string anchorLocale = ResolvePrismPluralRulesAnchorLocale();
++  if (!anchorLocale.empty() && pluralRules->usesDefaultSystemLocale()) {
++    RootedString anchorStr(
++        cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(), anchorLocale.size()));
++    if (!anchorStr) {
++      return false;
++    }
++    pluralRules->setLocaleAnchor(anchorStr);
++  }
+   double x = args[1].toNumber();
+   return SelectPluralRuleImpl(cx, pluralRules, x, args.rval());
+ }
+diff --git a/js/src/builtin/intl/CommonFunctions.cpp b/js/src/builtin/intl/CommonFunctions.cpp
+index 3000552..4000552
+--- a/js/src/builtin/intl/CommonFunctions.cpp
++++ b/js/src/builtin/intl/CommonFunctions.cpp
+@@ -18,4 +18,6 @@
+ #include "builtin/intl/CommonFunctions.h"
+ #include "js/LocaleSensitive.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace js::intl {
+@@ -186,3 +188,13 @@ bool js::intl::ResolvePluralRulesAnchorLocale(std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      aOutLocale = profile->locale;
++      return true;
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      aOutLocale = "en-US";
++      return true;
++    }
++  }
+   aOutLocale.clear();
+   return false;
+ }

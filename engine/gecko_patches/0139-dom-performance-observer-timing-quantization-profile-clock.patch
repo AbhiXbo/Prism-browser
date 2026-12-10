@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 139/140] dom/performance: align PerformanceObserver entry timing quantization to active profile clock policy
+License: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceObserver.cpp b/dom/performance/PerformanceObserver.cpp
+index 3000139..4000139
+--- a/dom/performance/PerformanceObserver.cpp
++++ b/dom/performance/PerformanceObserver.cpp
+@@ -28,4 +28,41 @@
+ #include "PerformanceObserver.h"
+ #include "PerformanceEntry.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++double ResolvePrismClockResolutionMs(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return 0.2;
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    default:
++      return 0.1;
++  }
++}
++
++double QuantizePrismObserverTimestampMs(
++    double aRawMs, const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double gridMs = ResolvePrismClockResolutionMs(aProfile);
++  const uint64_t baseSeed =
++      aProfile.rects_seed != 0 ? aProfile.rects_seed : aProfile.canvas_seed;
++  const uint64_t token = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      baseSeed, prism::seed_domain::kClientRects, 7u);
++  const double phaseMs = static_cast<double>(token & 0x1ULL) * (gridMs * 0.5);
++  const double snapped = std::floor(aRawMs / gridMs) * gridMs;
++  return std::max(0.0, snapped + phaseMs);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -248,7 +285,16 @@ void PerformanceObserver::QueueEntry(PerformanceEntry* aEntry) {
+   MOZ_ASSERT(aEntry);
+   if (!aEntry) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const double qStart =
++        QuantizePrismObserverTimestampMs(aEntry->StartTime(), *profile);
++    const double rawDuration = std::max(0.0, aEntry->Duration());
++    const double gridMs = ResolvePrismClockResolutionMs(*profile);
++    const double qDuration =
++        rawDuration > 0.0 ? std::floor(rawDuration / gridMs) * gridMs : 0.0;
++    aEntry->SetQuantizedTiming(qStart, qDuration);
++  }
+   mQueuedEntries.AppendElement(aEntry);
+   Notify();
+ }
+diff --git a/dom/performance/Performance.cpp b/dom/performance/Performance.cpp
+index 3000239..4000239
+--- a/dom/performance/Performance.cpp
++++ b/dom/performance/Performance.cpp
+@@ -34,4 +34,7 @@
+ #include "Performance.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace mozilla::dom {
+@@ -412,4 +415,15 @@ DOMHighResTimeStamp Performance::Now() const {
+   const double rawMs = NowUnclamped();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!std::isfinite(rawMs) || rawMs <= 0.0) {
++      return 0.0;
++    }
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    const double gridMs = isMobile ? 0.2 : 0.1;
++    const double snapped = std::floor(rawMs / gridMs) * gridMs;
++    return std::max(0.0, snapped);
++  }
+   return nsRFPService::ReduceTimePrecisionAsMSecs(
+       rawMs, GetRandomTimelineSeed(), GetRTPCallerType());
+ }

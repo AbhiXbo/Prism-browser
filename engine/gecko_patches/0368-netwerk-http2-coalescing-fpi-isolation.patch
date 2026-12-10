@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 368/370] netwerk/protocol/http: enforce FPI and profile isolation on HTTP/2 connection coalescing
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http2Session.cpp b/netwerk/protocol/http/Http2Session.cpp
+index 3000368..4000368
+--- a/netwerk/protocol/http/Http2Session.cpp
++++ b/netwerk/protocol/http/Http2Session.cpp
+@@ -32,4 +32,27 @@
+ #include "Http2Session.h"
+ #include "nsHttpConnectionInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++bool IsPrismHttp2CoalescingAllowed(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aSessionAttrs,
++    const mozilla::OriginAttributes& aCandidateAttrs) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return false;
++  }
++  if (aSessionAttrs.mFirstPartyDomain != aCandidateAttrs.mFirstPartyDomain) {
++    return false;
++  }
++  if (aSessionAttrs.mPartitionKey != aCandidateAttrs.mPartitionKey) {
++    return false;
++  }
++  return aSessionAttrs.mPrivateBrowsingId ==
++         aCandidateAttrs.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -4120,7 +4143,17 @@ bool Http2Session::TestJoinConnection(
+     const nsACString& aHostname, int32_t aPort,
+     const OriginAttributes& aCandidateAttrs) {
+   if (!mConnection || !mConnection->ConnectionInfo()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const OriginAttributes& sessionAttrs =
++          mConnection->ConnectionInfo()->GetOriginAttributes();
++      if (!IsPrismHttp2CoalescingAllowed(*profile, sessionAttrs,
++                                         aCandidateAttrs)) {
++        return false;
++      }
++    }
++  }
+   return TestJoinConnectionInternal(aHostname, aPort, aCandidateAttrs);
+ }
+diff --git a/netwerk/protocol/http/nsHttpConnectionMgr.cpp b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+index 3000468..4000468
+--- a/netwerk/protocol/http/nsHttpConnectionMgr.cpp
++++ b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+@@ -40,4 +40,26 @@
+ #include "nsHttpConnectionMgr.h"
+ #include "Http2Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsCString BuildPrismHttp2CoalesceKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aHashKey) {
++  nsCString scopedKey;
++  scopedKey.AssignLiteral("prism_h2_coalesce:");
++  scopedKey.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  scopedKey.Append('|');
++  scopedKey.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  scopedKey.Append('|');
++  scopedKey.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  scopedKey.Append('|');
++  scopedKey.Append(aHashKey);
++  return scopedKey;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -2912,4 +2934,14 @@ nsHttpConnection* nsHttpConnectionMgr::FindCoalescableConnectionByHashKey(
+     const nsACString& aHashKey, const OriginAttributes& aOriginAttributes) {
+   MOZ_ASSERT(OnSocketThread());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++      return nullptr;
++    }
++    if (!profile->profile_id.empty()) {
++      nsCString scopedKey = BuildPrismHttp2CoalesceKey(
++          *profile, aOriginAttributes, aHashKey);
++      return LookupHttp2ConnectionByHashKey(scopedKey, aOriginAttributes);
++    }
++  }
+   return LookupHttp2ConnectionByHashKey(aHashKey, aOriginAttributes);
+ }

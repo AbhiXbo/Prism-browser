@@ -1,0 +1,127 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 476/480] blink/cookie_store: enforce active Prism profile scoping and FPI partition guard on CookieStore and CookieStoreManager
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/cookie_store/cookie_store.cc b/third_party/blink/renderer/modules/cookie_store/cookie_store.cc
+index a000481..b000481
+--- a/third_party/blink/renderer/modules/cookie_store/cookie_store.cc
++++ b/third_party/blink/renderer/modules/cookie_store/cookie_store.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/cookie_store/cookie_store.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -184,7 +187,32 @@ ScriptPromise<IDLAny> CookieStore::DoRead(
+   ExecutionContext* context = ExecutionContext::From(script_state);
+   if (!context || !context->GetSecurityOrigin()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_cookie_store_read_mu;
++      static std::string g_last_read_profile_scope;
++      const std::string active_scope =
++          "prism_cookie_store_read:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_cookie_store_read_mu);
++        if (!g_last_read_profile_scope.empty() &&
++            g_last_read_profile_scope != active_scope) {
++          profile_switched = true;
++        }
++        g_last_read_profile_scope = active_scope;
++      }
++      // Enforce First-Party Isolation and block stale CookieStore reads across
++      // Prism profile boundaries or from opaque top-level origins.
++      if (profile_switched || context->GetSecurityOrigin()->IsOpaque()) {
++        exception_state.ThrowSecurityError(
++            "CookieStore read blocked by active FPI partition guard.");
++        return EmptyPromise();
++      }
++    }
++  }
+   if (!backend_.is_bound()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                       "CookieStore backend went away");
+@@ -248,7 +276,32 @@ ScriptPromise<IDLUndefined> CookieStore::DoWrite(
+   ExecutionContext* context = ExecutionContext::From(script_state);
+   if (!context || !context->GetSecurityOrigin()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_cookie_store_write_mu;
++      static std::string g_last_write_profile_scope;
++      const std::string active_scope =
++          "prism_cookie_store_write:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_cookie_store_write_mu);
++        if (!g_last_write_profile_scope.empty() &&
++            g_last_write_profile_scope != active_scope) {
++          profile_switched = true;
++        }
++        g_last_write_profile_scope = active_scope;
++      }
++      // Require a non-opaque first-party context and refuse cookie writes that
++      // span a Prism profile transition.
++      if (profile_switched || context->GetSecurityOrigin()->IsOpaque()) {
++        exception_state.ThrowSecurityError(
++            "CookieStore write blocked by active FPI partition guard.");
++        return EmptyPromise();
++      }
++    }
++  }
+   if (!backend_.is_bound()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                       "CookieStore backend went away");
+diff --git a/third_party/blink/renderer/modules/cookie_store/cookie_store_manager.cc b/third_party/blink/renderer/modules/cookie_store/cookie_store_manager.cc
+index a000482..b000482
+--- a/third_party/blink/renderer/modules/cookie_store/cookie_store_manager.cc
++++ b/third_party/blink/renderer/modules/cookie_store/cookie_store_manager.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/cookie_store/cookie_store_manager.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -112,7 +115,32 @@ ScriptPromise<IDLUndefined> CookieStoreManager::subscribe(
+   ExecutionContext* context = ExecutionContext::From(script_state);
+   if (!context || !context->GetSecurityOrigin()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_cookie_sub_mu;
++      static std::string g_last_sub_profile_scope;
++      const std::string active_scope =
++          "prism_cookie_store_sub:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool scope_mismatch = false;
++      {
++        std::lock_guard<std::mutex> lock(g_cookie_sub_mu);
++        if (!g_last_sub_profile_scope.empty() &&
++            g_last_sub_profile_scope != active_scope) {
++          scope_mismatch = true;
++        }
++        g_last_sub_profile_scope = active_scope;
++      }
++      // Prevent Service Worker CookieStore subscriptions from crossing Prism
++      // profile partitions or binding to opaque origins.
++      if (scope_mismatch || context->GetSecurityOrigin()->IsOpaque()) {
++        exception_state.ThrowSecurityError(
++            "CookieStore subscription blocked across FPI profile boundary.");
++        return EmptyPromise();
++      }
++    }
++  }
+   if (!backend_.is_bound()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                       "CookieStore backend went away");

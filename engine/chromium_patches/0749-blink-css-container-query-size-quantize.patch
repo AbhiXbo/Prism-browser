@@ -1,0 +1,111 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 749/750] blink/css: quantize CSS @container size feature evaluation in MediaValuesCached and StyleEngine container layout updates
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a00074c..b00074c
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -16,4 +16,8 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/timing/prism_performance_timing.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -142,10 +146,42 @@ std::optional<double> MediaValuesCached::Width() const {
+-  return data_.viewport_width;
++  double width = data_.viewport_width;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && std::isfinite(width) && width > 0.0) {
++      // Quantize cached container/media width onto 8px buckets for sub-viewport
++      // containers and 200px letterbox buckets at viewport scale so @container
++      // (min-width)/(aspect-ratio) rules cannot binary-search scrollbar width.
++      if (width >= 200.0) {
++        const auto [lb_w, lb_h] = prism::timing::ComputeLetterboxedViewport(
++            static_cast<int>(std::floor(width)),
++            static_cast<int>(std::max(100.0, data_.viewport_height)),
++            200, 100);
++        (void)lb_h;
++        if (lb_w > 0) {
++          return static_cast<double>(lb_w);
++        }
++      }
++      constexpr double kContainerGridPx = 8.0;
++      return std::max(kContainerGridPx,
++                      std::floor(width / kContainerGridPx) * kContainerGridPx);
++    }
++  }
++  return width;
+ }
+ 
+ std::optional<double> MediaValuesCached::Height() const {
+-  return data_.viewport_height;
++  double height = data_.viewport_height;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && std::isfinite(height) && height > 0.0) {
++      if (height >= 100.0) {
++        const auto [lb_w, lb_h] = prism::timing::ComputeLetterboxedViewport(
++            static_cast<int>(std::max(200.0, data_.viewport_width)),
++            static_cast<int>(std::floor(height)),
++            200, 100);
++        (void)lb_w;
++        if (lb_h > 0) {
++          return static_cast<double>(lb_h);
++        }
++      }
++      constexpr double kContainerGridPx = 8.0;
++      return std::max(kContainerGridPx,
++                      std::floor(height / kContainerGridPx) * kContainerGridPx);
++    }
++  }
++  return height;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index a00074d..b00074d
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -42,4 +42,8 @@
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/css/container_query_evaluator.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -3412,8 +3416,28 @@ void StyleEngine::UpdateStyleAndLayoutTreeForContainer(
+     Element& container,
+     const LogicalSize& logical_size,
+     LogicalAxes contained_axes) {
++  LogicalSize quantized_size = logical_size;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Snap container inline/block LogicalSize to 8px quanta before triggering
++      // style invalidation so 1px subpixel layout jitter cannot probe host
++      // font metrics or OS chrome dimensions via @container size queries.
++      constexpr int kSizeQuantumPx = 8;
++      auto snap_axis = [](LayoutUnit raw) -> LayoutUnit {
++        const int px = raw.ToInt();
++        if (px <= 0) {
++          return LayoutUnit(0);
++        }
++        const int snapped = std::max(kSizeQuantumPx,
++                                     (px / kSizeQuantumPx) * kSizeQuantumPx);
++        return LayoutUnit(snapped);
++      };
++      quantized_size = LogicalSize(snap_axis(logical_size.inline_size),
++                                   snap_axis(logical_size.block_size));
++    }
++  }
+   ContainerQueryEvaluator* evaluator = container.GetContainerQueryEvaluator();
+   if (!evaluator) {
+     return;
+   }
+-  evaluator->ContainerChanged(logical_size, contained_axes);
++  evaluator->ContainerChanged(quantized_size, contained_axes);
+ }

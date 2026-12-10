@@ -1,0 +1,107 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 544/545] blink/buckets+storage: enforce FPI partition quota cap and deterministic bucket quota rounding on Storage Buckets API
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/buckets/storage_bucket.cc b/third_party/blink/renderer/modules/buckets/storage_bucket.cc
+index a000547..b000547
+--- a/third_party/blink/renderer/modules/buckets/storage_bucket.cc
++++ b/third_party/blink/renderer/modules/buckets/storage_bucket.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/buckets/storage_bucket.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_storage_estimate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -192,8 +195,36 @@ void StorageBucket::DidGetUsageAndQuota(
+     ScriptPromiseResolver<StorageEstimate>* resolver,
+     int64_t current_usage,
+     int64_t current_quota,
+     bool success) {
++  int64_t reported_usage = current_usage;
++  int64_t reported_quota = current_quota;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      ExecutionContext* context = GetExecutionContext();
++      const bool is_first_party =
++          context && context->GetStorageKey().IsFirstPartyContext();
++      // Quantize per-bucket usage to 1 MiB and cap reported bucket quota to a
++      // deterministic FPI ceiling derived from profile device memory so
++      // StorageBucket.estimate() cannot probe host disk size.
++      constexpr int64_t kUsageQuantumBytes = 1LL * 1024 * 1024;
++      constexpr int64_t kQuotaQuantumBytes = 64LL * 1024 * 1024;
++      constexpr int64_t kThirdPartyBucketCapBytes = 64LL * 1024 * 1024;
++      const int64_t mem_tier_mb =
++          std::clamp(static_cast<int64_t>(profile->device_memory_gb) * 64LL,
++                     128LL, 512LL);
++      const int64_t fpi_quota_cap =
++          is_first_party ? (mem_tier_mb * 1024LL * 1024LL)
++                         : kThirdPartyBucketCapBytes;
++      const int64_t clamped_quota =
++          std::clamp(reported_quota, int64_t{0}, fpi_quota_cap);
++      reported_quota =
++          (clamped_quota / kQuotaQuantumBytes) * kQuotaQuantumBytes;
++      reported_usage =
++          (std::max<int64_t>(0, reported_usage) / kUsageQuantumBytes) *
++          kUsageQuantumBytes;
++    }
++  }
+   StorageEstimate* estimate = StorageEstimate::Create();
+-  estimate->setUsage(current_usage);
+-  estimate->setQuota(current_quota);
++  estimate->setUsage(reported_usage);
++  estimate->setQuota(reported_quota);
+   resolver->Resolve(estimate);
+
+diff --git a/storage/browser/quota/quota_manager_impl.cc b/storage/browser/quota/quota_manager_impl.cc
+index a000548..b000548
+--- a/storage/browser/quota/quota_manager_impl.cc
++++ b/storage/browser/quota/quota_manager_impl.cc
+@@ -38,4 +38,7 @@
+ #include "storage/browser/quota/quota_manager_impl.h"
+ #include "storage/browser/quota/quota_database.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace storage {
+@@ -1124,7 +1127,36 @@ void QuotaManagerImpl::GetBucketUsageAndQuota(
+     const BucketInfo& bucket,
+     UsageAndQuotaCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto wrapped_callback = std::move(callback);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool is_first_party = bucket.storage_key.IsFirstPartyContext();
++      const bool is_opaque = bucket.storage_key.origin().opaque();
++      const int64_t mem_tier_mb =
++          std::clamp(static_cast<int64_t>(profile->device_memory_gb) * 64LL,
++                     128LL, 512LL);
++      constexpr int64_t kQuotaQuantumBytes = 64LL * 1024 * 1024;
++      constexpr int64_t kUsageQuantumBytes = 1LL * 1024 * 1024;
++      const int64_t fpi_cap =
++          is_opaque ? 0
++                    : (is_first_party ? (mem_tier_mb * 1024LL * 1024LL)
++                                      : (64LL * 1024LL * 1024LL));
++      wrapped_callback = base::BindOnce(
++          [](UsageAndQuotaCallback inner, int64_t cap,
++             blink::mojom::QuotaStatusCode status, int64_t usage,
++             int64_t quota) {
++            const int64_t bounded_quota =
++                (std::clamp(quota, int64_t{0}, cap) / kQuotaQuantumBytes) *
++                kQuotaQuantumBytes;
++            const int64_t rounded_usage =
++                (std::max<int64_t>(0, usage) / kUsageQuantumBytes) *
++                kUsageQuantumBytes;
++            std::move(inner).Run(status, rounded_usage, bounded_quota);
++          },
++          std::move(wrapped_callback), fpi_cap);
++    }
++  }
+   GetUsageAndQuotaForStorageKey(
+       bucket.storage_key, bucket.type,
+-      std::move(callback));
++      std::move(wrapped_callback));
+ }

@@ -1,0 +1,114 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 651/655] blink/webaudio: enforce deterministic float32 curve evaluation in BiquadFilterNode::getFrequencyResponse
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/biquad.cc b/third_party/blink/renderer/platform/audio/biquad.cc
+index a000651..b000651
+--- a/third_party/blink/renderer/platform/audio/biquad.cc
++++ b/third_party/blink/renderer/platform/audio/biquad.cc
+@@ -24,5 +24,8 @@
+ #include "third_party/blink/renderer/platform/audio/biquad.h"
+ #include <algorithm>
+ #include <cmath>
++#include <complex>
++#include <cstdint>
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -188,5 +191,56 @@ void Biquad::GetFrequencyResponse(int n_frequencies,
+   double a1 = a1_[0];
+   double a2 = a2_[0];
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Evaluate the biquad transfer function H(e^{jw}) using explicit
++      // non-contracted IEEE-754 double arithmetic and deterministic float32
++      // curve rounding so x86 FMA/AVX and ARM NEON yield identical curves.
++      constexpr double kPi = 3.14159265358979323846;
++      constexpr float kCurveQuantum = 1e-6f;
++      constexpr float kSubnormalFloor = 1e-30f;
++      auto no_fma_mul = [](double x, double y) -> double {
++        volatile double prod = x * y;
++        return prod;
++      };
++      for (int k = 0; k < n_frequencies; ++k) {
++        const float f = frequency[k];
++        if (!std::isfinite(f) || f < 0.0f || f > 1.0f) {
++          mag_response[k] = std::numeric_limits<float>::quiet_NaN();
++          phase_response[k] = std::numeric_limits<float>::quiet_NaN();
++          continue;
++        }
++        const double omega = -kPi * static_cast<double>(f);
++        const double c1 = std::cos(omega);
++        const double s1 = std::sin(omega);
++        const double c2 = no_fma_mul(c1, c1) - no_fma_mul(s1, s1);
++        const double s2 = 2.0 * no_fma_mul(s1, c1);
++
++        const double num_re = b0 + no_fma_mul(b1, c1) + no_fma_mul(b2, c2);
++        const double num_im = no_fma_mul(b1, s1) + no_fma_mul(b2, s2);
++        const double den_re = 1.0 + no_fma_mul(a1, c1) + no_fma_mul(a2, c2);
++        const double den_im = no_fma_mul(a1, s1) + no_fma_mul(a2, s2);
++
++        const std::complex<double> response =
++            std::complex<double>(num_re, num_im) /
++            std::complex<double>(den_re, den_im);
++        float mag = static_cast<float>(std::abs(response));
++        float phase = static_cast<float>(std::atan2(response.imag(), response.real()));
++        if (!std::isfinite(mag) || std::fabs(mag) < kSubnormalFloor) {
++          mag = 0.0f;
++        } else {
++          mag = std::nearbyintf(mag / kCurveQuantum) * kCurveQuantum;
++        }
++        if (!std::isfinite(phase) || std::fabs(phase) < kSubnormalFloor) {
++          phase = 0.0f;
++        } else {
++          phase = std::nearbyintf(phase / kCurveQuantum) * kCurveQuantum;
++        }
++        mag_response[k] = (mag == 0.0f) ? 0.0f : mag;
++        phase_response[k] = (phase == 0.0f) ? 0.0f : phase;
++      }
++      return;
++    }
++  }
+   for (int k = 0; k < n_frequencies; ++k) {
+     if (frequency[k] < 0 || frequency[k] > 1) {
+       mag_response[k] = std::numeric_limits<float>::quiet_NaN();
+
+diff --git a/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc b/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc
+index a000652..b000652
+--- a/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc
++++ b/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.h"
+ #include "third_party/blink/renderer/platform/audio/biquad.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <vector>
+ 
+ namespace blink {
+@@ -174,5 +177,25 @@ void BiquadDSPKernel::GetFrequencyResponse(int n_frequencies,
+   double nyquist = this->Nyquist();
+   // Convert from frequency in Hz to normalized frequency [0, 1].
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && n_frequencies > 0 && frequency_hz) {
++      // Normalize Hz probe vector in deterministic float64 before passing into
++      // Biquad::GetFrequencyResponse so float32 division rounding cannot drift
++      // across CPU architectures or compiler vectorization levels.
++      std::vector<float> normalized_freq(static_cast<size_t>(n_frequencies));
++      for (int k = 0; k < n_frequencies; ++k) {
++        const double hz = static_cast<double>(frequency_hz[k]);
++        if (!std::isfinite(hz) || hz < 0.0 || hz > nyquist) {
++          normalized_freq[static_cast<size_t>(k)] = -1.0f;
++        } else {
++          normalized_freq[static_cast<size_t>(k)] =
++              static_cast<float>(hz / nyquist);
++        }
++      }
++      biquad_.GetFrequencyResponse(n_frequencies, normalized_freq.data(),
++                                   mag_response, phase_response);
++      return;
++    }
++  }
+   std::vector<float> frequency(n_frequencies);
+   for (int k = 0; k < n_frequencies; ++k) {
+     frequency[k] = static_cast<float>(frequency_hz[k] / nyquist);

@@ -1,0 +1,131 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 647/650] dom/media/webrtc: anchor RTCRtpReceiver::getCapabilities header extensions canonical order under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsapi/RTCRtpReceiver.cpp b/dom/media/webrtc/jsapi/RTCRtpReceiver.cpp
+index 3000647..4000647
+--- a/dom/media/webrtc/jsapi/RTCRtpReceiver.cpp
++++ b/dom/media/webrtc/jsapi/RTCRtpReceiver.cpp
+@@ -22,4 +22,70 @@
+ #include "RTCRtpReceiver.h"
+ #include "mozilla/dom/RTCRtpReceiverBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <array>
++#include <cstddef>
++#include <string_view>
++#include <unordered_set>
++
++namespace {
++
++constexpr std::array<std::string_view, 5> kPrismCanonicalAudioReceiverExts = {
++    "urn:ietf:params:rtp-hdrext:sdes:mid",
++    "urn:ietf:params:rtp-hdrext:ssrc-audio-level",
++    "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
++    "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
++    "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id",
++};
++
++constexpr std::array<std::string_view, 7> kPrismCanonicalVideoReceiverExts = {
++    "urn:ietf:params:rtp-hdrext:sdes:mid",
++    "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id",
++    "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id",
++    "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
++    "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
++    "urn:3gpp:video-orientation",
++    "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay",
++};
++
++[[nodiscard]] bool IsPrismReceiverExtOrderAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++template <std::size_t N>
++void ReorderReceiverHeaderExtensions(
++    nsTArray<mozilla::dom::RTCRtpHeaderExtensionCapability>& aExts,
++    const std::array<std::string_view, N>& aCanonicalOrder) {
++  nsTArray<mozilla::dom::RTCRtpHeaderExtensionCapability> ordered;
++  ordered.SetCapacity(aCanonicalOrder.size());
++  std::unordered_set<std::string_view> emitted;
++  for (std::string_view canonicalUri : aCanonicalOrder) {
++    for (const auto& entry : aExts) {
++      NS_ConvertUTF16toUTF8 utf8Uri(entry.mUri);
++      const std::string_view uriView(utf8Uri.BeginReading(), utf8Uri.Length());
++      if (uriView == canonicalUri && emitted.insert(canonicalUri).second) {
++        ordered.AppendElement(entry);
++        break;
++      }
++    }
++  }
++  if (!ordered.IsEmpty()) {
++    aExts = std::move(ordered);
++  }
++}
++
++void AnchorPrismReceiverHeaderExtensions(
++    const nsAString& aKind,
++    nsTArray<mozilla::dom::RTCRtpHeaderExtensionCapability>& aExts) {
++  if (aKind.EqualsLiteral("audio")) {
++    ReorderReceiverHeaderExtensions(aExts, kPrismCanonicalAudioReceiverExts);
++  } else if (aKind.EqualsLiteral("video")) {
++    ReorderReceiverHeaderExtensions(aExts, kPrismCanonicalVideoReceiverExts);
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -168,4 +234,8 @@ void RTCRtpReceiver::GetCapabilities(const GlobalObject& aGlobal,
+                                      const nsAString& aKind,
+                                      Nullable<RTCRtpCapabilities>& aResult) {
+   PopulateReceiverCapabilities(aKind, aResult);
++  if (!aResult.IsNull() && IsPrismReceiverExtOrderAnchorActive()) {
++    AnchorPrismReceiverHeaderExtensions(
++        aKind, aResult.Value().mHeaderExtensions);
++  }
+ }
+diff --git a/dom/media/webrtc/jsapi/RTCRtpCapabilitiesHelper.cpp b/dom/media/webrtc/jsapi/RTCRtpCapabilitiesHelper.cpp
+index 3000747..4000747
+--- a/dom/media/webrtc/jsapi/RTCRtpCapabilitiesHelper.cpp
++++ b/dom/media/webrtc/jsapi/RTCRtpCapabilitiesHelper.cpp
+@@ -16,4 +16,18 @@
+ #include "RTCRtpCapabilitiesHelper.h"
+ #include "mozilla/dom/RTCRtpCapabilitiesBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
++
++namespace {
++
++[[nodiscard]] bool ShouldCanonicalizePrismCapabilities() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -94,3 +108,18 @@ void CollectSupportedRtpHeaderExtensions(
+     bool aIsVideo, nsTArray<RTCRtpHeaderExtensionCapability>& aOut) {
+   GatherEngineHeaderExtensions(aIsVideo, aOut);
++  if (ShouldCanonicalizePrismCapabilities()) {
++    std::stable_sort(
++        aOut.begin(), aOut.end(),
++        [](const RTCRtpHeaderExtensionCapability& aLhs,
++           const RTCRtpHeaderExtensionCapability& aRhs) {
++          return aLhs.mUri < aRhs.mUri;
++        });
++    auto it = std::unique(
++        aOut.begin(), aOut.end(),
++        [](const RTCRtpHeaderExtensionCapability& aLhs,
++           const RTCRtpHeaderExtensionCapability& aRhs) {
++          return aLhs.mUri == aRhs.mUri;
++        });
++    aOut.TruncateLength(static_cast<size_t>(it - aOut.begin()));
++  }
+ }

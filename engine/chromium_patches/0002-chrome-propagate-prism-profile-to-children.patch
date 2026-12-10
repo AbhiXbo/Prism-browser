@@ -1,0 +1,25 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 2/8] content: propagate --prism-profile to renderer, GPU, network, and audio children
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 1000003..2000003 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3412,6 +3412,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kNoZygote,
+       switches::kPPAPIInProcess,
++      switches::kPrismProfile,
+       switches::kRegisterPepperPlugins,
+   };
+   renderer_cmd->CopySwitchesFrom(browser_cmd, kSwitchNames);
+diff --git a/content/browser/gpu/gpu_process_host.cc b/content/browser/gpu/gpu_process_host.cc
+index 1000004..2000004 100644
+--- a/content/browser/gpu/gpu_process_host.cc
++++ b/content/browser/gpu/gpu_process_host.cc
+@@ -261,6 +261,7 @@ const char* const kSwitchNames[] = {
+     switches::kHeadless,
+     switches::kIgnoreGpuBlocklist,
++    switches::kPrismProfile,
+     switches::kUseGL,
+ };

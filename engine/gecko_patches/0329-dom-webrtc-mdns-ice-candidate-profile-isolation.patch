@@ -1,0 +1,107 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 329/330] dom/media/webrtc: isolate mDNS ICE candidate resolver cache and SDP gatherer per profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/transport/mdns_service/mdns_service.cpp b/dom/media/webrtc/transport/mdns_service/mdns_service.cpp
+index 3000329..4000329
+--- a/dom/media/webrtc/transport/mdns_service/mdns_service.cpp
++++ b/dom/media/webrtc/transport/mdns_service/mdns_service.cpp
+@@ -20,4 +20,28 @@
+ #include "mdns_service.h"
+ #include "nsString.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webrtc/prism_webrtc_sdp.h"
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++namespace {
++
++std::string BuildProfileScopedMdnsName(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aLocalAddress) {
++  const uint64_t baseSeed =
++      aProfile.canvas_seed != 0 ? aProfile.canvas_seed : 0x505249534D333239ULL;
++  const uint64_t mdnsSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      baseSeed, prism::seed_domain::kClientRects, 329u);
++  std::string key("prism_mdns_host:");
++  key.append(aProfile.profile_id.empty() ? std::string_view("default")
++                                         : std::string_view(aProfile.profile_id));
++  key.push_back('|');
++  key.append(aLocalAddress);
++  return prism::webrtc_sdp::SynthesizeMdnsHostname(mdnsSeed, key);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -184,3 +208,14 @@ nsresult MdnsService::RegisterHostnameForAddress(
+     const nsACString& aAddress, nsACString& aOutHostname) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view addrView(aAddress.BeginReading(), aAddress.Length());
++    const std::string scopedHost =
++        BuildProfileScopedMdnsName(*profile, addrView);
++    if (prism::webrtc_sdp::IsMdnsLocal(scopedHost)) {
++      aOutHostname.Assign(scopedHost.data(), scopedHost.size());
++      BindHostnameToProfilePartition(profile->profile_id, aOutHostname,
++                                     aAddress);
++      return NS_OK;
++    }
++  }
+   return RegisterHostnameForAddressInternal(aAddress, aOutHostname);
+ }
+@@ -242,3 +277,12 @@ nsresult MdnsService::ResolveMdnsHostname(
+     const nsACString& aHostname, nsACString& aOutAddress) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view hostView(aHostname.BeginReading(),
++                                    aHostname.Length());
++    if (prism::webrtc_sdp::IsMdnsLocal(hostView) &&
++        !IsHostnameOwnedByProfilePartition(profile->profile_id, aHostname)) {
++      aOutAddress.Truncate();
++      return NS_ERROR_UNKNOWN_HOST;
++    }
++  }
+   return ResolveMdnsHostnameInternal(aHostname, aOutAddress);
+ }
+diff --git a/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp b/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp
+index 3000429..4000429
+--- a/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp
++++ b/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp
+@@ -28,4 +28,7 @@
+ #include "PeerConnectionMedia.h"
+ #include "transport/nricectx.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webrtc/prism_webrtc_sdp.h"
++#include <string>
+ 
+ namespace mozilla {
+@@ -812,3 +815,28 @@ std::string PeerConnectionMedia::SanitizeLocalSdpForProfile(
+     const std::string& aRawSdp) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::webrtc_sdp::WebRtcSdpConfig cfg =
++        prism::webrtc_sdp::ConfigStore::GetConfig();
++    cfg.enabled = true;
++    const uint64_t baseSeed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D333239ULL;
++    cfg.session_seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        baseSeed, prism::seed_domain::kClientRects, 329u);
++    if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kProxyOnly ||
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++      cfg.host_mode = prism::webrtc_sdp::HostRewriteMode::kDropHost;
++    } else {
++      cfg.host_mode = prism::webrtc_sdp::HostRewriteMode::kMdnsLocal;
++      cfg.synthetic_mdns_hostname = prism::webrtc_sdp::SynthesizeMdnsHostname(
++          cfg.session_seed,
++          profile->profile_id.empty() ? std::string_view("prism-ice-default")
++                                      : std::string_view(profile->profile_id));
++    }
++    cfg.sanitize_raddr = true;
++    cfg.strip_network_id = true;
++    cfg.strip_network_cost = true;
++    cfg.rewrite_sdp_connection_lines = true;
++    prism::webrtc_sdp::RewriteStats stats;
++    return prism::webrtc_sdp::RewriteSdp(aRawSdp, cfg, &stats);
++  }
+   return aRawSdp;
+ }

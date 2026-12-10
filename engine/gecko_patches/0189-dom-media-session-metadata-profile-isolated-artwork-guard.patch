@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 189/190] dom/media/mediasession: enforce MediaSession metadata profile-isolated artwork guard
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/mediasession/MediaMetadata.cpp b/dom/media/mediasession/MediaMetadata.cpp
+index 3000189..4000189
+--- a/dom/media/mediasession/MediaMetadata.cpp
++++ b/dom/media/mediasession/MediaMetadata.cpp
+@@ -22,4 +22,28 @@
+ #include "mozilla/dom/MediaMetadata.h"
+ #include "mozilla/dom/MediaSessionBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "nsString.h"
++
++namespace {
++
++constexpr size_t kPrismMaxArtworkEntries = 8;
++
++bool IsPrismAllowedArtworkSrc(const nsAString& aSrc) noexcept {
++  if (aSrc.IsEmpty()) {
++    return false;
++  }
++  return StringBeginsWith(aSrc, u"https://"_ns) ||
++         StringBeginsWith(aSrc, u"http://"_ns) ||
++         StringBeginsWith(aSrc, u"data:"_ns) ||
++         StringBeginsWith(aSrc, u"blob:"_ns);
++}
++
++bool ShouldIsolateArtworkFromHostBridge(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return aProfile.socks5_auth.enabled || !aProfile.profile_id.empty() ||
++         !aProfile.anchor_id.empty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,7 +136,25 @@ void MediaMetadata::SetArtwork(const Sequence<MediaImage>& aArtwork,
+                                ErrorResult& aRv) {
+   nsTArray<MediaImage> filtered;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool stripRemoteUrls = ShouldIsolateArtworkFromHostBridge(*profile);
++    for (const MediaImage& item : aArtwork) {
++      if (filtered.Length() >= kPrismMaxArtworkEntries) {
++        break;
++      }
++      if (!IsPrismAllowedArtworkSrc(item.mSrc)) {
++        continue;
++      }
++      if (stripRemoteUrls && (StringBeginsWith(item.mSrc, u"http://"_ns) ||
++                              StringBeginsWith(item.mSrc, u"https://"_ns))) {
++        continue;
++      }
++      filtered.AppendElement(item);
++    }
++    SetArtworkInternal(filtered, aRv);
++    return;
++  }
+   for (const MediaImage& item : aArtwork) {
+     filtered.AppendElement(item);
+   }
+   SetArtworkInternal(filtered, aRv);
+ }
+diff --git a/dom/media/mediasession/MediaSession.cpp b/dom/media/mediasession/MediaSession.cpp
+index 3000289..4000289
+--- a/dom/media/mediasession/MediaSession.cpp
++++ b/dom/media/mediasession/MediaSession.cpp
+@@ -26,4 +26,5 @@
+ #include "mozilla/dom/MediaSession.h"
+ #include "mozilla/dom/MediaMetadata.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -184,5 +185,11 @@ void MediaSession::NotifyMetadataUpdated() {
+   if (!mMediaMetadata) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->socks5_auth.enabled || !profile->profile_id.empty()) {
++      NotifyMetadataUpdatedWithoutHostArtwork();
++      return;
++    }
++  }
+   NotifyMetadataUpdatedToHostBridge();
+ }

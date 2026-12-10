@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 82/85] blink/webgl: enforce WebGL2 renderbufferStorageMultisample dimension and sample-count limits
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000097..b000097 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -36,4 +36,6 @@
+ #include "prism/profile_loader/prism_profile_loader.h"
+ #include "prism/webgl2/prism_webgl2_shader_precision.h"
++#include "prism/webgl/prism_webgl_limits.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -1202,7 +1204,22 @@ void WebGL2RenderingContextBase::renderbufferStorageMultisample(
+     if (samples > profile_max_samples) {
+       SynthesizeGLError(GL_INVALID_OPERATION,
+                         "renderbufferStorageMultisample",
+                         "samples exceeds active profile MAX_SAMPLES");
+       return;
+     }
++    const GLsizei profile_max_rb = static_cast<GLsizei>(
++        precision.GetCapabilityLimits().max_renderbuffer_size);
++    if (samples < 0 || width < 0 || height < 0 || width > profile_max_rb ||
++        height > profile_max_rb) {
++      SynthesizeGLError(GL_INVALID_VALUE,
++                        "renderbufferStorageMultisample",
++                        "renderbuffer dimensions exceed active profile limit");
++      return;
++    }
++    if (samples > 0 && (samples & (samples - 1)) != 0) {
++      SynthesizeGLError(GL_INVALID_OPERATION,
++                        "renderbufferStorageMultisample",
++                        "non-power-of-two sample count rejected by profile");
++      return;
++    }
+   }
+@@ -2640,5 +2657,22 @@ ScriptValue WebGL2RenderingContextBase::getParameter(
+     ScriptState* script_state,
+     GLenum pname) {
+   if (isContextLost()) {
+     return ScriptValue::CreateNull(script_state->GetIsolate());
+   }
++  if (pname == GL_MAX_SAMPLES || pname == GL_MAX_RENDERBUFFER_SIZE) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const auto gpu_profile =
++          (profile->os_family_enum == prism::OsFamily::kMacOS)
++              ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++          : (profile->os_family_enum == prism::OsFamily::kLinux)
++              ? prism::webgl2::GpuProfile::kAmdRadvLinux
++          : (profile->os_family_enum == prism::OsFamily::kAndroid)
++              ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++              : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++      prism::webgl2::WebGL2ShaderPrecision precision(gpu_profile);
++      const auto limits = precision.GetCapabilityLimits();
++      const GLint value = (pname == GL_MAX_SAMPLES) ? limits.max_samples
++                                                    : limits.max_renderbuffer_size;
++      return WebGLAny(script_state, value);
++    }
++  }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a000098..b000098 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -46,4 +46,5 @@
+ #include "prism/webgl/prism_webgl_limits.h"
+ #include "prism/webgl2/prism_webgl2_shader_precision.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -4612,5 +4613,23 @@ void WebGLRenderingContextBase::renderbufferStorage(GLenum target,
+   if (isContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto gpu_profile =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::webgl2::GpuProfile::kAppleMetalMacOS
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::webgl2::GpuProfile::kAmdRadvLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::webgl2::GpuProfile::kQualcommAdrenoAndroid
++            : prism::webgl2::GpuProfile::kNvidiaD3D11Windows;
++    prism::webgl2::WebGL2ShaderPrecision precision(gpu_profile);
++    const GLsizei max_rb = static_cast<GLsizei>(
++        precision.GetCapabilityLimits().max_renderbuffer_size);
++    if (width < 0 || height < 0 || width > max_rb || height > max_rb) {
++      SynthesizeGLError(GL_INVALID_VALUE, "renderbufferStorage",
++                        "renderbuffer size exceeds active profile limit");
++      return;
++    }
++  }
+   ContextGL()->RenderbufferStorage(target, internalformat, width, height);
+ }

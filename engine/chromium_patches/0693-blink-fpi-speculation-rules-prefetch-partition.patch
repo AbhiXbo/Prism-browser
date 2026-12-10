@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 693/695] blink/fpi: enforce strict First-Party Isolation and credential strip on Speculation Rules prefetch and prerender
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/content/browser/preloading/prefetch/prefetch_container.cc b/content/browser/preloading/prefetch/prefetch_container.cc
+index a000695..b000695
+--- a/content/browser/preloading/prefetch/prefetch_container.cc
++++ b/content/browser/preloading/prefetch/prefetch_container.cc
+@@ -28,4 +28,7 @@
+ #include "content/browser/preloading/prefetch/prefetch_container.h"
+ #include "net/base/load_flags.h"
++#include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -1148,6 +1151,28 @@ void PrefetchContainer::MakeResourceRequest(
+   request->url = url;
+   request->method = "GET";
+   request->enable_load_timing = true;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_speculation_prefetch:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Enforce strict First-Party Isolation on Speculation Rules prefetches:
++      // strip credentials, cookies, and cross-site referrers whenever the
++      // prefetch target crosses the referring document's first-party site.
++      const net::SchemefulSite referring_site(referring_origin_);
++      const net::SchemefulSite target_site(url);
++      if (referring_site != target_site) {
++        request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++        request->site_for_cookies = net::SiteForCookies();
++        request->load_flags |=
++            net::LOAD_DO_NOT_SAVE_COOKIES | net::LOAD_DISABLE_CACHE;
++        request->referrer = GURL();
++        request->trusted_params->isolation_info =
++            net::IsolationInfo::CreateTransient();
++      }
++    }
++  }
+   request->headers.SetHeader(net::HttpRequestHeaders::kAccept,
+                              kFrameAcceptHeaderValue);
+ 
+diff --git a/content/browser/preloading/prerender/prerender_host.cc b/content/browser/preloading/prerender/prerender_host.cc
+index a000696..b000696
+--- a/content/browser/preloading/prerender/prerender_host.cc
++++ b/content/browser/preloading/prerender/prerender_host.cc
+@@ -32,4 +32,7 @@
+ #include "content/browser/preloading/prerender/prerender_host.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
++#include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -426,6 +429,23 @@ bool PrerenderHost::StartPrerendering() {
+   if (is_ready_for_activation_) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_speculation_prerender:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Enforce strict First-Party Isolation on Speculation Rules prerender:
++      // block any cross-site prerender activation so credentials and storage
++      // cannot be speculatively loaded outside the initiator's first-party site.
++      const net::SchemefulSite initiator_site(attributes_.initiator_origin);
++      const net::SchemefulSite target_site(attributes_.prerendering_url);
++      if (initiator_site != target_site) {
++        Cancel(PrerenderFinalStatus::kCrossSiteNavigationInInitialNavigation);
++        return false;
++      }
++    }
++  }
+   auto* frame_tree_node = frame_tree_->root();
+   NavigationController::LoadURLParams load_url_params(
+       attributes_.prerendering_url);

@@ -1,0 +1,147 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 568/570] dom/fetch: partition 64 KiB fetch keepalive inflight byte quota by First-Party Isolation (FPI) and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/fetch/Fetch.cpp b/dom/fetch/Fetch.cpp
+index 3000568..4000568
+--- a/dom/fetch/Fetch.cpp
++++ b/dom/fetch/Fetch.cpp
+@@ -26,4 +26,39 @@
+ #include "mozilla/dom/Fetch.h"
+ #include "mozilla/dom/FetchDriver.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismKeepalivePartitionQuotaBytes = 64u * 1024u;
++
++[[nodiscard]] bool IsPrismKeepaliveFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++nsAutoCString BuildKeepaliveFpiPartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs) {
++  const std::string_view scope = !aProfile.profile_id.empty()
++                                     ? std::string_view(aProfile.profile_id)
++                                     : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_keepalive:");
++  key.Append(scope.data(), static_cast<uint32_t>(scope.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttrs.mUserContextId);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -488,6 +523,23 @@ nsresult FetchRequest::ValidateKeepaliveInflightQuota(
+     uint64_t aPayloadBytes, const OriginAttributes& aOriginAttrs) {
+   if (aPayloadBytes > kFetchKeepaliveMaxBytes) {
+     return NS_ERROR_DOM_QUOTA_EXCEEDED_ERR;
+   }
++  if (IsPrismKeepaliveFpiActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const nsAutoCString partitionKey =
++          BuildKeepaliveFpiPartitionKey(*profile, aOriginAttrs);
++      if (aOriginAttrs.mFirstPartyDomain.IsEmpty() &&
++          aOriginAttrs.mPartitionKey.IsEmpty()) {
++        return NS_ERROR_DOM_QUOTA_EXCEEDED_ERR;
++      }
++      if (!FetchDriver::TryReservePartitionedKeepaliveBytes(
++              partitionKey, aPayloadBytes, kPrismKeepalivePartitionQuotaBytes)) {
++        return NS_ERROR_DOM_QUOTA_EXCEEDED_ERR;
++      }
++      mPrismKeepalivePartitionKey = partitionKey;
++      mPrismKeepaliveReservedBytes = aPayloadBytes;
++      return NS_OK;
++    }
++  }
+   return ReserveGlobalKeepaliveBytes(aPayloadBytes);
+ }
+diff --git a/dom/fetch/FetchDriver.cpp b/dom/fetch/FetchDriver.cpp
+index 3000668..4000668
+--- a/dom/fetch/FetchDriver.cpp
++++ b/dom/fetch/FetchDriver.cpp
+@@ -22,4 +22,59 @@
+ #include "mozilla/dom/FetchDriver.h"
+ #include "mozilla/StaticMutex.h"
++#include "nsTHashMap.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++mozilla::StaticMutex sPrismKeepaliveQuotaMutex;
++nsTHashMap<nsCStringHashKey, uint64_t>* sPrismKeepaliveInflightByPartition =
++    nullptr;
++
++nsTHashMap<nsCStringHashKey, uint64_t>& GetKeepalivePartitionMapLocked() {
++  if (!sPrismKeepaliveInflightByPartition) {
++    sPrismKeepaliveInflightByPartition =
++        new nsTHashMap<nsCStringHashKey, uint64_t>();
++  }
++  return *sPrismKeepaliveInflightByPartition;
++}
++
++}  // namespace
++
++namespace mozilla::dom {
++
++/* static */
++bool FetchDriver::TryReservePartitionedKeepaliveBytes(
++    const nsACString& aPartitionKey, uint64_t aBytes, uint64_t aQuotaBytes) {
++  if (aPartitionKey.IsEmpty() || aBytes > aQuotaBytes) {
++    return false;
++  }
++  mozilla::StaticMutexAutoLock lock(sPrismKeepaliveQuotaMutex);
++  auto& table = GetKeepalivePartitionMapLocked();
++  const uint64_t current = table.Get(aPartitionKey);
++  if (current > aQuotaBytes || aBytes > (aQuotaBytes - current)) {
++    return false;
++  }
++  table.InsertOrUpdate(aPartitionKey, current + aBytes);
++  return true;
++}
++
++/* static */
++void FetchDriver::ReleasePartitionedKeepaliveBytes(
++    const nsACString& aPartitionKey, uint64_t aBytes) {
++  if (aPartitionKey.IsEmpty() || aBytes == 0u) {
++    return;
++  }
++  mozilla::StaticMutexAutoLock lock(sPrismKeepaliveQuotaMutex);
++  auto& table = GetKeepalivePartitionMapLocked();
++  const uint64_t current = table.Get(aPartitionKey);
++  if (current <= aBytes) {
++    table.Remove(aPartitionKey);
++  } else {
++    table.InsertOrUpdate(aPartitionKey, current - aBytes);
++  }
++}
++
++}  // namespace mozilla::dom
+ 
+ namespace mozilla::dom {
+@@ -1120,3 +1175,9 @@ void FetchDriver::FinalizeKeepaliveTransfer() {
+   ReleaseGlobalKeepaliveBytes(mKeepaliveBytes);
++  if (!mPrismKeepalivePartitionKey.IsEmpty() &&
++      mPrismKeepaliveReservedBytes > 0u) {
++    ReleasePartitionedKeepaliveBytes(mPrismKeepalivePartitionKey,
++                                     mPrismKeepaliveReservedBytes);
++    mPrismKeepaliveReservedBytes = 0u;
++  }
+   mKeepaliveBytes = 0;
+ }

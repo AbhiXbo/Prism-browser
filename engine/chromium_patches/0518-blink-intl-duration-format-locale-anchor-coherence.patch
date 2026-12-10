@@ -1,0 +1,88 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 518/520] v8/intl: anchor ECMA-402 Intl.DurationFormat locale and numberingSystem to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-duration-format.cc b/v8/src/objects/js-duration-format.cc
+index a00051a..b00051a
+--- a/v8/src/objects/js-duration-format.cc
++++ b/v8/src/objects/js-duration-format.cc
+@@ -20,4 +20,7 @@
+ #include "src/objects/js-duration-format.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <memory>
++#include <string>
+ 
+ namespace v8 {
+@@ -412,7 +415,30 @@ DirectHandle<JSObject> JSDurationFormat::ResolvedOptions(
+   DirectHandle<String> locale =
+       Intl::ToLanguageTag(icu_locale).ToHandleChecked();
+   DirectHandle<String> numbering_system =
+       factory->NewStringFromAsciiChecked(
+           Intl::GetNumberingSystem(icu_locale).c_str());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor Intl.DurationFormat resolvedOptions().locale and
++      // numberingSystem to the active Prism profile locale so host OS ICU
++      // regional overrides cannot leak through ECMA-402 duration formatting.
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale anchored_locale =
++          icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++      if (U_SUCCESS(status) && !anchored_locale.isBogus()) {
++        MaybeDirectHandle<String> maybe_anchored_tag =
++            Intl::ToLanguageTag(anchored_locale);
++        if (!maybe_anchored_tag.is_null()) {
++          locale = maybe_anchored_tag.ToHandleChecked();
++        }
++        std::unique_ptr<icu::NumberingSystem> anchored_ns(
++            icu::NumberingSystem::createInstance(anchored_locale, status));
++        if (U_SUCCESS(status) && anchored_ns && anchored_ns->getName()) {
++          numbering_system = factory->NewStringFromAsciiChecked(
++              anchored_ns->getName());
++        }
++      }
++    }
++  }
+   JSObject::CreateDataProperty(
+       isolate, options, factory->locale_string(), locale);
+
+diff --git a/v8/src/objects/intl-objects.cc b/v8/src/objects/intl-objects.cc
+index a00051b..b00051b
+--- a/v8/src/objects/intl-objects.cc
++++ b/v8/src/objects/intl-objects.cc
+@@ -34,4 +34,6 @@
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/option-utils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <memory>
+ 
+ namespace v8 {
+@@ -1622,5 +1624,27 @@ std::string Intl::GetNumberingSystem(const icu::Locale& icu_locale) {
+   // Fall back to ICU numbering system for the given locale.
+   UErrorCode status = U_ZERO_ERROR;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Resolve default numberingSystem from the active Prism profile locale
++      // whenever the caller did not pin an explicit Unicode -u-nu- keyword.
++      char explicit_nu[ULOC_KEYWORD_AND_VALUES_CAPACITY] = {};
++      UErrorCode kw_status = U_ZERO_ERROR;
++      const int32_t kw_len = icu_locale.getKeywordValue(
++          "numbers", explicit_nu, sizeof(explicit_nu), kw_status);
++      if (U_FAILURE(kw_status) || kw_len <= 0) {
++        UErrorCode anchor_status = U_ZERO_ERROR;
++        icu::Locale anchored = icu::Locale::forLanguageTag(
++            profile->locale.c_str(), anchor_status);
++        if (U_SUCCESS(anchor_status) && !anchored.isBogus()) {
++          std::unique_ptr<icu::NumberingSystem> ns(
++              icu::NumberingSystem::createInstance(anchored, anchor_status));
++          if (U_SUCCESS(anchor_status) && ns && ns->getName()) {
++            return std::string(ns->getName());
++          }
++        }
++      }
++    }
++  }
+   std::unique_ptr<icu::NumberingSystem> numbering_system(
+       icu::NumberingSystem::createInstance(icu_locale, status));
+   if (U_SUCCESS(status) && numbering_system) {

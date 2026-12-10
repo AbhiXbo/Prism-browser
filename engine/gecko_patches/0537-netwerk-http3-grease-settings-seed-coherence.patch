@@ -1,0 +1,123 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 537/540] netwerk/protocol/http: enforce per-profile anchor coherence for HTTP/3 GREASE settings and frame identifiers in Necko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Settings.cpp b/netwerk/protocol/http/Http3Settings.cpp
+index 3000537..4000537
+--- a/netwerk/protocol/http/Http3Settings.cpp
++++ b/netwerk/protocol/http/Http3Settings.cpp
+@@ -18,4 +18,44 @@
+ #include "Http3Settings.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismH3GreaseSettingSalt = 0x4833475245415345ULL;
++constexpr uint64_t kPrismH3GreaseMaxSlot = 0x3FFFULL;
++
++[[nodiscard]] uint64_t HashPrismAnchorScope(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string_view scope = !aProfile.anchor_id.empty()
++                                     ? std::string_view(aProfile.anchor_id)
++                                     : std::string_view(aProfile.profile_id);
++  uint64_t hash = 14695981039346656037ULL ^ aProfile.canvas_seed;
++  for (unsigned char ch : scope) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  return hash;
++}
++
++[[nodiscard]] uint64_t DerivePrismH3GreaseIdentifier(
++    const prism::PrismRuntimeProfile& aProfile, uint64_t aIndex) noexcept {
++  const uint64_t baseSeed = HashPrismAnchorScope(aProfile);
++  const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      baseSeed, kPrismH3GreaseSettingSalt, aIndex);
++  const uint64_t n = (derived % kPrismH3GreaseMaxSlot) + 1ULL;
++  return (0x1FULL * n) + 0x21ULL;
++}
++
++[[nodiscard]] uint64_t DerivePrismH3GreaseSettingValue(
++    const prism::PrismRuntimeProfile& aProfile, uint64_t aIndex) noexcept {
++  const uint64_t baseSeed = HashPrismAnchorScope(aProfile);
++  const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      baseSeed, kPrismH3GreaseSettingSalt ^ 0x56414C5545534554ULL, aIndex);
++  return derived & 0x3FFFFFFFULL;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -112,5 +152,12 @@ nsresult Http3Settings::AppendGreaseSetting(nsTArray<Http3Setting>& aOut) {
+   uint64_t greaseId = GenerateRandomGreaseIdentifier();
+   uint64_t greaseValue = GenerateRandomGreaseValue();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const uint64_t slotIndex = static_cast<uint64_t>(aOut.Length());
++      greaseId = DerivePrismH3GreaseIdentifier(*profile, slotIndex);
++      greaseValue = DerivePrismH3GreaseSettingValue(*profile, slotIndex);
++    }
++  }
+   aOut.AppendElement(Http3Setting{greaseId, greaseValue});
+   return NS_OK;
+ }
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000637..4000637
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -38,4 +38,37 @@
+ #include "Http3Session.h"
+ #include "Http3Settings.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismH3GreaseFrameSalt = 0x48334652414D4547ULL;
++constexpr uint64_t kPrismH3GreaseFrameMaxSlot = 0x3FFFULL;
++constexpr uint32_t kPrismH3GreasePayloadMaxLen = 16u;
++
++[[nodiscard]] uint64_t HashPrismFrameAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const std::string_view scope = !aProfile.anchor_id.empty()
++                                     ? std::string_view(aProfile.anchor_id)
++                                     : std::string_view(aProfile.profile_id);
++  uint64_t hash = 14695981039346656037ULL ^ aProfile.canvas_seed;
++  for (unsigned char ch : scope) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  return hash;
++}
++
++[[nodiscard]] uint64_t DerivePrismH3GreaseFrameType(
++    const prism::PrismRuntimeProfile& aProfile, uint64_t aSeq) noexcept {
++  const uint64_t baseSeed = HashPrismFrameAnchor(aProfile);
++  const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      baseSeed, kPrismH3GreaseFrameSalt, aSeq);
++  const uint64_t n = (derived % kPrismH3GreaseFrameMaxSlot) + 1ULL;
++  return (0x1FULL * n) + 0x21ULL;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -412,4 +445,13 @@ nsresult Http3Session::EmitGreaseFrame(uint64_t aStreamId) {
+   uint64_t frameType = PickRandomGreaseFrameType();
+   uint32_t payloadLen = PickRandomGreasePayloadLength();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const uint64_t seq = mPrismGreaseFrameSeq++;
++      frameType = DerivePrismH3GreaseFrameType(*profile, seq);
++      const uint64_t lenSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          HashPrismFrameAnchor(*profile), kPrismH3GreaseFrameSalt, seq + 1024ULL);
++      payloadLen = static_cast<uint32_t>(lenSeed % kPrismH3GreasePayloadMaxLen);
++    }
++  }
+   return WriteGreaseFrameToStream(aStreamId, frameType, payloadLen);
+ }

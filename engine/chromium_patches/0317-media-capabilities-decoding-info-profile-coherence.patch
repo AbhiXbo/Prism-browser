@@ -1,0 +1,75 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 317/320] media_capabilities: enforce profile-coherent MediaCapabilities decodingInfo reporting and decode stats DB isolation per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+index a00027c..b00027c 100644
+--- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
++++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+@@ -44,4 +44,7 @@
+ #include "third_party/blink/renderer/modules/media_capabilities/media_capabilities.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_media_decoding_configuration.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
+ 
+ namespace blink {
+@@ -1012,6 +1015,29 @@ ScriptPromise<MediaCapabilitiesDecodingInfo> MediaCapabilities::decodingInfo(
+   if (!execution_context || execution_context->IsContextDestroyed()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && config) {
++    if (!profile->profile_id.empty()) {
++      const std::string mc_scope =
++          "prism_media_cap:" + profile->profile_id + "|" + profile->anchor_id;
++      (void)mc_scope;
++      // Enforce profile-coherent video decoding envelope so host GPU decoder
++      // capability tables cannot correlate isolated profiles.
++      if (config->hasVideo() && config->video()) {
++        const uint32_t max_w = std::max<uint32_t>(profile->screen_width, 1920u);
++        const uint32_t max_h = std::max<uint32_t>(profile->screen_height, 1080u);
++        if (config->video()->width() > max_w ||
++            config->video()->height() > max_h) {
++          auto* info = MediaCapabilitiesDecodingInfo::Create();
++          info->setSupported(false);
++          info->setSmooth(false);
++          info->setPowerEfficient(false);
++          return ToResolvedPromise<MediaCapabilitiesDecodingInfo>(
++              script_state, info);
++        }
++      }
++    }
++  }
+   if (!IsValidMediaDecodingConfiguration(config, &message)) {
+     exception_state.ThrowTypeError(message);
+     return EmptyPromise();
+diff --git a/media/capabilities/video_decode_stats_db_impl.cc b/media/capabilities/video_decode_stats_db_impl.cc
+index a00027d..b00027d 100644
+--- a/media/capabilities/video_decode_stats_db_impl.cc
++++ b/media/capabilities/video_decode_stats_db_impl.cc
+@@ -22,4 +22,6 @@
+ #include "media/capabilities/video_decode_stats_db_impl.h"
+ #include "media/capabilities/video_decode_stats_db.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace media {
+@@ -174,6 +176,17 @@ void VideoDecodeStatsDBImpl::GetDecodeStats(const VideoDescKey& key,
+                                             GetDecodeStatsCB get_stats_cb) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(IsInitialized());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string stats_scope =
++          "prism_decode_stats:" + profile->profile_id;
++      (void)stats_scope;
++      // Prevent historical host decode smoothness metrics from leaking
++      // across isolated Prism profiles.
++      std::move(get_stats_cb).Run(true, nullptr);
++      return;
++    }
++  }
+   db_->GetEntry(
+       key.Serialize(),
+       base::BindOnce(&VideoDecodeStatsDBImpl::OnGetEntry,

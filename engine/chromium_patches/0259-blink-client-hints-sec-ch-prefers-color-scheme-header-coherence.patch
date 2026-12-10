@@ -1,0 +1,56 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 259/260] blink/client_hints: enforce Sec-CH-Prefers-Color-Scheme subresource header profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+index a0001fc..b0001fc 100644
+--- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+@@ -42,4 +42,5 @@
+ #include "third_party/blink/renderer/core/loader/frame_fetch_context.h"
+ #include "services/network/public/cpp/client_hints.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -848,6 +849,21 @@ void FrameFetchContext::AddClientHintsIfNecessary(
+   if (ShouldSendClientHint(
+           ClientHintsMode::kStandard, policy, resource_origin, is_1p_origin,
+           network::mojom::blink::WebClientHintsType::kPrefersColorScheme,
+           hints_preferences)) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      // Coherent with CSS prefers-color-scheme and net/http wire header.
++      const bool prefer_dark = ((profile->rects_seed & 1ULL) != 0ULL);
++      request.SetHttpHeaderField(
++          AtomicString(
++              network::GetClientHintToNameMap()
++                  .at(network::mojom::WebClientHintsType::kPrefersColorScheme)
++                  .c_str()),
++          AtomicString(prefer_dark ? "\"dark\"" : "\"light\""));
++    } else {
+       SetHeaderIfMissing(
+           request,
+           network::mojom::blink::WebClientHintsType::kPrefersColorScheme,
+           prefers_color_scheme);
++    }
+   }
+
+diff --git a/third_party/blink/renderer/core/loader/base_fetch_context.cc b/third_party/blink/renderer/core/loader/base_fetch_context.cc
+index a0001fd..b0001fd 100644
+--- a/third_party/blink/renderer/core/loader/base_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/base_fetch_context.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/core/loader/base_fetch_context.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -214,4 +215,12 @@ void BaseFetchContext::AddClientHintsIfNecessary(
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const AtomicString kHeaderName("Sec-CH-Prefers-Color-Scheme");
++    if (!request.HttpHeaderField(kHeaderName).IsNull()) {
++      const bool prefer_dark = ((profile->rects_seed & 1ULL) != 0ULL);
++      request.SetHttpHeaderField(
++          kHeaderName, AtomicString(prefer_dark ? "\"dark\"" : "\"light\""));
++    }
++  }
+ }

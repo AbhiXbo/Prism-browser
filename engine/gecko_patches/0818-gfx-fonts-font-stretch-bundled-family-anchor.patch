@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 818/820] gfx/thebes: anchor font-stretch matching and fallback stretch selection to bundled family baseline in gfxFontFamily and gfxTextRun under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxFontFamily.cpp b/gfx/thebes/gfxFontFamily.cpp
+index 3000818..4000818
+--- a/gfx/thebes/gfxFontFamily.cpp
++++ b/gfx/thebes/gfxFontFamily.cpp
+@@ -24,4 +24,22 @@
+ #include "gfxFontEntry.h"
+ #include "gfxFontUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismFontStretchBundledAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] mozilla::FontStretch AnchorPrismBundledFontStretch(
++    mozilla::FontStretch aRequestedStretch) noexcept {
++  (void)aRequestedStretch;
++  return mozilla::FontStretch::Normal();
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -418,5 +436,10 @@ gfxFontEntry* gfxFontFamily::FindFontForStyle(const gfxFontStyle& aFontStyle,
+   if (mAvailableFonts.IsEmpty()) {
+     return nullptr;
+   }
++  gfxFontStyle effectiveStyle = aFontStyle;
++  if (IsPrismFontStretchBundledAnchorActive()) {
++    effectiveStyle.stretch =
++        AnchorPrismBundledFontStretch(effectiveStyle.stretch);
++  }
+-  return FindFontForStyleInternal(aFontStyle, aNeedsSyntheticBold);
++  return FindFontForStyleInternal(effectiveStyle, aNeedsSyntheticBold);
+ }
+diff --git a/gfx/thebes/gfxTextRun.cpp b/gfx/thebes/gfxTextRun.cpp
+index 3000818..4000818
+--- a/gfx/thebes/gfxTextRun.cpp
++++ b/gfx/thebes/gfxTextRun.cpp
+@@ -28,4 +28,20 @@
+ #include "gfxTextRun.h"
+ #include "gfxFontFamilyList.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismFontGroupStretchGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void NormalizePrismFontGroupStretch(gfxFontStyle& aStyle) noexcept {
++  aStyle.stretch = mozilla::FontStretch::Normal();
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -2160,6 +2176,10 @@ already_AddRefed<gfxFont> gfxFontGroup::GetFontAt(uint32_t aIndex,
+   if (aIndex >= mFonts.Length()) {
+     return nullptr;
+   }
++  gfxFontStyle lookupStyle = mStyle;
++  if (IsPrismFontGroupStretchGuardActive()) {
++    NormalizePrismFontGroupStretch(lookupStyle);
++  }
+   FamilyFace& ff = mFonts[aIndex];
+-  return ff.FontEntry()->FindOrMakeFont(&mStyle);
++  return ff.FontEntry()->FindOrMakeFont(&lookupStyle);
+ }

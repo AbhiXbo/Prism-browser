@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 827/830] net/tls: anchor SSLClientSocketImpl and HttpStreamFactory ALPS codepoint selection and protocol registration order
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index a000827a..b000827a
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -44,4 +44,8 @@
+ #include "net/socket/ssl_client_socket_impl.h"
+ #include "net/ssl/ssl_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
++#include <vector>
+ 
+ namespace net {
+@@ -782,8 +786,36 @@ int SSLClientSocketImpl::Init() {
+   if (!ssl_config_.alps_protos.empty()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        const std::string alps_init_scope =
++            "prism_tls_alps_socket_init:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        (void)alps_init_scope;
++        // Anchor BoringSSL ALPS codepoint and protocol registration order at
++        // SSLClientSocketImpl::Init: omit ALPS for iOS/WebKit-anchored
++        // profiles and register canonical "h2" with the 0x44cd codepoint for
++        // Chromium M159 desktop/Android profiles.
++        const bool is_ios_anchor =
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        if (is_ios_anchor) {
++          ssl_config_.alps_protos.clear();
++          ssl_config_.use_new_alps_codepoint = false;
++        } else {
++          SSL_set_alps_use_new_codepoint(ssl_.get(), 1);
++          std::vector<NextProto> ordered_protos;
++          for (NextProto proto : ssl_config_.alps_protos) {
++            if (proto == NextProto::kProtoHTTP2) {
++              ordered_protos.push_back(proto);
++              break;
++            }
++          }
++          ssl_config_.alps_protos = std::move(ordered_protos);
++        }
++      }
++    }
+     for (NextProto proto : ssl_config_.alps_protos) {
+       const char* proto_str = NextProtoToString(proto);
+       SSL_add_application_settings(
+           ssl_.get(), reinterpret_cast<const uint8_t*>(proto_str),
+           strlen(proto_str), nullptr, 0);
+     }
+   }
+
+diff --git a/net/http/http_stream_factory_job.cc b/net/http/http_stream_factory_job.cc
+index a000827b..b000827b
+--- a/net/http/http_stream_factory_job.cc
++++ b/net/http/http_stream_factory_job.cc
+@@ -36,4 +36,7 @@
+ #include "net/http/http_stream_factory_job.h"
+ #include "net/ssl/ssl_config.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <vector>
+ 
+ namespace net {
+@@ -1124,4 +1127,25 @@ int HttpStreamFactory::Job::DoInitConnectionImpl() {
+   SSLConfig ssl_config = server_ssl_config_;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string job_alps_scope =
++          "prism_tls_alps_stream_job:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)job_alps_scope;
++      // Ensure HttpStreamFactory::Job populates deterministic ALPS protocol
++      // ordering and codepoint selection before handoff to the socket pool.
++      const bool is_ios_anchor =
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      if (is_ios_anchor) {
++        ssl_config.alps_protos.clear();
++        ssl_config.use_new_alps_codepoint = false;
++      } else {
++        ssl_config.use_new_alps_codepoint = true;
++        if (!ssl_config.alps_protos.empty()) {
++          ssl_config.alps_protos = {NextProto::kProtoHTTP2};
++        }
++      }
++    }
++  }
+   return InitSocketHandleForHttpRequest(
+       destination_, priority_, pool_request_info_, ssl_config,
+       connection_.get(), io_callback_);

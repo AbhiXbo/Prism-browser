@@ -1,0 +1,84 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 473/475] blink/webaudio: enforce deterministic BiquadFilter coefficients and frequency response curves per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/platform/audio/biquad.cc b/third_party/blink/renderer/platform/audio/biquad.cc
+index a000475..b000475
+--- a/third_party/blink/renderer/platform/audio/biquad.cc
++++ b/third_party/blink/renderer/platform/audio/biquad.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/platform/audio/biquad.h"
+ #include "third_party/blink/renderer/platform/audio/denormal_disabler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -284,5 +287,30 @@ void Biquad::SetNormalizedCoefficients(double b0,
+   b2_ = b2 * a0_inverse;
+   a1_ = a1 * a0_inverse;
+   a2_ = a2 * a0_inverse;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->audio_seed != 0) {
++      // Quantize normalized biquad coefficients onto a deterministic 1e-12
++      // grid with a profile-seeded micro-offset to eliminate cross-CPU
++      // FMA/SIMD rounding divergence in WebAudio filter fingerprints.
++      constexpr double kCoeffGrid = 1e-12;
++      constexpr std::uint64_t kBiquadSalt = 0x424951554144ULL;
++      const std::uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->audio_seed, prism::seed_domain::kWebAudio, kBiquadSalt);
++      const double unit =
++          static_cast<double>(derived & 0xFFFFULL) / 65535.0 - 0.5;
++      const double eps = unit * 1e-11;
++      auto stabilize = [&](double coeff) noexcept -> double {
++        if (!std::isfinite(coeff)) {
++          return 0.0;
++        }
++        return std::nearbyint((coeff + eps) / kCoeffGrid) * kCoeffGrid;
++      };
++      b0_ = stabilize(b0_);
++      b1_ = stabilize(b1_);
++      b2_ = stabilize(b2_);
++      a1_ = stabilize(a1_);
++      a2_ = stabilize(a2_);
++    }
++  }
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc b/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc
+index a000476..b000476
+--- a/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc
++++ b/third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.cc
+@@ -24,4 +24,6 @@
+ #include "third_party/blink/renderer/modules/webaudio/biquad_dsp_kernel.h"
+ #include "third_party/blink/renderer/modules/webaudio/biquad_processor.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -148,3 +150,25 @@ void BiquadDSPKernel::GetFrequencyResponse(int n_frequencies,
+   biquad_copy.GetFrequencyResponse(n_frequencies, frequency_hz, mag_response,
+                                    phase_response);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Flush subnormal response bins and quantize magnitude/phase values to
++      // deterministic 1e-6 steps under active Prism profiles.
++      constexpr float kResponseQuantum = 1e-6f;
++      constexpr float kSubnormalFloor = 1e-30f;
++      for (int i = 0; i < n_frequencies; ++i) {
++        if (mag_response) {
++          float m = std::fabs(mag_response[i]) < kSubnormalFloor
++                        ? 0.0f
++                        : mag_response[i];
++          mag_response[i] = std::nearbyintf(m / kResponseQuantum) * kResponseQuantum;
++        }
++        if (phase_response) {
++          float p = std::fabs(phase_response[i]) < kSubnormalFloor
++                        ? 0.0f
++                        : phase_response[i];
++          phase_response[i] = std::nearbyintf(p / kResponseQuantum) * kResponseQuantum;
++        }
++      }
++    }
++  }
+ }

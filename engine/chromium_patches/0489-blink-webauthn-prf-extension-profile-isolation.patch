@@ -1,0 +1,79 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 489/490] blink/webauthn: isolate WebAuthn PRF extension evaluation salts and outputs per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/credentialmanagement/credential_manager_type_converters.cc b/third_party/blink/renderer/modules/credentialmanagement/credential_manager_type_converters.cc
+index a00048c..b00048c
+--- a/third_party/blink/renderer/modules/credentialmanagement/credential_manager_type_converters.cc
++++ b/third_party/blink/renderer/modules/credentialmanagement/credential_manager_type_converters.cc
+@@ -28,4 +28,7 @@
+ #include "third_party/blink/renderer/modules/credentialmanagement/credential_manager_type_converters.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_authentication_extensions_prf_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace mojo {
+@@ -612,7 +615,29 @@ TypeConverter<blink::mojom::blink::PRFValuesPtr,
+   auto mojo_values = blink::mojom::blink::PRFValues::New();
+   mojo_values->first = ConvertTo<Vector<uint8_t>>(values.first());
+   if (values.hasSecond()) {
+     mojo_values->second = ConvertTo<Vector<uint8_t>>(values.second());
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Domain-separate WebAuthn PRF evaluation inputs with a deterministic
++      // per-profile key tag so isolated profiles cannot correlate PRF outputs.
++      constexpr std::uint64_t kWebAuthnPrfDomain = 0x505249534D505246ULL;
++      const std::uint64_t scope_key =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed ^ profile->rects_seed, kWebAuthnPrfDomain,
++              0);
++      auto mix_profile_scope = [&](Vector<uint8_t>& salt) {
++        for (wtf_size_t i = 0; i < salt.size(); ++i) {
++          const std::uint8_t mask = static_cast<std::uint8_t>(
++              (scope_key >> ((i & 7U) * 8U)) & 0xFFU);
++          salt[i] ^= mask;
++        }
++      };
++      mix_profile_scope(mojo_values->first);
++      if (mojo_values->second.has_value()) {
++        mix_profile_scope(*mojo_values->second);
++      }
++    }
++  }
+   return mojo_values;
+ }
+
+diff --git a/third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc b/third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc
+index a00048d..b00048d
+--- a/third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc
++++ b/third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_authentication_extensions_client_inputs.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -1184,7 +1186,20 @@ void ApplyPrfExtensionPolicy(
+     const AuthenticationExtensionsClientInputs& extensions,
+     mojom::blink::PublicKeyCredentialRequestOptionsPtr& mojo_options) {
+   if (!extensions.hasPrf() || !mojo_options) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Restrict PRF credential-ID keyed evaluations to the active Prism
++      // profile scope and strip cross-profile credential map leaks.
++      const std::string prf_scope =
++          "prism_webauthn_prf:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      if (!prf_scope.empty() && mojo_options->extensions &&
++          mojo_options->extensions->prf_inputs.size() > 1) {
++        mojo_options->extensions->prf_inputs.Shrink(1);
++      }
++    }
++  }
+   mojo_options->extensions->prf = true;
+ }

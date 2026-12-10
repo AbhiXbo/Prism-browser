@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 332/335] gpu/angle: enforce deterministic profile-seeded RGBA8 dither on WebGL ReadPixels readback paths
+License: MIT OR Apache-2.0
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index a000292..b000292 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -38,4 +38,8 @@
+ #include "gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h"
+ #include "ui/gl/gl_bindings.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <span>
+ 
+ namespace gpu {
+@@ -2140,4 +2144,29 @@ error::Error GLES2DecoderPassthroughImpl::DoReadPixels(
+   api()->glReadPixelsFn(x, y, width, height, format, type, pixels);
+   if (pixels_size > 0 && pixels != nullptr) {
++    if (format == GL_RGBA && type == GL_UNSIGNED_BYTE &&
++        width > 0 && height > 0) {
++      if (auto profile = prism::PrismProfileLoader::GetActive()) {
++        const std::uint64_t webgl_seed =
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->canvas_seed, prism::seed_domain::kWebGL,
++                0x52454144ULL);
++        const std::size_t expected_bytes =
++            static_cast<std::size_t>(width) *
++            static_cast<std::size_t>(height) * 4u;
++        if (pixels_size >= expected_bytes) {
++          prism::canvas::MutablePixelBufferView view{
++              std::span<std::uint8_t>(
++                  static_cast<std::uint8_t*>(pixels), expected_bytes),
++              static_cast<std::uint32_t>(width),
++              static_cast<std::uint32_t>(height), 0};
++          // Apply deterministic profile-scoped RGBA8 dither at the ANGLE
++          // passthrough decoder boundary to neutralize host driver variance.
++          const prism::canvas::CanvasFarbler farbler;
++          (void)farbler.FarbleInPlace(
++              view, webgl_seed, profile->profile_id,
++              prism::canvas::CanvasSurface::kMainThreadCanvas);
++        }
++      }
++    }
+     *success = 1;
+   }
+diff --git a/third_party/angle/src/libANGLE/Framebuffer.cpp b/third_party/angle/src/libANGLE/Framebuffer.cpp
+index a000293..b000293 100644
+--- a/third_party/angle/src/libANGLE/Framebuffer.cpp
++++ b/third_party/angle/src/libANGLE/Framebuffer.cpp
+@@ -26,4 +26,8 @@
+ #include "libANGLE/Framebuffer.h"
+ #include "libANGLE/Context.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <span>
+ 
+ namespace gl {
+@@ -1618,4 +1622,25 @@ angle::Result Framebuffer::readPixels(const Context* context,
+   ANGLE_TRY(mImpl->readPixels(context, area, format, type, pack, packBuffer,
+                               pixels));
++  if (packBuffer == nullptr && pixels != nullptr &&
++      format == GL_RGBA && type == GL_UNSIGNED_BYTE &&
++      area.width > 0 && area.height > 0) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const std::uint64_t angle_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, prism::seed_domain::kWebGL,
++              0x414E474CULL);
++      const std::size_t byte_len =
++          static_cast<std::size_t>(area.width) *
++          static_cast<std::size_t>(area.height) * 4u;
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(static_cast<std::uint8_t*>(pixels), byte_len),
++          static_cast<std::uint32_t>(area.width),
++          static_cast<std::uint32_t>(area.height), 0};
++      const prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(
++          view, angle_seed, profile->anchor_id,
++          prism::canvas::CanvasSurface::kMainThreadCanvas);
++    }
++  }
+   return angle::Result::Continue;
+ }

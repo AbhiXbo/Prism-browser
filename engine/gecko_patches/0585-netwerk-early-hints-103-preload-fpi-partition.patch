@@ -1,0 +1,131 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 585/585] netwerk/protocol/http: enforce strict First-Party Isolation (FPI) partitioning on HTTP 103 Early Hints preload cache and DNS preconnect
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/EarlyHintRegistrar.cpp b/netwerk/protocol/http/EarlyHintRegistrar.cpp
+index 3000585..4000585
+--- a/netwerk/protocol/http/EarlyHintRegistrar.cpp
++++ b/netwerk/protocol/http/EarlyHintRegistrar.cpp
+@@ -20,4 +20,45 @@
+ #include "EarlyHintRegistrar.h"
+ #include "EarlyHintPreloader.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismEarlyHintsRegistrarFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool HasEarlyHintsFpiPartition(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty();
++}
++
++nsAutoCString BuildEarlyHintsFpiCacheKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttrs,
++    const nsACString& aPreloadKey) {
++  const std::string_view scope = !aProfile.profile_id.empty()
++                                     ? std::string_view(aProfile.profile_id)
++                                     : std::string_view(aProfile.anchor_id);
++  nsAutoCString key;
++  key.AssignLiteral("prism_eh103:");
++  key.Append(scope.data(), static_cast<uint32_t>(scope.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttrs.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttrs.mUserContextId);
++  key.Append('|');
++  key.Append(aPreloadKey);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -134,5 +175,15 @@ nsresult EarlyHintRegistrar::RegisterEarlyHint(
+     const nsACString& aKey,
+     const OriginAttributes& aOriginAttrs,
+     EarlyHintPreloader* aPreloader) {
++  nsAutoCString effectiveKey(aKey);
++  if (IsPrismEarlyHintsRegistrarFpiActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!HasEarlyHintsFpiPartition(aOriginAttrs)) {
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      effectiveKey =
++          BuildEarlyHintsFpiCacheKey(*profile, aOriginAttrs, aKey);
++    }
++  }
+-  return InsertPreloaderEntry(aKey, aPreloader);
++  return InsertPreloaderEntry(effectiveKey, aPreloader);
+ }
+@@ -186,4 +237,14 @@ already_AddRefed<EarlyHintPreloader> EarlyHintRegistrar::LinkResponse(
+     const nsACString& aKey,
+     const OriginAttributes& aOriginAttrs) {
++  nsAutoCString lookupKey(aKey);
++  if (IsPrismEarlyHintsRegistrarFpiActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!HasEarlyHintsFpiPartition(aOriginAttrs)) {
++        return nullptr;
++      }
++      lookupKey =
++          BuildEarlyHintsFpiCacheKey(*profile, aOriginAttrs, aKey);
++    }
++  }
+-  return TakePreloaderEntry(aKey);
++  return TakePreloaderEntry(lookupKey);
+ }
+diff --git a/netwerk/protocol/http/EarlyHintPreconnect.cpp b/netwerk/protocol/http/EarlyHintPreconnect.cpp
+index 3000685..4000685
+--- a/netwerk/protocol/http/EarlyHintPreconnect.cpp
++++ b/netwerk/protocol/http/EarlyHintPreconnect.cpp
+@@ -18,4 +18,23 @@
+ #include "EarlyHintPreconnect.h"
+ #include "nsIOService.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismEarlyHintsPreconnectFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool HasPreconnectFpiPartition(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -94,5 +113,13 @@ nsresult EarlyHintPreconnect::MaybePreconnect(
+     nsIURI* aURI,
+     const OriginAttributes& aOriginAttrs,
+     bool aAnonymous) {
++  bool effectiveAnonymous = aAnonymous;
++  if (IsPrismEarlyHintsPreconnectFpiActive()) {
++    if (!HasPreconnectFpiPartition(aOriginAttrs)) {
++      return NS_OK;
++    }
++    effectiveAnonymous = true;
++  }
+-  return SpeculativeConnectWithOriginAttributes(aURI, aOriginAttrs, aAnonymous);
++  return SpeculativeConnectWithOriginAttributes(aURI, aOriginAttrs,
++                                                effectiveAnonymous);
+ }

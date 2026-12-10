@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 482/485] blink/webgl: clamp WebGL2 sampler and texture anisotropy parameters to active profile anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index a000483..b000483
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_sampler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -4218,6 +4221,28 @@ void WebGL2RenderingContextBase::SamplerParameter(WebGLSampler* sampler,
+                                                   GLfloat paramf,
+                                                   GLint parami,
+                                                   bool is_float) {
++  if (pname == GL_TEXTURE_MAX_ANISOTROPY_EXT) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      // Clamp WebGL2 sampler anisotropy writes to the active profile's
++      // mobile/desktop ceiling before reaching the command buffer so discrete
++      // host GPUs do not accept higher anisotropy levels than the profile tier.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const GLfloat anchored_max = is_mobile ? 4.0f : 16.0f;
++      const GLfloat requested =
++          is_float ? paramf : static_cast<GLfloat>(parami);
++      if (!std::isfinite(requested) || requested < 1.0f) {
++        SynthesizeGLError(GL_INVALID_VALUE,
++                          is_float ? "samplerParameterf" : "samplerParameteri",
++                          "anisotropy parameter must be >= 1.0");
++        return;
++      }
++      const GLfloat clamped = std::clamp(requested, 1.0f, anchored_max);
++      paramf = clamped;
++      parami = static_cast<GLint>(clamped);
++    }
++  }
+   if (isContextLost() ||
+       !ValidateWebGLObject("samplerParameter", sampler)) {
+     return;
+@@ -4262,6 +4287,18 @@ ScriptValue WebGL2RenderingContextBase::getSamplerParameter(
+   switch (pname) {
+     case GL_TEXTURE_MAX_ANISOTROPY_EXT: {
+       GLfloat value = 1.0f;
+       ContextGL()->GetSamplerParameterfv(sampler->Object(), pname, &value);
++      if (auto profile = prism::PrismProfileLoader::GetActive()) {
++        // Keep readback of GL_TEXTURE_MAX_ANISOTROPY_EXT on WebGLSampler
++        // objects strictly within the active profile's anchored ceiling.
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        const GLfloat anchored_max = is_mobile ? 4.0f : 16.0f;
++        if (!std::isfinite(value) || value < 1.0f) {
++          value = 1.0f;
++        }
++        value = std::min(value, anchored_max);
++      }
+       return WebGLAny(script_state, value);
+     }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index a000484..b000484
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -42,4 +42,7 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/ext_texture_filter_anisotropic.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -6412,6 +6415,27 @@ void WebGLRenderingContextBase::TexParameter(GLenum target,
+                                              GLfloat paramf,
+                                              GLint parami,
+                                              bool is_float) {
++  if (pname == GL_TEXTURE_MAX_ANISOTROPY_EXT) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      // Match texture-level texParameterf/i anisotropy clamping with WebGL2
++      // sampler anisotropy ceilings so both binding paths stay coherent.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const GLfloat anchored_max = is_mobile ? 4.0f : 16.0f;
++      const GLfloat requested =
++          is_float ? paramf : static_cast<GLfloat>(parami);
++      if (!std::isfinite(requested) || requested < 1.0f) {
++        SynthesizeGLError(GL_INVALID_VALUE,
++                          is_float ? "texParameterf" : "texParameteri",
++                          "anisotropy parameter must be >= 1.0");
++        return;
++      }
++      const GLfloat clamped = std::clamp(requested, 1.0f, anchored_max);
++      paramf = clamped;
++      parami = static_cast<GLint>(clamped);
++    }
++  }
+   if (isContextLost()) {
+     return;
+   }

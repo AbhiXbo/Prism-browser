@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 95/100] dom/media/webrtc: isolate WebRTC ICE candidate ephemeral port range per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/transport/nricectx.cpp b/dom/media/webrtc/transport/nricectx.cpp
+index 3000095..4000095 100644
+--- a/dom/media/webrtc/transport/nricectx.cpp
++++ b/dom/media/webrtc/transport/nricectx.cpp
+@@ -34,4 +34,30 @@
+ #include "nricectx.h"
+ #include "nsNetUtil.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint16_t kPrismEphemeralBase = 49152;
++constexpr uint16_t kPrismEphemeralSliceWidth = 512;
++constexpr uint16_t kPrismEphemeralSliceCount = 32;
++
++void ComputePrismIcePortRange(const prism::PrismRuntimeProfile& aProfile,
++                              uint16_t* aMinPort, uint16_t* aMaxPort) {
++  uint64_t hash = aProfile.canvas_seed != 0 ? aProfile.canvas_seed
++                                            : 0x505249534D393500ULL;
++  for (const unsigned char ch : aProfile.profile_id) {
++    hash ^= static_cast<uint64_t>(ch);
++    hash *= 1099511628211ULL;
++  }
++  const uint16_t slice =
++      static_cast<uint16_t>(hash % kPrismEphemeralSliceCount);
++  *aMinPort = static_cast<uint16_t>(kPrismEphemeralBase +
++                                    slice * kPrismEphemeralSliceWidth);
++  *aMaxPort = static_cast<uint16_t>(*aMinPort + kPrismEphemeralSliceWidth - 1);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -428,5 +454,12 @@ nsresult NrIceCtx::SetPortRange(uint16_t aMinPort, uint16_t aMaxPort) {
+   if (!mCtx) {
+     return NS_ERROR_NOT_INITIALIZED;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    uint16_t isolatedMin = 0;
++    uint16_t isolatedMax = 0;
++    ComputePrismIcePortRange(*profile, &isolatedMin, &isolatedMax);
++    aMinPort = isolatedMin;
++    aMaxPort = isolatedMax;
++  }
+   return ApplyIcePortRangeInternal(aMinPort, aMaxPort);
+ }
+diff --git a/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp b/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp
+index 3000195..4000195 100644
+--- a/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp
++++ b/dom/media/webrtc/jsapi/PeerConnectionMedia.cpp
+@@ -26,4 +26,6 @@
+ #include "PeerConnectionMedia.h"
+ #include "transport/nricectx.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -364,5 +366,17 @@ nsresult PeerConnectionMedia::InitIceCtx() {
+   if (!mIceCtx) {
+     return NS_ERROR_FAILURE;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    uint64_t hash = profile->canvas_seed != 0 ? profile->canvas_seed
++                                              : 0x505249534D393500ULL;
++    for (const unsigned char ch : profile->profile_id) {
++      hash ^= static_cast<uint64_t>(ch);
++      hash *= 1099511628211ULL;
++    }
++    const uint16_t minPort =
++        static_cast<uint16_t>(49152 + (hash % 32) * 512);
++    const uint16_t maxPort = static_cast<uint16_t>(minPort + 511);
++    (void)mIceCtx->SetPortRange(minPort, maxPort);
++  }
+   return InitIceCtxInternal();
+ }

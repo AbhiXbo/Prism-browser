@@ -1,0 +1,107 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 811/815] dom/media/webaudio/blink: enforce deterministic ConvolverNode stage FFT normalization and input denormal flush under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webaudio/blink/ReverbConvolverStage.cpp b/dom/media/webaudio/blink/ReverbConvolverStage.cpp
+index 3000811..4000811
+--- a/dom/media/webaudio/blink/ReverbConvolverStage.cpp
++++ b/dom/media/webaudio/blink/ReverbConvolverStage.cpp
+@@ -24,4 +24,40 @@
+ #include "ReverbConvolverStage.h"
+ #include "ReverbAccumulationBuffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstddef>
++#include <vector>
++
++namespace {
++
++constexpr float kPrismConvolverDenormalFloor = 1.0e-20f;
++constexpr double kPrismStageScaleGrid = 16777216.0;
++
++[[nodiscard]] bool IsPrismConvolverStageDeterministic() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] float CanonicalizePrismImpulseSample(float aSample) noexcept {
++  if (!std::isfinite(aSample) || std::fabs(aSample) < kPrismConvolverDenormalFloor) {
++    return 0.0f;
++  }
++  const double quantized =
++      std::nearbyint(static_cast<double>(aSample) * kPrismStageScaleGrid) /
++      kPrismStageScaleGrid;
++  return static_cast<float>(quantized);
++}
++
++void NormalizePrismStageImpulse(const float* aInput, size_t aLength,
++                                std::vector<float>& aOut) {
++  aOut.resize(aLength);
++  for (size_t i = 0; i < aLength; ++i) {
++    aOut[i] = CanonicalizePrismImpulseSample(aInput[i]);
++  }
++}
++
++}  // namespace
+ 
+ namespace WebCore {
+@@ -76,5 +112,14 @@ ReverbConvolverStage::ReverbConvolverStage(
+   if (aDirectMode) {
+     mDirectKernel = MakeUnique<AlignedAudioFloatArray>(aStageLength);
++    if (IsPrismConvolverStageDeterministic() && aImpulseResponse && aStageLength > 0) {
++      std::vector<float> canonicalKernel;
++      NormalizePrismStageImpulse(aImpulseResponse + aStageOffset, aStageLength,
++                                 canonicalKernel);
++      PodCopy(mDirectKernel->Data(), canonicalKernel.data(), aStageLength);
++    } else {
++      PodCopy(mDirectKernel->Data(), aImpulseResponse + aStageOffset, aStageLength);
++    }
++    return;
+   }
+   mFFTKernel = MakeUnique<FFTBlock>(aFFTSize);
+   mFFTKernel->PerformPaddedFFT(aImpulseResponse + aStageOffset, aStageLength);
+diff --git a/dom/media/webaudio/blink/ReverbInputBuffer.cpp b/dom/media/webaudio/blink/ReverbInputBuffer.cpp
+index 3000811..4000811
+--- a/dom/media/webaudio/blink/ReverbInputBuffer.cpp
++++ b/dom/media/webaudio/blink/ReverbInputBuffer.cpp
+@@ -18,4 +18,28 @@
+ #include "ReverbInputBuffer.h"
+ #include "mozilla/PodOperations.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstddef>
++
++namespace {
++
++constexpr float kPrismInputDenormalFloor = 1.0e-20f;
++
++[[nodiscard]] bool IsPrismConvolverInputGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void FlushPrismDenormalsInPlace(float* aDest, size_t aCount) noexcept {
++  for (size_t i = 0; i < aCount; ++i) {
++    if (!std::isfinite(aDest[i]) || std::fabs(aDest[i]) < kPrismInputDenormalFloor) {
++      aDest[i] = 0.0f;
++    }
++  }
++}
++
++}  // namespace
+ 
+ namespace WebCore {
+@@ -42,5 +66,8 @@ void ReverbInputBuffer::Write(const float* aSourceP, size_t aNumberOfFrames) {
+   float* writePointer = mBuffer.Elements() + mWriteIndex;
+   PodCopy(writePointer, aSourceP, aNumberOfFrames);
++  if (IsPrismConvolverInputGuardActive()) {
++    FlushPrismDenormalsInPlace(writePointer, aNumberOfFrames);
++  }
+   mWriteIndex += aNumberOfFrames;
+   if (mWriteIndex >= mBuffer.Length()) {
+     mWriteIndex = 0;

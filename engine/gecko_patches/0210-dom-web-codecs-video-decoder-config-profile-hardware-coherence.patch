@@ -1,0 +1,138 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 210/210] dom/media/webcodecs: enforce VideoDecoder config profile hardware coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webcodecs/VideoDecoder.cpp b/dom/media/webcodecs/VideoDecoder.cpp
+index 3000210..4000210
+--- a/dom/media/webcodecs/VideoDecoder.cpp
++++ b/dom/media/webcodecs/VideoDecoder.cpp
+@@ -28,4 +28,53 @@
+ #include "mozilla/dom/VideoDecoder.h"
+ #include "mozilla/dom/VideoDecoderBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++bool IsPrismWebCodecsVideoDecodeSupported(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aCodec,
++    uint32_t aCodedWidth,
++    uint32_t aCodedHeight,
++    mozilla::dom::HardwareAcceleration aHardwareAccel) noexcept {
++  if (aCodec.empty()) {
++    return false;
++  }
++  const bool isMobile =
++      aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++      aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const bool isHighTierDesktop =
++      !isMobile && aProfile.cpu_cores >= 8u && aProfile.device_memory_gb >= 8.0;
++  const uint32_t maxWidth = isHighTierDesktop ? 4096u : 1920u;
++  const uint32_t maxHeight = isHighTierDesktop ? 2160u : 1080u;
++  if (aCodedWidth > maxWidth || aCodedHeight > maxHeight) {
++    return false;
++  }
++  const bool isAvc = aCodec.starts_with("avc1.");
++  const bool isVp8 = (aCodec == "vp8");
++  const bool isVp9 = aCodec.starts_with("vp09.");
++  const bool isAv1 = aCodec.starts_with("av01.");
++  if (!isAvc && !isVp8 && !isVp9 && !isAv1) {
++    return false;
++  }
++  if (aHardwareAccel == mozilla::dom::HardwareAcceleration::Prefer_hardware) {
++    if (isAv1) {
++      return isHighTierDesktop;
++    }
++    if (isVp9) {
++      return isHighTierDesktop || !isMobile;
++    }
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -312,6 +361,22 @@ already_AddRefed<Promise> VideoDecoder::IsConfigSupported(
+     const GlobalObject& aGlobal, const VideoDecoderConfig& aConfig,
+     ErrorResult& aRv) {
+   RefPtr<Promise> promise = CreatePromise(aGlobal, aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    NS_ConvertUTF16toUTF8 utf8Codec(aConfig.mCodec);
++    const uint32_t width =
++        aConfig.mCodedWidth.WasPassed() ? aConfig.mCodedWidth.Value() : 0u;
++    const uint32_t height =
++        aConfig.mCodedHeight.WasPassed() ? aConfig.mCodedHeight.Value() : 0u;
++    const bool supported = IsPrismWebCodecsVideoDecodeSupported(
++        *profile, std::string_view(utf8Codec.get(), utf8Codec.Length()),
++        width, height, aConfig.mHardwareAcceleration);
++    VideoDecoderSupport support;
++    support.mSupported.Construct(supported);
++    support.mConfig.Construct(aConfig);
++    promise->MaybeResolve(support);
++    return promise.forget();
++  }
+   return IsConfigSupportedInternal(aGlobal, aConfig, promise.forget(), aRv);
+ }
+diff --git a/dom/media/webcodecs/VideoEncoder.cpp b/dom/media/webcodecs/VideoEncoder.cpp
+index 3000310..4000310
+--- a/dom/media/webcodecs/VideoEncoder.cpp
++++ b/dom/media/webcodecs/VideoEncoder.cpp
+@@ -26,4 +26,28 @@
+ #include "mozilla/dom/VideoEncoder.h"
+ #include "mozilla/dom/VideoEncoderBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++bool IsPrismWebCodecsVideoEncodeSupported(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aCodec,
++    uint32_t aWidth,
++    uint32_t aHeight) noexcept {
++  const bool isMobile =
++      aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++      aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const bool isHighTierDesktop =
++      !isMobile && aProfile.cpu_cores >= 8u && aProfile.device_memory_gb >= 8.0;
++  const uint32_t maxWidth = isHighTierDesktop ? 3840u : 1920u;
++  const uint32_t maxHeight = isHighTierDesktop ? 2160u : 1080u;
++  if (aWidth == 0u || aHeight == 0u || aWidth > maxWidth || aHeight > maxHeight) {
++    return false;
++  }
++  return aCodec.starts_with("avc1.") || aCodec == "vp8" ||
++         aCodec.starts_with("vp09.") ||
++         (isHighTierDesktop && aCodec.starts_with("av01."));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -284,6 +308,19 @@ already_AddRefed<Promise> VideoEncoder::IsConfigSupported(
+     const GlobalObject& aGlobal, const VideoEncoderConfig& aConfig,
+     ErrorResult& aRv) {
+   RefPtr<Promise> promise = CreatePromise(aGlobal, aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    NS_ConvertUTF16toUTF8 utf8Codec(aConfig.mCodec);
++    const bool supported = IsPrismWebCodecsVideoEncodeSupported(
++        *profile, std::string_view(utf8Codec.get(), utf8Codec.Length()),
++        aConfig.mWidth, aConfig.mHeight);
++    VideoEncoderSupport support;
++    support.mSupported.Construct(supported);
++    support.mConfig.Construct(aConfig);
++    promise->MaybeResolve(support);
++    return promise.forget();
++  }
+   return IsConfigSupportedInternal(aGlobal, aConfig, promise.forget(), aRv);
+ }

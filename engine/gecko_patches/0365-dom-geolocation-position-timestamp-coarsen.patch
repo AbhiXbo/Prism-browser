@@ -1,0 +1,72 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 365/365] dom/geolocation: coarsen GeolocationPosition timestamp and accuracy floor to prevent high-resolution clock correlation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/geolocation/GeolocationPosition.cpp b/dom/geolocation/GeolocationPosition.cpp
+index 3000365..4000365
+--- a/dom/geolocation/GeolocationPosition.cpp
++++ b/dom/geolocation/GeolocationPosition.cpp
+@@ -16,4 +16,23 @@
+ #include "GeolocationPosition.h"
+ #include "nsGeoPosition.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++DOMTimeStamp CoarsenPrismGeoTimestampMs(
++    DOMTimeStamp aRawTimestampMs,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile =
++      (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++       aProfile.os_family_enum == prism::OsFamily::kIOS);
++  const uint64_t bucketMs = isMobile ? 1000ULL : 2000ULL;
++  if (aRawTimestampMs == 0ULL) {
++    return 0ULL;
++  }
++  return (aRawTimestampMs / bucketMs) * bucketMs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -114,5 +133,10 @@ DOMTimeStamp GeolocationPosition::Timestamp() const {
+   if (!mCoords) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return CoarsenPrismGeoTimestampMs(mTimestamp, *profile);
++    }
++  }
+   return mTimestamp;
+ }
+diff --git a/dom/geolocation/GeolocationCoordinates.cpp b/dom/geolocation/GeolocationCoordinates.cpp
+index 3000465..4000465
+--- a/dom/geolocation/GeolocationCoordinates.cpp
++++ b/dom/geolocation/GeolocationCoordinates.cpp
+@@ -18,4 +18,7 @@
+ #include "GeolocationCoordinates.h"
+ #include "nsGeoPosition.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace mozilla::dom {
+@@ -72,5 +75,15 @@ double GeolocationCoordinates::Accuracy() const {
+   if (!std::isfinite(mAccuracy) || mAccuracy < 0.0) {
+     return 100.0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool isMobile =
++          (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS);
++      const double minAccuracyMeters = isMobile ? 50.0 : 100.0;
++      const double quantized = std::ceil(mAccuracy / 25.0) * 25.0;
++      return std::max(quantized, minAccuracyMeters);
++    }
++  }
+   return mAccuracy;
+ }

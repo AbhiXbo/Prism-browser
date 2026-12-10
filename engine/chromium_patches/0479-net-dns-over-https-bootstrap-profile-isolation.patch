@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 479/480] net/dns: isolate DoH bootstrap URL resolution and ResolveContext DoH server state per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/dns/dns_http_attempt.cc b/net/dns/dns_http_attempt.cc
+index a000487..b000487
+--- a/net/dns/dns_http_attempt.cc
++++ b/net/dns/dns_http_attempt.cc
+@@ -18,4 +18,7 @@
+ #include "net/dns/dns_http_attempt.h"
+ #include "net/url_request/url_request_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -104,6 +107,31 @@ int DnsHTTPAttempt::Start(CompletionOnceCallback callback) {
+   DCHECK_EQ(STATE_NONE, next_state_);
+   callback_ = std::move(callback);
+   start_time_ = base::TimeTicks::Now();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_doh_attempt_mu;
++      static std::string g_last_doh_profile_scope;
++      const std::string active_scope =
++          "prism_doh_bootstrap:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_doh_attempt_mu);
++        if (!g_last_doh_profile_scope.empty() &&
++            g_last_doh_profile_scope != active_scope) {
++          profile_switched = true;
++        }
++        g_last_doh_profile_scope = active_scope;
++      }
++      // Abort direct DoH bootstrap attempts when SOCKS5 remote DNS is mandated
++      // for the active Prism profile or when a stale attempt crosses profiles.
++      if (profile_switched ||
++          (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns)) {
++        net_log_.AddEvent(NetLogEventType::DNS_OVER_HTTPS_ATTEMPT_ABORTED);
++        return ERR_NAME_NOT_RESOLVED;
++      }
++    }
++  }
+   next_state_ = STATE_REQUEST_COMPLETE;
+   request_->Start();
+   return ERR_IO_PENDING;
+diff --git a/net/dns/resolve_context.cc b/net/dns/resolve_context.cc
+index a000488..b000488
+--- a/net/dns/resolve_context.cc
++++ b/net/dns/resolve_context.cc
+@@ -16,4 +16,7 @@
+ #include "net/dns/resolve_context.h"
+ #include "net/dns/dns_session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -214,6 +217,29 @@ bool ResolveContext::GetDohServerAvailability(size_t doh_server_index,
+   if (!IsCurrentSession(session)) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_resolve_ctx_doh_mu;
++      static std::string g_last_resolve_ctx_scope;
++      const std::string active_scope =
++          "prism_doh_ctx:" + profile->profile_id + "|" + profile->anchor_id;
++      bool scope_mismatch = false;
++      {
++        std::lock_guard<std::mutex> lock(g_resolve_ctx_doh_mu);
++        if (!g_last_resolve_ctx_scope.empty() &&
++            g_last_resolve_ctx_scope != active_scope) {
++          scope_mismatch = true;
++        }
++        g_last_resolve_ctx_scope = active_scope;
++      }
++      // Treat DoH bootstrap probe availability as unavailable across Prism
++      // profile switches or when remote SOCKS5 DNS supersedes local DoH.
++      if (scope_mismatch ||
++          (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns)) {
++        return false;
++      }
++    }
++  }
+   const ServerStats* stats =
+       GetDohServerStats(doh_server_index, session);
+   if (!stats) {

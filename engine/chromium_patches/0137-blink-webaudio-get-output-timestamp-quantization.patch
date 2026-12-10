@@ -1,0 +1,65 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 137/140] blink/webaudio: quantize AudioContext.getOutputTimestamp deterministically to profile audio rate
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_context.cc b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+index a000105..b000105 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+@@ -46,4 +46,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/audio_context.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_timestamp.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -462,5 +465,38 @@ AudioTimestamp* AudioContext::getOutputTimestamp(
+   DCHECK(IsMainThread());
+   AudioTimestamp* result = AudioTimestamp::Create();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    constexpr double kRenderQuantumFrames = 128.0;
++    const double nominal_rate =
++        (sampleRate() > 0.0f) ? static_cast<double>(sampleRate())
++        : (profile->os_family_enum == prism::OsFamily::kMacOS) ? 44100.0
++                                                               : 48000.0;
++    const double quantum_sec = kRenderQuantumFrames / nominal_rate;
++    const double quantum_ms = quantum_sec * 1000.0;
++    const AudioIOPosition position = OutputPosition();
++    const double raw_ctx_time = std::max(0.0, position.position);
++    const double quantized_ctx_time =
++        std::floor(raw_ctx_time / quantum_sec) * quantum_sec;
++    const double monotonic_ctx_time =
++        std::max(prism_last_output_context_time_, quantized_ctx_time);
++    prism_last_output_context_time_ = monotonic_ctx_time;
++
++    const std::uint64_t ts_seed =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->audio_seed, prism::seed_domain::kWebAudio, 0x4F555454ULL);
++    const double phase_offset_ms =
++        static_cast<double>(ts_seed % 50u) * 0.001;
++    const double raw_perf_ms = std::max(
++        0.0, (position.timestamp - base::TimeTicks()).InMillisecondsF());
++    const double quantized_perf_ms =
++        (std::floor(raw_perf_ms / quantum_ms) * quantum_ms) + phase_offset_ms;
++    const double monotonic_perf_ms =
++        std::max(prism_last_output_perf_time_, quantized_perf_ms);
++    prism_last_output_perf_time_ = monotonic_perf_ms;
++
++    result->setContextTime(monotonic_ctx_time);
++    result->setPerformanceTime(monotonic_perf_ms);
++    return result;
++  }
+   AudioIOPosition position = OutputPosition();
+   result->setContextTime(position.position);
+   return result;
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_context.h b/third_party/blink/renderer/modules/webaudio/audio_context.h
+index a000106..b000106 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.h
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.h
+@@ -286,3 +286,5 @@ class MODULES_EXPORT AudioContext : public BaseAudioContext {
+   double base_latency_ = 0.0;
+   double output_latency_ = 0.0;
++  double prism_last_output_context_time_ = 0.0;
++  double prism_last_output_perf_time_ = 0.0;
+ };

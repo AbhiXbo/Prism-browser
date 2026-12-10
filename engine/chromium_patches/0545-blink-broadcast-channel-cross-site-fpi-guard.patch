@@ -1,0 +1,97 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 545/545] blink/broadcastchannel+content: block cross-site iframe BroadcastChannel leakage across FPI and Prism profile boundaries
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc b/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc
+index a000549..b000549
+--- a/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc
++++ b/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -42,5 +45,34 @@ BroadcastChannel* BroadcastChannel::Create(ExecutionContext* execution_context,
+                                            const String& name,
+                                            ExceptionState& exception_state) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const SecurityOrigin* origin =
++          execution_context ? execution_context->GetSecurityOrigin() : nullptr;
++      if (!execution_context || !origin || origin->IsOpaque()) {
++        exception_state.ThrowSecurityError(
++            "BroadcastChannel is blocked in opaque origins under Prism FPI.");
++        return nullptr;
++      }
++      // Block cross-site third-party iframe BroadcastChannel creation so
++      // embedded frames cannot establish cross-site coordination channels.
++      if (auto* window = DynamicTo<LocalDOMWindow>(execution_context)) {
++        const bool is_subframe =
++            window->GetFrame() && !window->GetFrame()->IsMainFrame();
++        if (is_subframe &&
++            !execution_context->GetStorageKey().IsFirstPartyContext()) {
++          exception_state.ThrowSecurityError(
++              "BroadcastChannel is blocked in cross-site iframes under Prism FPI.");
++          return nullptr;
++        }
++      }
++      // Namespace channel name by active Prism profile and anchor boundary.
++      const std::string scoped_prefix =
++          "prism_bc:" + profile->profile_id + ":" + profile->anchor_id + ":";
++      const String scoped_name = String::FromUTF8(scoped_prefix) + name;
++      return MakeGarbageCollected<BroadcastChannel>(execution_context,
++                                                    scoped_name);
++    }
++  }
+   if (execution_context->GetSecurityOrigin()->IsOpaque()) {
+     exception_state.ThrowSecurityError(
+         "Can't create BroadcastChannel in an opaque origin.");
+
+diff --git a/content/browser/broadcast_channel/broadcast_channel_service.cc b/content/browser/broadcast_channel/broadcast_channel_service.cc
+index a00054a..b00054a
+--- a/content/browser/broadcast_channel/broadcast_channel_service.cc
++++ b/content/browser/broadcast_channel/broadcast_channel_service.cc
+@@ -16,4 +16,7 @@
+ #include "content/browser/broadcast_channel/broadcast_channel_service.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace content {
+@@ -28,5 +31,31 @@ void BroadcastChannelService::AddAssociatedReceiver(
+     const blink::StorageKey& storage_key,
+     mojo::PendingAssociatedReceiver<blink::mojom::BroadcastChannelProvider>
+         receiver) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_bc_service_mu;
++      static std::string g_last_bc_service_scope;
++      const std::string current_scope =
++          "prism_bc_svc:" + profile->profile_id + "|" + profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_bc_service_mu);
++        if (!g_last_bc_service_scope.empty() &&
++            g_last_bc_service_scope != current_scope) {
++          profile_switched = true;
++        }
++        g_last_bc_service_scope = current_scope;
++      }
++      if (profile_switched) {
++        connections_.clear();
++      }
++      // Reject opaque or cross-site third-party StorageKey bindings at the
++      // browser service boundary to enforce strict FPI BroadcastChannel guards.
++      if (storage_key.origin().opaque() ||
++          !storage_key.IsFirstPartyContext()) {
++        return;
++      }
++    }
++  }
+   receivers_.Add(this, std::move(receiver), storage_key);
+ }

@@ -1,0 +1,121 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 633/635] js/src/wasm + js/src/gc: clamp WebAssembly GC struct.new/array.new allocation and GC pause timing under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/wasm/WasmGcObject.cpp b/js/src/wasm/WasmGcObject.cpp
+index 3000633..4000633
+--- a/js/src/wasm/WasmGcObject.cpp
++++ b/js/src/wasm/WasmGcObject.cpp
+@@ -22,4 +22,42 @@
+ #include "wasm/WasmGcObject.h"
+ #include "gc/Allocator.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismWasmGcAllocDefaultStepMs = 1.0;
++constexpr double kPrismWasmGcAllocRfpStepMs = 2.0;
++constexpr uint32_t kPrismWasmGcAllocStrideBytes = 64u;
++
++[[nodiscard]] bool IsPrismWasmGcTimingClampActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismWasmGcAllocTimestampMs(
++    double aRawMs, bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double step = aRfpEnabled ? kPrismWasmGcAllocRfpStepMs
++                                  : kPrismWasmGcAllocDefaultStepMs;
++  return std::floor(aRawMs / step) * step;
++}
++
++[[nodiscard]] uint32_t QuantizePrismWasmGcByteCount(uint32_t aBytes) noexcept {
++  if (aBytes == 0u) {
++    return 0u;
++  }
++  return ((aBytes + kPrismWasmGcAllocStrideBytes - 1u) /
++          kPrismWasmGcAllocStrideBytes) *
++         kPrismWasmGcAllocStrideBytes;
++}
++
++}  // namespace
+ 
+ using namespace js;
+@@ -218,4 +256,11 @@ WasmStructObject* WasmStructObject::createStructIL(
+     JSContext* cx, Handle<wasm::TypeDef*> typeDef, gc::Heap heap) {
+   WasmStructObject* obj = AllocateWasmStructIL(cx, typeDef, heap);
++  if (obj && IsPrismWasmGcTimingClampActive()) {
++    const bool rfp = cx->shouldResistFingerprinting();
++    const double clampedMs = CoarsenPrismWasmGcAllocTimestampMs(
++        cx->lastWasmGcAllocationTimestampMs(), rfp);
++    cx->recordCoarsenedWasmGcAllocTelemetry(
++        clampedMs, QuantizePrismWasmGcByteCount(typeDef->structType().size_));
++  }
+   return obj;
+ }
+@@ -342,5 +387,13 @@ WasmArrayObject* WasmArrayObject::createArray(
+     JSContext* cx, Handle<wasm::TypeDef*> typeDef, uint32_t numElements,
+     gc::Heap heap) {
+   WasmArrayObject* obj = AllocateWasmArray(cx, typeDef, numElements, heap);
++  if (obj && IsPrismWasmGcTimingClampActive()) {
++    const bool rfp = cx->shouldResistFingerprinting();
++    const double clampedMs = CoarsenPrismWasmGcAllocTimestampMs(
++        cx->lastWasmGcAllocationTimestampMs(), rfp);
++    const uint32_t elemBytes = typeDef->arrayType().elementType_.size();
++    cx->recordCoarsenedWasmGcAllocTelemetry(
++        clampedMs, QuantizePrismWasmGcByteCount(numElements * elemBytes));
++  }
+   return obj;
+ }
+diff --git a/js/src/gc/Statistics.cpp b/js/src/gc/Statistics.cpp
+index 3000733..4000733
+--- a/js/src/gc/Statistics.cpp
++++ b/js/src/gc/Statistics.cpp
+@@ -28,4 +28,31 @@
+ #include "gc/Statistics.h"
+ #include "gc/GCInternals.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismWasmGcPauseRfpStepMs = 2.0;
++constexpr double kPrismWasmGcPauseMaxMs = 2000.0;
++
++[[nodiscard]] bool ShouldClampPrismWasmGcPause() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismGcPauseMs(double aRawPauseMs,
++                                           bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawPauseMs) || aRawPauseMs <= 0.0) {
++    return 0.0;
++  }
++  const double clamped = std::min(aRawPauseMs, kPrismWasmGcPauseMaxMs);
++  const double step = aRfpEnabled ? kPrismWasmGcPauseRfpStepMs : 1.0;
++  return std::floor(clamped / step) * step;
++}
++
++}  // namespace
+ 
+ using namespace js::gcstats;
+@@ -1124,3 +1151,6 @@ void Statistics::recordWasmGcSlicePause(double aPauseMs, bool aRfpEnabled) {
+   double effectivePauseMs = aPauseMs;
++  if (ShouldClampPrismWasmGcPause()) {
++    effectivePauseMs = CoarsenPrismGcPauseMs(aPauseMs, aRfpEnabled);
++  }
+   mLastWasmGcPauseMs = effectivePauseMs;
+ }

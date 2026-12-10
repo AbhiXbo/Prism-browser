@@ -1,0 +1,61 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 93/95] blink/canvas: enforce ImageData colorSpace and pixelFormat coherence across getImageData and createImageData per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/html/canvas/image_data.cc b/third_party/blink/renderer/core/html/canvas/image_data.cc
+index a0000ad..b0000ad 100644
+--- a/third_party/blink/renderer/core/html/canvas/image_data.cc
++++ b/third_party/blink/renderer/core/html/canvas/image_data.cc
+@@ -26,4 +26,5 @@
+ #include "third_party/blink/renderer/core/html/canvas/image_data.h"
+ #include "third_party/blink/renderer/platform/graphics/color_behavior.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -152,5 +153,17 @@ ImageData* ImageData::ValidateAndCreate(
+   PredefinedColorSpace color_space =
+       ParsePredefinedColorSpace(settings ? settings->colorSpace() : "srgb");
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool allows_wide_gamut =
++        (profile->os_family_enum == prism::OsFamily::kMacOS ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    if (!settings || !settings->hasColorSpace()) {
++      color_space = PredefinedColorSpace::kSRGB;
++    } else if (!allows_wide_gamut &&
++               color_space == PredefinedColorSpace::kP3) {
++      // Prevent non-Apple personas from exposing host Display-P3 backing stores.
++      color_space = PredefinedColorSpace::kSRGB;
++    }
++  }
+   return MakeGarbageCollected<ImageData>(
+       gfx::Size(width, height), data, color_space, storage_format);
+ }
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index a0000ae..b0000ae 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1910,8 +1910,22 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+     ImageDataSettings* settings,
+     ExceptionState& exception_state) {
++  PredefinedColorSpace effective_color_space = GetColorSpace();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool allows_wide_gamut =
++        (profile->os_family_enum == prism::OsFamily::kMacOS ||
++         profile->os_family_enum == prism::OsFamily::kIOS);
++    if (settings && settings->hasColorSpace()) {
++      effective_color_space = ParsePredefinedColorSpace(settings->colorSpace());
++    }
++    if (!allows_wide_gamut &&
++        effective_color_space == PredefinedColorSpace::kP3) {
++      effective_color_space = PredefinedColorSpace::kSRGB;
++    }
++  }
+   ImageData* image_data = ImageData::ValidateAndCreate(
+-      sw, sh, nullptr, settings, ImageData::ValidateAndCreateParams(),
+-      exception_state);
++      sw, sh, nullptr,
++      CreateImageDataSettingsForColorSpace(effective_color_space, settings),
++      ImageData::ValidateAndCreateParams(), exception_state);
+   if (!image_data) {
+     return nullptr;
+   }

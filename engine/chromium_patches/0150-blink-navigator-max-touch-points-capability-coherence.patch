@@ -1,0 +1,69 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 150/150] blink/frame+ui: enforce Navigator::maxTouchPoints desktop and mobile touch-capability profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/navigator.cc b/third_party/blink/renderer/core/frame/navigator.cc
+index a000120..b000120 100644
+--- a/third_party/blink/renderer/core/frame/navigator.cc
++++ b/third_party/blink/renderer/core/frame/navigator.cc
+@@ -34,6 +34,9 @@
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
++#include <algorithm>
+ 
+ namespace blink {
+ 
+@@ -112,6 +115,24 @@ int Navigator::maxTouchPoints() const {
+   if (!DomWindow()) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::screen::DisplayPresetId preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    if (metrics.is_mobile) {
++      return std::max<int>(1, static_cast<int>(metrics.max_touch_points));
++    }
++    return 0;
++  }
+   if (DomWindow()->GetFrame()->GetSettings()) {
+     return DomWindow()->GetFrame()->GetSettings()->GetMaxTouchPoints();
+   }
+diff --git a/ui/base/pointer/touch_ui_controller.cc b/ui/base/pointer/touch_ui_controller.cc
+index a000121..b000121 100644
+--- a/ui/base/pointer/touch_ui_controller.cc
++++ b/ui/base/pointer/touch_ui_controller.cc
+@@ -14,6 +14,8 @@
+ #include "ui/base/pointer/touch_ui_controller.h"
+ #include "base/trace_event/trace_event.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
+ 
+ namespace ui {
+ 
+@@ -88,6 +90,19 @@ bool TouchUiController::touch_ui() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::screen::DisplayPresetId preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    return metrics.is_mobile && metrics.max_touch_points > 0;
++  }
+   return touch_ui_state_ == TouchUiState::kEnabled ||
+          (touch_ui_state_ == TouchUiState::kAuto && tablet_mode_);
+ }

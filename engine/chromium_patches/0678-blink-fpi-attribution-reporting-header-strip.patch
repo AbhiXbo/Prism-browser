@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 678/680] blink/fpi: strip Attribution Reporting API request and response registration headers under active Prism FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/services/network/attribution/attribution_request_helper.cc b/services/network/attribution/attribution_request_helper.cc
+index a00067a..b00067a
+--- a/services/network/attribution/attribution_request_helper.cc
++++ b/services/network/attribution/attribution_request_helper.cc
+@@ -20,4 +20,6 @@
+ #include "services/network/attribution/attribution_request_helper.h"
+ #include "net/url_request/url_request.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace network {
+@@ -162,5 +164,20 @@ void AttributionRequestHelper::Begin(net::URLRequest& request,
+                                      base::OnceClosure done) {
+   DCHECK(!redirection_info_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_attribution_req_strip:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Strip outbound Attribution Reporting API negotiation headers under
++      // active Prism FPI so origins cannot probe attribution eligibility.
++      request.RemoveRequestHeaderByName("Attribution-Reporting-Eligible");
++      request.RemoveRequestHeaderByName("Attribution-Reporting-Support");
++      request.RemoveRequestHeaderByName("Attribution-Reporting-Info");
++      std::move(done).Run();
++      return;
++    }
++  }
+   redirection_info_ = RedirectionInfo{
+       .url = request.url(),
+       .is_within_fenced_frame = false,
+@@ -248,6 +265,25 @@ void AttributionRequestHelper::Finalize(mojom::URLResponseHead& response,
+                                         base::OnceClosure done) {
+   if (!response.headers) {
+     std::move(done).Run();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_attribution_resp_strip:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Strip inbound Attribution Reporting source/trigger registration
++      // response headers (web and OS) before Blink or browser storage ingests
++      // them under active Prism FPI.
++      response.headers->RemoveHeader("Attribution-Reporting-Register-Source");
++      response.headers->RemoveHeader("Attribution-Reporting-Register-Trigger");
++      response.headers->RemoveHeader(
++          "Attribution-Reporting-Register-OS-Source");
++      response.headers->RemoveHeader(
++          "Attribution-Reporting-Register-OS-Trigger");
++      std::move(done).Run();
++      return;
++    }
++  }
+   std::move(done).Run();
+
+diff --git a/services/network/public/cpp/attribution_utils.cc b/services/network/public/cpp/attribution_utils.cc
+index a00067b..b00067b
+--- a/services/network/public/cpp/attribution_utils.cc
++++ b/services/network/public/cpp/attribution_utils.cc
+@@ -10,4 +10,6 @@
+ #include "services/network/public/cpp/attribution_utils.h"
+ #include "services/network/public/mojom/attribution.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace network {
+@@ -16,6 +18,16 @@ bool HasAttributionOsSupport(mojom::AttributionSupport support) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_attribution_os_support:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Report zero OS Attribution Reporting support under active Prism FPI.
++      return false;
++    }
++  }
+   switch (support) {
+     case mojom::AttributionSupport::kOs:
+     case mojom::AttributionSupport::kWebAndOs:
+       return true;
+     case mojom::AttributionSupport::kWeb:
+     case mojom::AttributionSupport::kNone:
+@@ -26,6 +38,16 @@ bool HasAttributionWebSupport(mojom::AttributionSupport support) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_attribution_web_support:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Report zero Web Attribution Reporting support under active Prism FPI.
++      return false;
++    }
++  }
+   switch (support) {
+     case mojom::AttributionSupport::kWeb:
+     case mojom::AttributionSupport::kWebAndOs:
+       return true;
+     case mojom::AttributionSupport::kOs:
+     case mojom::AttributionSupport::kNone:

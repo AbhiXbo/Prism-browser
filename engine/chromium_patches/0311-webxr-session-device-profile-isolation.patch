@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 311/315] webxr: isolate WebXR session support queries and XR device runtime enumeration per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/xr/service/vr_service_impl.cc b/content/browser/xr/service/vr_service_impl.cc
+index a000270..b000270 100644
+--- a/content/browser/xr/service/vr_service_impl.cc
++++ b/content/browser/xr/service/vr_service_impl.cc
+@@ -28,4 +28,6 @@
+ #include "content/browser/xr/service/vr_service_impl.h"
+ #include "content/browser/xr/service/xr_runtime_manager_impl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -412,6 +414,20 @@ void VRServiceImpl::SupportsSession(
+     device::mojom::XRSessionOptionsPtr options,
+     device::mojom::VRService::SupportsSessionCallback callback) {
+   DCHECK(options);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string xr_scope =
++          "prism_webxr:" + profile->profile_id + "|" + profile->anchor_id;
++      (void)xr_scope;
++      // Isolate host XR headset and runtime discovery per active Prism profile
++      // so immersive VR/AR hardware probes cannot correlate profiles.
++      if (options->mode == device::mojom::XRSessionMode::kImmersiveVr ||
++          options->mode == device::mojom::XRSessionMode::kImmersiveAr) {
++        std::move(callback).Run(false);
++        return;
++      }
++    }
++  }
+   if (!IsXrDeviceConsentPromptAllowed()) {
+     std::move(callback).Run(false);
+     return;
+@@ -468,6 +484,17 @@ void VRServiceImpl::RequestSession(
+     device::mojom::XRSessionOptionsPtr options,
+     device::mojom::VRService::RequestSessionCallback callback) {
+   DCHECK(options);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        (options->mode == device::mojom::XRSessionMode::kImmersiveVr ||
++         options->mode == device::mojom::XRSessionMode::kImmersiveAr)) {
++      // Block unisolated host HMD session acquisition under an active profile.
++      std::move(callback).Run(
++          device::mojom::RequestSessionResult::NewFailureReason(
++              device::mojom::RequestSessionError::NO_RUNTIME_FOUND));
++      return;
++    }
++  }
+   if (!IsXrDeviceConsentPromptAllowed()) {
+     std::move(callback).Run(
+         device::mojom::RequestSessionResult::NewFailureReason(
+diff --git a/third_party/blink/renderer/modules/xr/xr_system.cc b/third_party/blink/renderer/modules/xr/xr_system.cc
+index a000271..b000271 100644
+--- a/third_party/blink/renderer/modules/xr/xr_system.cc
++++ b/third_party/blink/renderer/modules/xr/xr_system.cc
+@@ -34,4 +34,6 @@
+ #include "third_party/blink/renderer/modules/xr/xr_system.h"
+ #include "third_party/blink/renderer/modules/xr/xr_session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -918,6 +920,17 @@ ScriptPromise<IDLBoolean> XRSystem::isSessionSupported(
+   if (!DomWindow()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string xr_session_scope =
++          "prism_xr_support:" + profile->profile_id;
++      (void)xr_session_scope;
++      if (mode == V8XRSessionMode::Enum::kImmersiveVr ||
++          mode == V8XRSessionMode::Enum::kImmersiveAr) {
++        return ToResolvedPromise<IDLBoolean>(script_state, false);
++      }
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLBoolean>>(script_state);
+   auto promise = resolver->Promise();

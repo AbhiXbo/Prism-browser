@@ -1,0 +1,67 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 330/330] net: isolate Alt-Svc QUIC and HTTP/2 IP-based connection coalescing per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/net/quic/quic_session_pool.cc b/net/quic/quic_session_pool.cc
+index a000296..b000296 100644
+--- a/net/quic/quic_session_pool.cc
++++ b/net/quic/quic_session_pool.cc
+@@ -42,4 +42,6 @@
+ #include "net/quic/quic_session_pool.h"
+ #include "net/quic/quic_chromium_client_session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -968,6 +970,21 @@ QuicChromiumClientSession* QuicSessionPool::FindMatchingIpSession(
+     const QuicSessionAliasKey& key,
+     const std::set<std::string>& dns_aliases,
+     bool use_dns_aliases) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string quic_coalesce_scope =
++          "prism_quic_coalesce:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)quic_coalesce_scope;
++      // Disable cross-origin QUIC IP/Alt-Svc connection coalescing so
++      // distinct origins cannot share a QUIC connection ID or 0-RTT state.
++      const auto& nak = key.session_key().network_anonymization_key();
++      if (nak.IsEmpty() || nak.IsTransient() ||
++          key.destination().host() != key.session_key().host()) {
++        return nullptr;
++      }
++    }
++  }
+   if (ip_aliases_.empty()) {
+     return nullptr;
+   }
+diff --git a/net/spdy/spdy_session_pool.cc b/net/spdy/spdy_session_pool.cc
+index a000297..b000297 100644
+--- a/net/spdy/spdy_session_pool.cc
++++ b/net/spdy/spdy_session_pool.cc
+@@ -30,4 +30,6 @@
+ #include "net/spdy/spdy_session_pool.h"
+ #include "net/spdy/spdy_session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -264,7 +266,18 @@ base::WeakPtr<SpdySession> SpdySessionPool::FindAvailableSession(
+     const SpdySessionKey& key,
+     bool enable_ip_based_pooling,
+     bool is_websocket,
+     const NetLogWithSource& net_log) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string spdy_coalesce_scope =
++          "prism_spdy_coalesce:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)spdy_coalesce_scope;
++      // Disable IP-based HTTP/2 connection coalescing across distinct origins
++      // so Alt-Svc and CDN-shared certificates cannot correlate profiles.
++      enable_ip_based_pooling = false;
++    }
++  }
+   auto it = LookupLinearly(key, available_sessions_);
+   if (it != available_sessions_.end()) {
+     return it->second->GetWeakPtr();

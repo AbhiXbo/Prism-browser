@@ -1,0 +1,90 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 572/575] net/http3: anchor HTTP/3 GREASE frame and unidirectional stream cadence to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_client_session_base.cc b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_client_session_base.cc
+index a000573..b000573
+--- a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_client_session_base.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_client_session_base.cc
+@@ -16,4 +16,7 @@
+ #include "quiche/quic/core/http/quic_spdy_client_session_base.h"
+ #include "quiche/quic/core/quic_versions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <functional>
+ 
+ namespace quic {
+@@ -184,5 +187,27 @@ void QuicSpdyClientSessionBase::OnConfigNegotiated() {
+   QuicSpdySession::OnConfigNegotiated();
+   if (VersionUsesHttp3(transport_version())) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Gate HTTP/3 unidirectional GREASE stream emission cadence using the
++        // active Prism OS/engine anchor instead of an unseeded PRNG draw.
++        const bool is_mobile =
++            profile->os_family_enum == prism::OsFamily::kAndroid ||
++            profile->os_family_enum == prism::OsFamily::kIOS;
++        constexpr uint64_t kH3GreaseCadenceDomain = 0x4833434144454E43ULL;
++        const uint64_t anchor_hash = static_cast<uint64_t>(
++            std::hash<std::string>{}(profile->profile_id + "|" +
++                                     profile->anchor_id));
++        const uint64_t cadence_seed =
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->canvas_seed ^ anchor_hash, kH3GreaseCadenceDomain,
++                static_cast<uint64_t>(connection()->connection_id().Hash()));
++        const uint64_t cadence_mod = is_mobile ? 3ULL : 2ULL;
++        if ((cadence_seed % cadence_mod) == 0ULL) {
++          MaybeSendHttp3GreaseStream();
++        }
++        return;
++      }
++    }
+     MaybeSendHttp3GreaseStream();
+   }
+ }
+
+diff --git a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc
+index a000574..b000574
+--- a/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc
++++ b/net/third_party/quiche/src/quiche/quic/core/http/quic_spdy_session.cc
+@@ -32,4 +32,7 @@
+ #include "quiche/quic/core/http/quic_spdy_session.h"
+ #include "quiche/quic/core/http/http_encoder.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <functional>
+ 
+ namespace quic {
+@@ -1614,5 +1617,31 @@ void QuicSpdySession::MaybeSendHttp3GreaseStream() {
+   if (!VersionUsesHttp3(transport_version()) || !CanOpenNextOutgoingUnidirectionalStream()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Derive unidirectional GREASE stream type (0x1f * N + 0x21) and frame
++      // payload cadence deterministically from the active Prism OS/engine anchor.
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      constexpr uint64_t kH3UniGreaseDomain = 0x4833554E49475245ULL;
++      const uint64_t anchor_hash = static_cast<uint64_t>(
++          std::hash<std::string>{}(profile->profile_id + "|" +
++                                   profile->anchor_id));
++      const uint64_t stream_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed ^ anchor_hash, kH3UniGreaseDomain,
++              static_cast<uint64_t>(GetNextOutgoingUnidirectionalStreamId()));
++      const uint64_t grease_stream_type =
++          0x1fULL * (stream_seed & 0x3fffULL) + 0x21ULL;
++      const size_t max_payload = is_mobile ? 4u : 8u;
++      const size_t payload_len =
++          static_cast<size_t>((stream_seed >> 20) % max_payload);
++      std::string grease_payload = HttpEncoder::SerializeGreasingFrame(
++          grease_stream_type, payload_len);
++      SendHttp3GreaseStreamWithType(grease_stream_type, grease_payload);
++      return;
++    }
++  }
+   SendRandomHttp3GreaseStream();
+ }

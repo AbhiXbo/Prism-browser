@@ -1,0 +1,52 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 88/89] netwerk/dns: enforce strict proxy routing for DNS-over-HTTPS (TRR) channels and disable direct fallback when Prism proxy is active
+License: MIT OR Apache-2.0
+
+diff --git a/netwerk/dns/TRRService.cpp b/netwerk/dns/TRRService.cpp
+index 3000088..4000088 100644
+--- a/netwerk/dns/TRRService.cpp
++++ b/netwerk/dns/TRRService.cpp
+@@ -34,4 +34,5 @@
+ #include "TRRService.h"
+ #include "nsIDNSService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+@@ -912,5 +913,10 @@ nsIDNSService::ResolverMode TRRService::Mode() {
+   if (mCaptiveIsPassed) {
+     return mMode;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->socks5_auth.enabled &&
++      profile->socks5_auth.remote_dns) {
++    return nsIDNSService::MODE_TRROFF;
++  }
+   return mMode;
+ }
+diff --git a/netwerk/dns/TRR.cpp b/netwerk/dns/TRR.cpp
+index 3000188..4000188 100644
+--- a/netwerk/dns/TRR.cpp
++++ b/netwerk/dns/TRR.cpp
+@@ -28,4 +28,5 @@
+ #include "TRR.h"
+ #include "nsIHttpChannel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+@@ -420,5 +421,16 @@ nsresult TRR::SendHTTPRequest() {
+   if (!mChannel) {
+     return NS_ERROR_FAILURE;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->socks5_auth.enabled) {
++    if (profile->socks5_auth.remote_dns) {
++      return NS_ERROR_PROXY_CONNECTION_REFUSED;
++    }
++    nsLoadFlags loadFlags = 0;
++    if (NS_SUCCEEDED(mChannel->GetLoadFlags(&loadFlags))) {
++      loadFlags &= ~nsIRequest::LOAD_BYPASS_PROXY;
++      (void)mChannel->SetLoadFlags(loadFlags);
++    }
++  }
+   return mChannel->AsyncOpen(this);
+ }

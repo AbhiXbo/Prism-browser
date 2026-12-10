@@ -1,0 +1,115 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 463/465] dom/webgpu: anchor WebGPU storage texture limits and bind-group layout validation to active Prism GPU profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/SupportedLimits.cpp b/dom/webgpu/SupportedLimits.cpp
+index 3000463..4000463
+--- a/dom/webgpu/SupportedLimits.cpp
++++ b/dom/webgpu/SupportedLimits.cpp
+@@ -18,4 +18,39 @@
+ #include "SupportedLimits.h"
+ #include "mozilla/webgpu/ffi/wgpu.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismStorageTextureLimitsAnchor {
++  std::uint32_t max_storage_textures_per_shader_stage;
++  std::uint32_t max_storage_textures_in_vertex_stage;
++  std::uint32_t max_storage_textures_in_fragment_stage;
++};
++
++[[nodiscard]] PrismStorageTextureLimitsAnchor
++ResolvePrismStorageTextureAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kIOS:
++    case prism::OsFamily::kAndroid:
++      return {4u, 0u, 4u};
++    case prism::OsFamily::kMacOS:
++      return {8u, 4u, 8u};
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {8u, 4u, 8u};
++  }
++}
++
++[[nodiscard]] std::uint32_t ClampStorageTextureLimit(
++    std::uint32_t aReported, std::uint32_t aAnchored) noexcept {
++  return std::min(aReported, aAnchored);
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -116,2 +151,18 @@ uint32_t SupportedLimits::MaxStorageTexturesPerShaderStage() const {
+-  return mFfi->max_storage_textures_per_shader_stage;
++  uint32_t reported = mFfi->max_storage_textures_per_shader_stage;
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const auto anchor = ResolvePrismStorageTextureAnchor(*profile);
++    return ClampStorageTextureLimit(
++        reported, anchor.max_storage_textures_per_shader_stage);
++  }
++  return reported;
++}
++
++uint32_t SupportedLimits::MaxStorageTexturesInFragmentStage() const {
++  uint32_t reported = mFfi->max_storage_textures_per_shader_stage;
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const auto anchor = ResolvePrismStorageTextureAnchor(*profile);
++    return ClampStorageTextureLimit(
++        reported, anchor.max_storage_textures_in_fragment_stage);
++  }
++  return reported;
+ }
+diff --git a/dom/webgpu/BindGroupLayout.cpp b/dom/webgpu/BindGroupLayout.cpp
+index 3000563..4000563
+--- a/dom/webgpu/BindGroupLayout.cpp
++++ b/dom/webgpu/BindGroupLayout.cpp
+@@ -22,4 +22,7 @@
+ #include "BindGroupLayout.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla::webgpu {
+@@ -94,7 +97,33 @@ bool BindGroupLayout::ValidateStorageTextureCounts(
+     const dom::GPUBindGroupLayoutDescriptor& aDesc) const {
+   uint32_t vertexStorageTextures = 0u;
+   uint32_t fragmentStorageTextures = 0u;
+   uint32_t computeStorageTextures = 0u;
++  for (const auto& entry : aDesc.mEntries) {
++    if (!entry.mStorageTexture.WasPassed()) {
++      continue;
++    }
++    if (entry.mVisibility & dom::GPUShaderStage_Binding::VERTEX) {
++      ++vertexStorageTextures;
++    }
++    if (entry.mVisibility & dom::GPUShaderStage_Binding::FRAGMENT) {
++      ++fragmentStorageTextures;
++    }
++    if (entry.mVisibility & dom::GPUShaderStage_Binding::COMPUTE) {
++      ++computeStorageTextures;
++    }
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    const bool isMobile =
++        (profile->os_family_enum == prism::OsFamily::kIOS ||
++         profile->os_family_enum == prism::OsFamily::kAndroid);
++    const uint32_t maxPerStage = isMobile ? 4u : 8u;
++    const uint32_t maxVertex = isMobile ? 0u : 4u;
++    if (vertexStorageTextures > maxVertex ||
++        fragmentStorageTextures > maxPerStage ||
++        computeStorageTextures > maxPerStage) {
++      return false;
++    }
++  }
+   return ValidateStorageTextureCountsInternal(
+       vertexStorageTextures, fragmentStorageTextures, computeStorageTextures);
+ }

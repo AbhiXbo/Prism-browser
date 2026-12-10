@@ -1,0 +1,148 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 619/620] intl/components + js/src/builtin/intl: enforce Intl.RelativeTimeFormat numeric/style locale and ICU anchor coherence under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/intl/components/src/RelativeTimeFormat.cpp b/intl/components/src/RelativeTimeFormat.cpp
+index 3000619..4000619
+--- a/intl/components/src/RelativeTimeFormat.cpp
++++ b/intl/components/src/RelativeTimeFormat.cpp
+@@ -18,4 +18,44 @@
+ #include "mozilla/intl/RelativeTimeFormat.h"
+ #include "mozilla/intl/Locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string CanonicalizePrismIcuRelativeTimeLocale(
++    std::string_view aRawLocale) {
++  std::string tag(aRawLocale);
++  std::replace(tag.begin(), tag.end(), '_', '-');
++  const auto sep = tag.find('-');
++  for (std::size_t i = 0; i < tag.size(); ++i) {
++    const unsigned char ch = static_cast<unsigned char>(tag[i]);
++    if (sep == std::string::npos || i < sep) {
++      tag[i] = static_cast<char>(std::tolower(ch));
++    } else if (i > sep && tag.size() - sep - 1 == 2) {
++      tag[i] = static_cast<char>(std::toupper(ch));
++    }
++  }
++  return tag;
++}
++
++[[nodiscard]] bool ResolvePrismIcuRelativeTimeAnchor(std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      aOutLocale = CanonicalizePrismIcuRelativeTimeLocale(profile->locale);
++      return true;
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      aOutLocale = "en-US";
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::intl {
+@@ -42,5 +82,20 @@ Result<UniquePtr<RelativeTimeFormat>, ICUError> RelativeTimeFormat::TryCreate(
+     std::string_view aLocale, const RelativeTimeFormatOptions& aOptions) {
+   std::string effectiveLocale(aLocale);
+   RelativeTimeFormatOptions effectiveOptions = aOptions;
++  std::string anchorLocale;
++  if (ResolvePrismIcuRelativeTimeAnchor(anchorLocale)) {
++    if (effectiveLocale.empty() || effectiveLocale == "und") {
++      effectiveLocale = anchorLocale;
++    }
++    if (effectiveOptions.mStyle != RelativeTimeFormatOptions::Style::Long &&
++        effectiveOptions.mStyle != RelativeTimeFormatOptions::Style::Short &&
++        effectiveOptions.mStyle != RelativeTimeFormatOptions::Style::Narrow) {
++      effectiveOptions.mStyle = RelativeTimeFormatOptions::Style::Long;
++    }
++    if (effectiveOptions.mNumeric != RelativeTimeFormatOptions::Numeric::Always &&
++        effectiveOptions.mNumeric != RelativeTimeFormatOptions::Numeric::Auto) {
++      effectiveOptions.mNumeric = RelativeTimeFormatOptions::Numeric::Always;
++    }
++  }
+   return CreateRelativeTimeFormatImpl(effectiveLocale, effectiveOptions);
+ }
+diff --git a/js/src/builtin/intl/RelativeTimeFormat.cpp b/js/src/builtin/intl/RelativeTimeFormat.cpp
+index 3000719..4000719
+--- a/js/src/builtin/intl/RelativeTimeFormat.cpp
++++ b/js/src/builtin/intl/RelativeTimeFormat.cpp
+@@ -26,4 +26,42 @@
+ #include "builtin/intl/RelativeTimeFormat.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string ResolvePrismRtfStyleNumericAnchor() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      std::string tag(profile->locale);
++      std::replace(tag.begin(), tag.end(), '_', '-');
++      return tag;
++    }
++    if (!profile->anchor_id.empty() || !profile->profile_id.empty()) {
++      return "en-US";
++    }
++  }
++  return {};
++}
++
++[[nodiscard]] std::string_view NormalizePrismRtfStyle(
++    std::string_view aRawStyle) noexcept {
++  if (aRawStyle == "long" || aRawStyle == "short" || aRawStyle == "narrow") {
++    return aRawStyle;
++  }
++  return "long";
++}
++
++[[nodiscard]] std::string_view NormalizePrismRtfNumeric(
++    std::string_view aRawNumeric) noexcept {
++  if (aRawNumeric == "always" || aRawNumeric == "auto") {
++    return aRawNumeric;
++  }
++  return "always";
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -318,6 +356,25 @@ bool js::intl_FormatRelativeTime(JSContext* cx, unsigned argc, Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<RelativeTimeFormatObject*> rtf(
+       cx, &args[0].toObject().as<RelativeTimeFormatObject>());
++  const std::string anchorLocale = ResolvePrismRtfStyleNumericAnchor();
++  if (!anchorLocale.empty()) {
++    const std::string_view canonicalStyle =
++        NormalizePrismRtfStyle(rtf->requestedStyleAscii());
++    const std::string_view canonicalNumeric =
++        NormalizePrismRtfNumeric(rtf->requestedNumericAscii());
++    RootedString localeStr(
++        cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(), anchorLocale.size()));
++    RootedString styleStr(
++        cx, NewStringCopyN<CanGC>(cx, canonicalStyle.data(),
++                                  canonicalStyle.size()));
++    RootedString numericStr(
++        cx, NewStringCopyN<CanGC>(cx, canonicalNumeric.data(),
++                                  canonicalNumeric.size()));
++    if (!localeStr || !styleStr || !numericStr) {
++      return false;
++    }
++    rtf->syncStyleNumericLocaleAnchor(localeStr, styleStr, numericStr);
++  }
+   double t = args[1].toNumber();
+   return FormatRelativeTimeImpl(cx, rtf, t, args[2], args.rval());
+ }

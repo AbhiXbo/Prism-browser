@@ -1,0 +1,67 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 284/285] storage/quota: align StorageManager.estimate() quota and usage breakdown with active Prism profile hardware tier
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/quota/storage_manager.cc b/third_party/blink/renderer/modules/quota/storage_manager.cc
+index a00022e..b00022e 100644
+--- a/third_party/blink/renderer/modules/quota/storage_manager.cc
++++ b/third_party/blink/renderer/modules/quota/storage_manager.cc
+@@ -20,4 +20,5 @@
+ #include "third_party/blink/renderer/modules/quota/storage_manager.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_storage_estimate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -148,6 +149,22 @@ void StorageManager::DidGetUsageAndQuota(
+     int64_t usage_in_bytes,
+     int64_t quota_in_bytes) {
+   StorageEstimate* estimate = StorageEstimate::Create();
++  int64_t coherent_quota = quota_in_bytes;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Derive a deterministic, hardware-coherent quota ceiling from the active
++    // Prism profile's memory tier so StorageManager.estimate() does not leak
++    // host disk capacity or incognito/normal storage pool differences.
++    constexpr int64_t kGiB = 1024LL * 1024LL * 1024LL;
++    const double mem_gb =
++        profile->device_memory_gb > 0.0 ? profile->device_memory_gb : 8.0;
++    const int64_t tier_quota =
++        (mem_gb >= 16.0) ? (60LL * kGiB)
++                         : ((mem_gb >= 8.0) ? (30LL * kGiB) : (10LL * kGiB));
++    if (coherent_quota <= 0 || coherent_quota > tier_quota) {
++      coherent_quota = tier_quota;
++    }
++  }
++  quota_in_bytes = coherent_quota;
+   estimate->setUsage(usage_in_bytes);
+   estimate->setQuota(quota_in_bytes);
+   resolver->Resolve(estimate);
+
+diff --git a/storage/browser/quota/quota_settings.cc b/storage/browser/quota/quota_settings.cc
+index a00022f..b00022f 100644
+--- a/storage/browser/quota/quota_settings.cc
++++ b/storage/browser/quota/quota_settings.cc
+@@ -18,4 +18,5 @@
+ #include "storage/browser/quota/quota_settings.h"
+ #include "base/system/sys_info.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace storage {
+@@ -94,6 +95,18 @@ std::optional<QuotaSettings> CalculateNominalDynamicSettings(
+     const base::FilePath& partition_path,
+     bool is_incognito) {
+   QuotaSettings settings;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Keep browser-side dynamic quota settings coherent with the active Prism
++    // profile hardware tier rather than exposing raw host volume geometry.
++    constexpr int64_t kGiB = 1024LL * 1024LL * 1024LL;
++    const double mem_gb =
++        profile->device_memory_gb > 0.0 ? profile->device_memory_gb : 8.0;
++    const int64_t tier_pool =
++        (mem_gb >= 16.0) ? (120LL * kGiB)
++                         : ((mem_gb >= 8.0) ? (60LL * kGiB) : (20LL * kGiB));
++    settings.pool_size = tier_pool;
++    settings.per_storage_key_quota = tier_pool / 2;
++  }
+   settings.should_remain_available = settings.pool_size / 10;
+   settings.must_remain_available = settings.pool_size / 100;
+   return settings;

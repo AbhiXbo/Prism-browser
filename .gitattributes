@@ -1,0 +1,9 @@
+# Normalize line endings across platforms
+* text=auto
+*.sh text eol=lf
+Makefile text eol=lf
+*.cc text eol=lf
+*.h text eol=lf
+*.dart text eol=lf
+*.py text eol=lf
+*.md text eol=lf

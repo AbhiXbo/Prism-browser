@@ -1,0 +1,114 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 640/640] dom/svg: quantize SVGGeometryElement getPointAtLength and getTotalLength path arc-length sampling under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/svg/SVGGeometryElement.cpp b/dom/svg/SVGGeometryElement.cpp
+index 3000640..4000640
+--- a/dom/svg/SVGGeometryElement.cpp
++++ b/dom/svg/SVGGeometryElement.cpp
+@@ -22,4 +22,39 @@
+ #include "mozilla/dom/SVGGeometryElement.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismSvgRfpSubpixelQuantum = 16.0;
++constexpr double kPrismSvgDefaultSubpixelQuantum = 64.0;
++constexpr float kPrismSvgMaxPathLengthPx = 1.0e7f;
++
++[[nodiscard]] bool IsPrismSvgPathQuantizeActive(double& aOutDpr) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutDpr =
++          std::isfinite(profile->dpr) && profile->dpr > 0.0 ? profile->dpr : 1.0;
++      return true;
++    }
++  }
++  return false;
++}
++
++[[nodiscard]] float QuantizeSvgPathMetric(float aValue, double aDpr,
++                                          bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0f;
++  }
++  const float clamped =
++      std::clamp(aValue, -kPrismSvgMaxPathLengthPx, kPrismSvgMaxPathLengthPx);
++  const double baseQuantum = aRfpEnabled ? kPrismSvgRfpSubpixelQuantum
++                                         : kPrismSvgDefaultSubpixelQuantum;
++  const double grid = baseQuantum * std::clamp(std::round(aDpr * 4.0) / 4.0, 1.0, 3.0);
++  return static_cast<float>(std::round(static_cast<double>(clamped) * grid) / grid);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -184,8 +219,19 @@ already_AddRefed<DOMSVGPoint> SVGGeometryElement::GetPointAtLength(
+     float aDistance, ErrorResult& aRv) {
+   float clampedDistance = std::max(0.0f, aDistance);
++  double anchoredDpr = 1.0;
++  const bool active = IsPrismSvgPathQuantizeActive(anchoredDpr);
++  const bool rfp =
++      OwnerDoc() && OwnerDoc()->ShouldResistFingerprinting(RFPTarget::SVGGeometry);
++  if (active) {
++    clampedDistance = QuantizeSvgPathMetric(clampedDistance, anchoredDpr, rfp);
++  }
+   RefPtr<DOMSVGPoint> point = SamplePathPointAtDistance(clampedDistance, aRv);
+   if (aRv.Failed() || !point) {
+     return nullptr;
+   }
++  if (active) {
++    point->SetX(QuantizeSvgPathMetric(point->X(), anchoredDpr, rfp), aRv);
++    point->SetY(QuantizeSvgPathMetric(point->Y(), anchoredDpr, rfp), aRv);
++  }
+   return point.forget();
+ }
+@@ -208,6 +254,12 @@ float SVGGeometryElement::GetTotalLength(ErrorResult& aRv) {
+   float length = ComputePathArcLength(aRv);
+   if (aRv.Failed() || !std::isfinite(length)) {
+     return 0.0f;
+   }
++  double anchoredDpr = 1.0;
++  if (IsPrismSvgPathQuantizeActive(anchoredDpr)) {
++    const bool rfp =
++        OwnerDoc() && OwnerDoc()->ShouldResistFingerprinting(RFPTarget::SVGGeometry);
++    length = std::max(0.0f, QuantizeSvgPathMetric(length, anchoredDpr, rfp));
++  }
+   return length;
+ }
+diff --git a/dom/svg/SVGPathData.cpp b/dom/svg/SVGPathData.cpp
+index 3000740..4000740
+--- a/dom/svg/SVGPathData.cpp
++++ b/dom/svg/SVGPathData.cpp
+@@ -18,4 +18,22 @@
+ #include "SVGPathData.h"
+ #include "mozilla/gfx/2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr float kPrismSvgFlatnessTolerance = 0.0625f;
++
++[[nodiscard]] float ResolvePrismSvgPathFlatness(float aDefaultTolerance) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return std::max(aDefaultTolerance, kPrismSvgFlatnessTolerance);
++    }
++  }
++  return aDefaultTolerance;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -148,3 +166,4 @@ float SVGPathData::GetPathLengthScale(PathLengthScaleFor aFor) const {
+   float flatness = GetDefaultFlatteningTolerance();
++  flatness = ResolvePrismSvgPathFlatness(flatness);
+   return ComputeArcLengthScaleWithFlatness(flatness, aFor);
+ }

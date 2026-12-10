@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 112/115] blink/canvas: enforce deterministic shadowBlur and shadow offset clamping and quantization in Canvas2D
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+index a0000d2..b0000d2 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+@@ -30,4 +30,7 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.h"
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
+ 
+ namespace blink {
+@@ -640,8 +643,35 @@ void Canvas2DRecorderContext::setShadowBlur(double blur) {
+   if (!std::isfinite(blur) || blur < 0.0) {
+     return;
+   }
+-  if (GetState().ShadowBlur() == blur) {
++  double effective_blur = blur;
++  if (prism::PrismProfileLoader::GetActive()) {
++    constexpr double kMaxDeterministicShadowBlurPx = 128.0;
++    constexpr double kBlurGridScale = 16.0;
++    const double clamped =
++        std::clamp(effective_blur, 0.0, kMaxDeterministicShadowBlurPx);
++    effective_blur = std::round(clamped * kBlurGridScale) / kBlurGridScale;
++  }
++  if (GetState().ShadowBlur() == effective_blur) {
+     return;
+   }
+-  ModifiableState().SetShadowBlur(blur);
++  ModifiableState().SetShadowBlur(effective_blur);
++}
++
++void Canvas2DRecorderContext::setShadowOffsetX(double x) {
++  if (!std::isfinite(x)) {
++    return;
++  }
++  double effective_x = x;
++  if (prism::PrismProfileLoader::GetActive()) {
++    constexpr double kMaxShadowOffsetPx = 4096.0;
++    constexpr double kOffsetGridScale = 16.0;
++    const double clamped =
++        std::clamp(effective_x, -kMaxShadowOffsetPx, kMaxShadowOffsetPx);
++    effective_x = std::round(clamped * kOffsetGridScale) / kOffsetGridScale;
++  }
++  if (GetState().ShadowOffset().x() == effective_x) {
++    return;
++  }
++  ModifiableState().SetShadowOffsetX(effective_x);
+ }
++
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+index a0000d3..b0000d3 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+@@ -512,7 +512,14 @@ sk_sp<PaintFilter> CanvasRenderingContext2DState::ShadowOnlyImageFilter()
+   if (!ShouldDrawShadows()) {
+     return nullptr;
+   }
+-  const float sigma = BlurRadiusToStdDev(shadow_blur_);
++  double normalized_blur = shadow_blur_;
++  if (prism::PrismProfileLoader::GetActive()) {
++    constexpr double kMaxDeterministicShadowBlurPx = 128.0;
++    normalized_blur = std::round(
++        std::clamp(normalized_blur, 0.0, kMaxDeterministicShadowBlurPx) * 16.0) /
++        16.0;
++  }
++  const float sigma = BlurRadiusToStdDev(normalized_blur);
+   return sk_make_sp<DropShadowPaintFilter>(
+       shadow_offset_.x(), shadow_offset_.y(), sigma, sigma, shadow_color_,
+       DropShadowPaintFilter::ShadowMode::kDrawShadowOnly, nullptr);

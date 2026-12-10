@@ -1,0 +1,64 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 193/195] blink/gamepad+device: enforce Gamepad getGamepads profile-anchored controller mask
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/gamepad/gamepad_dispatcher.cc b/third_party/blink/renderer/modules/gamepad/gamepad_dispatcher.cc
+index a000176..b000176 100644
+--- a/third_party/blink/renderer/modules/gamepad/gamepad_dispatcher.cc
++++ b/third_party/blink/renderer/modules/gamepad/gamepad_dispatcher.cc
+@@ -18,5 +18,8 @@
+ #include "third_party/blink/renderer/modules/gamepad/gamepad_dispatcher.h"
+ #include "device/gamepad/public/cpp/gamepads.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/secondary/prism_battery_gamepad_speech.h"
++#include <cstddef>
+ 
+ namespace blink {
+ 
+@@ -42,5 +45,20 @@ void GamepadDispatcher::SampleGamepads(device::Gamepads& gamepads) {
+   if (!reader_) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::fingerprint::GamepadSpoofer spoofer(
++        prism::fingerprint::GamepadSpoofPolicy::kEmptyFourSlots);
++    if (spoofer.ShouldSuppressConnectionEvents()) {
++      for (std::size_t i = 0; i < device::Gamepads::kItemsLengthCap; ++i) {
++        gamepads.items[i] = device::Gamepad();
++        gamepads.items[i].connected = false;
++        gamepads.items[i].axes_length = 0;
++        gamepads.items[i].buttons_length = 0;
++        gamepads.items[i].id[0] = 0;
++        gamepads.items[i].mapping[0] = 0;
++      }
++      return;
++    }
++  }
+   reader_->SampleGamepads(gamepads);
+ }
+diff --git a/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc b/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
+index a000177..b000177 100644
+--- a/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
++++ b/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
+@@ -24,5 +24,7 @@
+ #include "third_party/blink/renderer/modules/gamepad/navigator_gamepad.h"
+ #include "third_party/blink/renderer/modules/gamepad/gamepad.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/secondary/prism_battery_gamepad_speech.h"
+ 
+ namespace blink {
+ 
+@@ -242,6 +244,13 @@ void NavigatorGamepad::DidConnectOrDisconnectGamepad(
+     uint32_t index,
+     const device::Gamepad& pad,
+     bool connected) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::fingerprint::GamepadSpoofer spoofer(
++        prism::fingerprint::GamepadSpoofPolicy::kEmptyFourSlots);
++    if (spoofer.ShouldSuppressConnectionEvents()) {
++      return;
++    }
++  }
+   if (!DomWindow()) {
+     return;
+   }

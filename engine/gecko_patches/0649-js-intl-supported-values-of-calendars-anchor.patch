@@ -1,0 +1,136 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 649/650] js/src/builtin/intl + intl/components: anchor Intl.supportedValuesOf calendar, collation, and numberingSystem sets to canonical ICU baseline under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/IntlObject.cpp b/js/src/builtin/intl/IntlObject.cpp
+index 3000649..4000649
+--- a/js/src/builtin/intl/IntlObject.cpp
++++ b/js/src/builtin/intl/IntlObject.cpp
+@@ -24,4 +24,58 @@
+ #include "builtin/intl/IntlObject.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <array>
++#include <cstddef>
++#include <string_view>
++
++namespace {
++
++constexpr std::array<std::string_view, 18> kPrismCanonicalCalendars = {
++    "buddhist", "chinese",   "coptic",  "dangi",     "ethioaa", "ethiopic",
++    "gregory",  "hebrew",    "indian",  "islamic",   "islamic-civil",
++    "islamic-rgsa", "islamic-tbla", "islamic-umalqura", "iso8601", "japanese",
++    "persian",  "roc",
++};
++
++constexpr std::array<std::string_view, 12> kPrismCanonicalCollations = {
++    "big5han",  "compat",   "dict",     "emoji",    "eor",      "gb2312",
++    "phonebk",  "phonetic", "pinyin",   "reformed", "searchjl", "stroke",
++};
++
++constexpr std::array<std::string_view, 16> kPrismCanonicalNumberingSystems = {
++    "arab",    "arabext", "beng", "deva", "fullwide", "gujr",
++    "guru",    "hanidec", "khmr", "knda", "laoo",     "latn",
++    "mlym",    "mymr",    "orya", "thai",
++};
++
++[[nodiscard]] bool IsPrismSupportedValuesAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++template <std::size_t N>
++bool BuildCanonicalSupportedValuesArray(
++    JSContext* cx, const std::array<std::string_view, N>& aValues,
++    MutableHandleValue aRval) {
++  Rooted<ArrayObject*> result(cx, NewDenseFullyAllocatedArray(cx, N));
++  if (!result) {
++    return false;
++  }
++  result->ensureDenseInitializedLength(0, N);
++  for (std::size_t i = 0; i < N; ++i) {
++    JSString* str =
++        NewStringCopyN<CanGC>(cx, aValues[i].data(), aValues[i].size());
++    if (!str) {
++      return false;
++    }
++    result->initDenseElement(static_cast<uint32_t>(i), StringValue(str));
++  }
++  aRval.setObject(*result);
++  return true;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -214,7 +268,21 @@ bool js::intl_SupportedValuesOf(JSContext* cx, unsigned argc, Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<JSLinearString*> key(cx, args[0].toString()->ensureLinear(cx));
+   if (!key) {
+     return false;
+   }
++  if (IsPrismSupportedValuesAnchorActive()) {
++    if (StringEqualsLiteral(key, "calendar")) {
++      return BuildCanonicalSupportedValuesArray(cx, kPrismCanonicalCalendars,
++                                                args.rval());
++    }
++    if (StringEqualsLiteral(key, "collation")) {
++      return BuildCanonicalSupportedValuesArray(cx, kPrismCanonicalCollations,
++                                                args.rval());
++    }
++    if (StringEqualsLiteral(key, "numberingSystem")) {
++      return BuildCanonicalSupportedValuesArray(
++          cx, kPrismCanonicalNumberingSystems, args.rval());
++    }
++  }
+   return SupportedValuesOfImpl(cx, key, args.rval());
+ }
+diff --git a/intl/components/src/Calendar.cpp b/intl/components/src/Calendar.cpp
+index 3000749..4000749
+--- a/intl/components/src/Calendar.cpp
++++ b/intl/components/src/Calendar.cpp
+@@ -16,4 +16,28 @@
+ #include "mozilla/intl/Calendar.h"
+ #include "mozilla/intl/ICU4CGlue.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace {
++
++constexpr std::array<std::string_view, 18> kPrismIcuCalendarAllowlist = {
++    "buddhist", "chinese",   "coptic",  "dangi",     "ethioaa", "ethiopic",
++    "gregory",  "hebrew",    "indian",  "islamic",   "islamic-civil",
++    "islamic-rgsa", "islamic-tbla", "islamic-umalqura", "iso8601", "japanese",
++    "persian",  "roc",
++};
++
++[[nodiscard]] bool ShouldAnchorPrismIcuCalendars() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::intl {
+@@ -118,4 +142,12 @@ Result<std::vector<std::string>, ICUError>
+ Calendar::GetBcp47KeywordValuesForLocale(const char* aLocale) {
+   auto values = QueryIcuCalendarsForLocale(aLocale);
++  if (values.isOk() && ShouldAnchorPrismIcuCalendars()) {
++    std::vector<std::string> anchored;
++    anchored.reserve(kPrismIcuCalendarAllowlist.size());
++    for (std::string_view cal : kPrismIcuCalendarAllowlist) {
++      anchored.emplace_back(cal);
++    }
++    return anchored;
++  }
+   return values;
+ }

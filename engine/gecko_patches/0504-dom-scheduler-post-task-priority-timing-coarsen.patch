@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 504/505] dom/webscheduling: coarsen scheduler.postTask priority delay and dispatch timing under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webscheduling/WebTaskScheduler.cpp b/dom/webscheduling/WebTaskScheduler.cpp
+index 3000504..4000504
+--- a/dom/webscheduling/WebTaskScheduler.cpp
++++ b/dom/webscheduling/WebTaskScheduler.cpp
+@@ -22,4 +22,33 @@
+ #include "WebTaskScheduler.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismPostTaskQuantumMs = 16.666666666666668;
++constexpr double kPrismPostTaskMaxDelayMs = 86400000.0;
++
++[[nodiscard]] bool IsPrismSchedulerTimingCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint64_t CoarsenPrismPostTaskDelayMs(uint64_t aDelayMs) noexcept {
++  if (aDelayMs == 0u) {
++    return 0u;
++  }
++  const double clamped =
++      std::min(static_cast<double>(aDelayMs), kPrismPostTaskMaxDelayMs);
++  const double quantized =
++      std::ceil(clamped / kPrismPostTaskQuantumMs) * kPrismPostTaskQuantumMs;
++  return static_cast<uint64_t>(std::llround(quantized));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -186,5 +215,15 @@ already_AddRefed<Promise> WebTaskScheduler::PostTask(
+     WebTaskSchedulingCallback& aCallback,
+     const SchedulerPostTaskOptions& aOptions, ErrorResult& aRv) {
+   uint64_t effectiveDelayMs = aOptions.mDelay;
++  if (IsPrismSchedulerTimingCoarsenActive()) {
++    effectiveDelayMs = CoarsenPrismPostTaskDelayMs(effectiveDelayMs);
++  } else if (mParent &&
++             mParent->ShouldResistFingerprinting(
++                 RFPTarget::ReduceTimerPrecision)) {
++    const double reduced = nsRFPService::ReduceTimePrecisionAsMSecs(
++        static_cast<double>(effectiveDelayMs), 0.0, RTPCallerType::Normal);
++    effectiveDelayMs =
++        reduced > 0.0 ? static_cast<uint64_t>(std::llround(reduced)) : 0u;
++  }
+   return EnqueueTaskInternal(aCallback, aOptions, effectiveDelayMs, aRv);
+ }
+diff --git a/dom/webscheduling/TaskController.cpp b/dom/webscheduling/TaskController.cpp
+index 3000604..4000604
+--- a/dom/webscheduling/TaskController.cpp
++++ b/dom/webscheduling/TaskController.cpp
+@@ -18,4 +18,27 @@
+ #include "TaskController.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismTaskPriorityChangeQuantumMs = 16.666666666666668;
++
++[[nodiscard]] bool ShouldCoarsenTaskPriorityDispatch() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePriorityDispatchStampMs(double aStampMs) noexcept {
++  if (!std::isfinite(aStampMs) || aStampMs <= 0.0) {
++    return 0.0;
++  }
++  return std::floor(aStampMs / kPrismTaskPriorityChangeQuantumMs) *
++         kPrismTaskPriorityChangeQuantumMs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -94,4 +117,10 @@ double TaskController::ComputePriorityChangeTimestampMs(
+     double aRawNowMs) const {
+   double stampMs = aRawNowMs;
++  if (ShouldCoarsenTaskPriorityDispatch()) {
++    stampMs = QuantizePriorityDispatchStampMs(stampMs);
++  } else if (ShouldResistFingerprinting(RFPTarget::ReduceTimerPrecision)) {
++    stampMs = nsRFPService::ReduceTimePrecisionAsMSecs(
++        stampMs, 0.0, RTPCallerType::Normal);
++  }
+   return stampMs;
+ }

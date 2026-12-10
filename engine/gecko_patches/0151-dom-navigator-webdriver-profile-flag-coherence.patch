@@ -1,0 +1,58 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 151/155] dom/base + dom/workers: enforce Navigator::Webdriver native C++ profile-controlled flag coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000151..4000151
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,18 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool ResolvePrismWebdriverFlag(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (!aProfile.profile_id.empty() ||
++      aProfile.os_family_enum != prism::OsFamily::kUnknown) {
++    return false;
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -2110,5 +2124,8 @@ bool Navigator::Webdriver() {
+   if (!mWindow || !mWindow->GetExtantDoc()) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return ResolvePrismWebdriverFlag(*profile);
++  }
+   return StaticPrefs::dom_webdriver_enabled();
+ }
+diff --git a/dom/workers/WorkerNavigator.cpp b/dom/workers/WorkerNavigator.cpp
+index 3000251..4000251
+--- a/dom/workers/WorkerNavigator.cpp
++++ b/dom/workers/WorkerNavigator.cpp
+@@ -24,4 +24,5 @@
+ #include "mozilla/dom/WorkerNavigator.h"
+ #include "mozilla/dom/WorkerPrivate.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -148,4 +149,10 @@ bool WorkerNavigator::Webdriver() const {
+   WorkerPrivate* workerPrivate = GetCurrentThreadWorkerPrivate();
+   MOZ_ASSERT(workerPrivate);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() ||
++        profile->os_family_enum != prism::OsFamily::kUnknown) {
++      return false;
++    }
++  }
+   return StaticPrefs::dom_webdriver_enabled();
+ }

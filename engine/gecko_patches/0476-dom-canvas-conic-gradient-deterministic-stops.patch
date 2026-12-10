@@ -1,0 +1,103 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 476/480] dom/canvas: enforce deterministic Canvas2D conic gradient stop quantization and start-angle normalization
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasGradient.cpp b/dom/canvas/CanvasGradient.cpp
+index 3000476..4000476
+--- a/dom/canvas/CanvasGradient.cpp
++++ b/dom/canvas/CanvasGradient.cpp
+@@ -18,4 +18,33 @@
+ #include "CanvasGradient.h"
+ #include "CanvasRenderingContext2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismConicStopQuantum = 4096.0;
++
++[[nodiscard]] float QuantizePrismConicStopOffset(
++    float aOffset, const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const double clamped = std::clamp(static_cast<double>(aOffset), 0.0, 1.0);
++  const double quantized =
++      std::round(clamped * kPrismConicStopQuantum) / kPrismConicStopQuantum;
++  const std::uint64_t stopSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, prism::seed_domain::kCanvas2D,
++      static_cast<std::uint64_t>(
++          std::llround(quantized * kPrismConicStopQuantum)));
++  // Preserve exact endpoints (0.0 and 1.0) while keeping interior stops
++  // deterministic across host floating-point pipelines.
++  if (quantized <= 0.0 || quantized >= 1.0) {
++    return static_cast<float>(quantized);
++  }
++  const double microStep =
++      ((stopSeed & 0x1ULL) == 0ULL) ? 0.0 : (1.0 / (kPrismConicStopQuantum * 16.0));
++  return static_cast<float>(std::clamp(quantized + microStep, 0.0, 1.0));
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -74,5 +103,11 @@ void CanvasGradient::AddColorStop(float aOffset, const nsACString& aColor,
+     aRv.ThrowIndexSizeError("Color stop offset must be between 0 and 1.");
+     return;
+   }
++  float normalizedOffset = aOffset;
++  if (mType == Type::CONIC) {
++    if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++      normalizedOffset = QuantizePrismConicStopOffset(aOffset, *profile);
++    }
++  }
+-  AddColorStopImpl(aOffset, aColor, aRv);
++  AddColorStopImpl(normalizedOffset, aColor, aRv);
+ }
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000576..4000576
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -64,4 +64,27 @@
+ #include "CanvasGradient.h"
+ #include "CanvasRenderingContext2D.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <numbers>
++
++namespace {
++
++constexpr double kPrismConicAngleQuantum = 1e6;
++constexpr double kPrismConicCoordQuantum = 256.0;
++
++[[nodiscard]] double NormalizePrismConicStartAngle(double aAngle) noexcept {
++  constexpr double kTwoPi = 2.0 * std::numbers::pi;
++  double wrapped = std::fmod(aAngle, kTwoPi);
++  if (wrapped < 0.0) {
++    wrapped += kTwoPi;
++  }
++  return std::round(wrapped * kPrismConicAngleQuantum) / kPrismConicAngleQuantum;
++}
++
++[[nodiscard]] double QuantizePrismConicCenter(double aCoord) noexcept {
++  return std::round(aCoord * kPrismConicCoordQuantum) / kPrismConicCoordQuantum;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -2814,5 +2837,13 @@ already_AddRefed<CanvasGradient> CanvasRenderingContext2D::CreateConicGradient(
+   if (!std::isfinite(aStartAngle) || !std::isfinite(aX) || !std::isfinite(aY)) {
+     return nullptr;
+   }
++  double startAngle = aStartAngle;
++  double centerX = aX;
++  double centerY = aY;
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    startAngle = NormalizePrismConicStartAngle(aStartAngle);
++    centerX = QuantizePrismConicCenter(aX);
++    centerY = QuantizePrismConicCenter(aY);
++  }
+-  return MakeAndAddRef<CanvasConicGradient>(this, aStartAngle, aX, aY);
++  return MakeAndAddRef<CanvasConicGradient>(this, startAngle, centerX, centerY);
+ }

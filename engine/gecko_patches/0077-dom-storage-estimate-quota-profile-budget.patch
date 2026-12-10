@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 77/79] dom/quota: enforce per-profile storage budget ceiling and bucketed usage in StorageManager::Estimate
+License: MIT OR Apache-2.0
+
+diff --git a/dom/quota/StorageManager.cpp b/dom/quota/StorageManager.cpp
+index 3000077..4000077 100644
+--- a/dom/quota/StorageManager.cpp
++++ b/dom/quota/StorageManager.cpp
+@@ -22,5 +22,7 @@
+ #include "mozilla/dom/StorageManager.h"
+ #include "mozilla/dom/StorageManagerBinding.h"
+ #include "mozilla/dom/Promise.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
+ 
+ namespace mozilla::dom {
+@@ -275,6 +277,29 @@ void StorageManager::ResolveEstimateWithUsage(Promise* aPromise,
+   MOZ_ASSERT(aPromise);
++  uint64_t effectiveUsage = aUsage;
++  uint64_t effectiveQuota = aQuota;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::storage_quota::DeviceProfile dev;
++    dev.seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D3737ULL;
++    dev.device_memory_gb = profile->device_memory_gb > 0.0
++                               ? static_cast<std::uint32_t>(profile->device_memory_gb)
++                               : 8U;
++    dev.hardware_concurrency =
++        profile->cpu_cores > 0 ? profile->cpu_cores : 8U;
++    dev.is_64bit_process = true;
++    const auto synth =
++        prism::storage_quota::SynthesizeStorageEstimate(dev, effectiveUsage);
++    if (synth.quota_bytes > 0) {
++      effectiveQuota = synth.quota_bytes;
++    }
++    constexpr uint64_t kUsageBucketBytes = 1024ULL * 1024ULL;
++    effectiveUsage = (effectiveUsage / kUsageBucketBytes) * kUsageBucketBytes;
++    if (effectiveUsage > effectiveQuota) {
++      effectiveUsage = effectiveQuota;
++    }
++  }
+   StorageEstimate estimate;
+-  estimate.mUsage.Construct(aUsage);
+-  estimate.mQuota.Construct(aQuota);
++  estimate.mUsage.Construct(effectiveUsage);
++  estimate.mQuota.Construct(effectiveQuota);
+   aPromise->MaybeResolve(estimate);
+ }
+diff --git a/dom/quota/QuotaManager.cpp b/dom/quota/QuotaManager.cpp
+index 3000177..4000177 100644
+--- a/dom/quota/QuotaManager.cpp
++++ b/dom/quota/QuotaManager.cpp
+@@ -42,5 +42,7 @@
+ #include "mozilla/dom/quota/QuotaManager.h"
+ #include "mozilla/OriginAttributes.h"
+ #include "nsIPrincipal.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
+ 
+ namespace mozilla::dom::quota {
+@@ -1968,5 +1970,21 @@ uint64_t QuotaManager::GetTemporaryStorageLimit() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::storage_quota::DeviceProfile dev;
++    dev.seed =
++        profile->canvas_seed != 0 ? profile->canvas_seed : 0x505249534D3737ULL;
++    dev.device_memory_gb = profile->device_memory_gb > 0.0
++                               ? static_cast<std::uint32_t>(profile->device_memory_gb)
++                               : 8U;
++    dev.hardware_concurrency =
++        profile->cpu_cores > 0 ? profile->cpu_cores : 8U;
++    dev.is_64bit_process = true;
++    const auto synth =
++        prism::storage_quota::SynthesizeStorageEstimate(dev, 0ULL);
++    if (synth.quota_bytes > 0) {
++      return synth.quota_bytes;
++    }
++  }
+   if (mTemporaryStorageLimit == 0) {
+     return 0;
+   }
+   return mTemporaryStorageLimit;
+ }

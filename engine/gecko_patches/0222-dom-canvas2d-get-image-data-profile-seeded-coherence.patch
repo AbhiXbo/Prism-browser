@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 222/225] dom/canvas: enforce Canvas2D getImageData profile-seeded pixel readback coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000222..4000222
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -46,4 +46,38 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/ImageData.h"
++#include "nsIPrincipal.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++#include <cstdint>
++#include <span>
++#include <string_view>
++
++namespace {
++
++void ApplyPrismCanvas2DReadbackCoherence(
++    const prism::PrismRuntimeProfile& aProfile, std::string_view aOrigin,
++    uint8_t* aRgbaBytes, uint32_t aWidth, uint32_t aHeight,
++    bool aIsOffscreen) noexcept {
++  if (!aRgbaBytes || aWidth == 0 || aHeight == 0 || aProfile.canvas_seed == 0) {
++    return;
++  }
++  const size_t stride = static_cast<size_t>(aWidth) * 4u;
++  const size_t byteLen = stride * static_cast<size_t>(aHeight);
++  const uint64_t canvasSeed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, prism::seed_domain::kCanvas2D, 0u);
++  prism::canvas::FarbleConfig cfg;
++  cfg.sample_period = 64u;
++  cfg.skip_pure_black_and_white = true;
++  prism::canvas::CanvasFarbler farbler(cfg);
++  prism::canvas::MutablePixelBufferView view{
++      std::span<uint8_t>(aRgbaBytes, byteLen),
++      aWidth,
++      aHeight,
++      stride,
++  };
++  const auto surface = aIsOffscreen
++                           ? prism::canvas::CanvasSurface::kOffscreenCanvas
++                           : prism::canvas::CanvasSurface::kMainThreadCanvas;
++  (void)farbler.FarbleInPlace(view, canvasSeed, aOrigin, surface);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -5640,7 +5674,28 @@ already_AddRefed<ImageData> CanvasRenderingContext2D::GetImageData(
+     JSContext* aCx, double aSx, double aSy, double aSw, double aSh,
+     ErrorResult& aRv) {
+   RefPtr<ImageData> imageData =
+       GetImageDataInternal(aCx, aSx, aSy, aSw, aSh, aRv);
+   if (aRv.Failed() || !imageData) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && profile->canvas_seed != 0) {
++    const uint32_t width = imageData->Width();
++    const uint32_t height = imageData->Height();
++    if (uint8_t* bytes = imageData->GetWritableRgbaBytes()) {
++      nsAutoCString originUtf8;
++      if (nsIPrincipal* principal = GetCanvasPrincipal()) {
++        principal->GetOrigin(originUtf8);
++      }
++      const std::string_view originView(originUtf8.BeginReading(),
++                                        originUtf8.Length());
++      ApplyPrismCanvas2DReadbackCoherence(*profile, originView, bytes, width,
++                                          height, mOffscreenCanvas != nullptr);
++    }
++  }
+   return imageData.forget();
+ }
+diff --git a/dom/canvas/ImageData.cpp b/dom/canvas/ImageData.cpp
+index 3000322..4000322
+--- a/dom/canvas/ImageData.cpp
++++ b/dom/canvas/ImageData.cpp
+@@ -22,4 +22,6 @@
+ #include "mozilla/dom/ImageData.h"
+ #include "js/ArrayBuffer.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
+ 
+ namespace mozilla::dom {
+@@ -118,5 +120,16 @@ uint8_t* ImageData::GetWritableRgbaBytes() {
+   if (!mData || mWidth == 0 || mHeight == 0) {
+     return nullptr;
+   }
++  if (prism::PrismProfileLoader::GetActive()) {
++    const size_t expectedBytes =
++        static_cast<size_t>(mWidth) * static_cast<size_t>(mHeight) * 4u;
++    if (mDataByteLength < expectedBytes) {
++      return nullptr;
++    }
++  }
+   return GetWritableRgbaBytesInternal();
+ }

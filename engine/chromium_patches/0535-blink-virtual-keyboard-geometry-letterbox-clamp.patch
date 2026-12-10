@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 535/535] blink/virtual_keyboard: clamp VirtualKeyboard boundingRect to desktop-zero or mobile letterbox geometry
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/virtualkeyboard/virtual_keyboard.cc b/third_party/blink/renderer/modules/virtualkeyboard/virtual_keyboard.cc
+index a000537..b000537
+--- a/third_party/blink/renderer/modules/virtualkeyboard/virtual_keyboard.cc
++++ b/third_party/blink/renderer/modules/virtualkeyboard/virtual_keyboard.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/virtualkeyboard/virtual_keyboard.h"
+ #include "third_party/blink/renderer/core/geometry/dom_rect.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -78,5 +81,34 @@ void VirtualKeyboard::VirtualKeyboardOverlayChanged(
+     const gfx::Rect& keyboard_rect) {
+   gfx::Rect clamped_rect = keyboard_rect;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      if (!is_mobile) {
++        // Desktop profiles always report a zero VirtualKeyboard boundingRect
++        // so touchscreen laptops or OS tablet-mode IMEs cannot leak hardware.
++        clamped_rect = gfx::Rect();
++      } else {
++        // Mobile profiles clamp VirtualKeyboard boundingRect to the profile
++        // screen bounds and quantize height onto a 20-px grid so host IME
++        // keyboard chrome height cannot fingerprint the physical device.
++        const int max_w = static_cast<int>(profile->screen_width);
++        const int max_h = static_cast<int>(profile->screen_height);
++        constexpr int kKeyboardStepY = 20;
++        const int bounded_h =
++            max_h > 0 ? std::clamp(clamped_rect.height(), 0, max_h / 2)
++                      : std::max(0, clamped_rect.height());
++        const int quantized_h = (bounded_h / kKeyboardStepY) * kKeyboardStepY;
++        if (quantized_h > 0 && max_w > 0 && max_h >= quantized_h) {
++          clamped_rect =
++              gfx::Rect(0, max_h - quantized_h, max_w, quantized_h);
++        } else {
++          clamped_rect = gfx::Rect();
++        }
++      }
++    }
++  }
+   bounding_rect_ = DOMRect::Create(clamped_rect.x(), clamped_rect.y(),
+                                    clamped_rect.width(), clamped_rect.height());
+   DispatchEvent(*Event::Create(event_type_names::kGeometrychange));
+
+diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+index a000538..b000538
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -62,4 +62,7 @@
+ #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -1524,5 +1527,29 @@ void WebFrameWidgetImpl::NotifyVirtualKeyboardOverlayRect(
+     const gfx::Rect& keyboard_rect_in_dips) {
+   gfx::Rect clamped_rect = keyboard_rect_in_dips;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool is_mobile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      if (!is_mobile) {
++        clamped_rect = gfx::Rect();
++      } else {
++        // Synchronize CSS env(keyboard-inset-*) DIP bounds with the mobile
++        // letterboxed VirtualKeyboard boundingRect geometry.
++        const int max_w = static_cast<int>(profile->screen_width);
++        const int max_h = static_cast<int>(profile->screen_height);
++        constexpr int kKeyboardStepY = 20;
++        const int bounded_h =
++            max_h > 0 ? std::clamp(clamped_rect.height(), 0, max_h / 2)
++                      : std::max(0, clamped_rect.height());
++        const int quantized_h = (bounded_h / kKeyboardStepY) * kKeyboardStepY;
++        clamped_rect = (quantized_h > 0 && max_w > 0 && max_h >= quantized_h)
++                           ? gfx::Rect(0, max_h - quantized_h, max_w,
++                                       quantized_h)
++                           : gfx::Rect();
++      }
++    }
++  }
+   LocalRootImpl()->GetFrame()->NotifyVirtualKeyboardOverlayRect(
+       clamped_rect);
+ }

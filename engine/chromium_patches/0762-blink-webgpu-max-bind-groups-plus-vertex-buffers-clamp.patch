@@ -1,0 +1,85 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 762/765] blink/webgpu: clamp maxBindGroupsPlusVertexBuffers in GPUAdapter::requestDevice and GPUSupportedLimits
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index a000763..b000763
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -238,6 +241,37 @@ ScriptPromise<GPUDevice> GPUAdapter::requestDevice(
+     if (!ConvertRequiredLimits(descriptor->requiredLimits(), &required_limits,
+                                exception_state)) {
+       return EmptyPromise();
+     }
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Clamp requiredLimits.maxBindGroupsPlusVertexBuffers to the WebGPU
++        // baseline ceiling (24) so callers cannot probe discrete Vulkan/Metal
++        // /D3D12 host adapters advertising 32 or 48 combined binding slots.
++        constexpr std::uint32_t kAnchoredMaxBindGroupsPlusVertexBuffers = 24u;
++        const std::uint32_t req_combined =
++            required_limits.limits.maxBindGroupsPlusVertexBuffers;
++        if (req_combined != wgpu::kLimitU32Undefined) {
++          if (req_combined > kAnchoredMaxBindGroupsPlusVertexBuffers) {
++            exception_state.ThrowDOMException(
++                DOMExceptionCode::kOperationError,
++                "Requested maxBindGroupsPlusVertexBuffers exceeds anchored limit.");
++            return EmptyPromise();
++          }
++          required_limits.limits.maxBindGroupsPlusVertexBuffers =
++              std::min(req_combined, kAnchoredMaxBindGroupsPlusVertexBuffers);
++        }
++        const std::uint32_t req_bg = required_limits.limits.maxBindGroups;
++        const std::uint32_t req_vb = required_limits.limits.maxVertexBuffers;
++        if (req_bg != wgpu::kLimitU32Undefined &&
++            req_vb != wgpu::kLimitU32Undefined &&
++            (req_bg > kAnchoredMaxBindGroupsPlusVertexBuffers ||
++             req_vb > kAnchoredMaxBindGroupsPlusVertexBuffers - req_bg)) {
++          exception_state.ThrowDOMException(
++              DOMExceptionCode::kOperationError,
++              "Combined maxBindGroups and maxVertexBuffers exceed anchored limit.");
++          return EmptyPromise();
++        }
++      }
++    }
+     dawn_desc.requiredLimits = &required_limits;
+   }
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+index a000764..b000764
+--- a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_object_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -188,4 +191,17 @@ uint32_t GPUSupportedLimits::maxBindGroupsPlusVertexBuffers() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Expose the anchored WebGPU baseline of 24 combined bind groups plus
++      // vertex buffers on both adapter.limits and device.limits so hardware
++      // slot counts never diverge across host GPU architectures.
++      constexpr std::uint32_t kAnchoredMaxBindGroupsPlusVertexBuffers = 24u;
++      if (limits_.maxBindGroupsPlusVertexBuffers == 0u) {
++        return kAnchoredMaxBindGroupsPlusVertexBuffers;
++      }
++      return std::min<uint32_t>(limits_.maxBindGroupsPlusVertexBuffers,
++                                kAnchoredMaxBindGroupsPlusVertexBuffers);
++    }
++  }
+   return limits_.maxBindGroupsPlusVertexBuffers;
+ }
+ 

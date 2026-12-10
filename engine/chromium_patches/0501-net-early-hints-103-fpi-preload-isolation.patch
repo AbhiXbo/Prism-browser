@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 501/505] net/http+blink/loader: partition HTTP 103 Early Hints preload cache by FPI NetworkIsolationKey and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/net/http/http_cache.cc b/net/http/http_cache.cc
+index a000501..b000501
+--- a/net/http/http_cache.cc
++++ b/net/http/http_cache.cc
+@@ -22,4 +22,7 @@
+ #include "net/http/http_cache.h"
+ #include "net/base/load_flags.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace net {
+@@ -718,7 +721,39 @@ std::optional<std::string> HttpCache::GenerateCacheKeyForRequest(
+   if (!request || !request->url.is_valid()) {
+     return std::nullopt;
+   }
++  const bool is_early_hints_preload =
++      (request->load_flags & LOAD_PREFETCH) != 0 &&
++      request->is_early_hints_preload;
++  if (is_early_hints_preload) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Require a non-empty First-Party Isolation NetworkIsolationKey for
++        // HTTP 103 Early Hints preloads so cross-site navigations cannot
++        // probe or reuse unpartitioned preload cache entries.
++        if (request->network_isolation_key.IsEmpty() ||
++            request->network_isolation_key.IsTransient()) {
++          return std::nullopt;
++        }
++        static std::mutex g_eh_cache_mu;
++        static std::string g_last_eh_cache_scope;
++        const std::string eh_scope =
++            "prism_eh103_cache:" + profile->profile_id + "|" +
++            profile->anchor_id;
++        {
++          std::lock_guard<std::mutex> lock(g_eh_cache_mu);
++          g_last_eh_cache_scope = eh_scope;
++        }
++        std::optional<std::string> base_key = GenerateCacheKey(
++            request->url, request->load_flags, request->network_isolation_key,
++            request->upload_data_stream_identifier);
++        if (!base_key.has_value()) {
++          return std::nullopt;
++        }
++        return eh_scope + "|" + *base_key;
++      }
++    }
++  }
+   return GenerateCacheKey(request->url, request->load_flags,
+                           request->network_isolation_key,
+                           request->upload_data_stream_identifier);
+ }
+
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+index a000502..b000502
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+@@ -42,4 +42,7 @@
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -1642,6 +1645,35 @@ Resource* ResourceFetcher::MatchPreload(const FetchParameters& params,
+   if (!preloads_) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_preload_fpi_mu;
++      static std::string g_last_preload_fpi_scope;
++      const std::string current_scope =
++          "prism_eh103_preload:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_changed = false;
++      {
++        std::lock_guard<std::mutex> lock(g_preload_fpi_mu);
++        if (!g_last_preload_fpi_scope.empty() &&
++            g_last_preload_fpi_scope != current_scope) {
++          profile_changed = true;
++        }
++        g_last_preload_fpi_scope = current_scope;
++      }
++      // Evict stale preloads on profile switch and block cross-origin
++      // HTTP 103 Early Hints preload reuse outside the FPI partition.
++      const SecurityOrigin* doc_origin =
++          properties_->GetFetchClientSettingsObject().GetSecurityOrigin();
++      const scoped_refptr<const SecurityOrigin> req_origin =
++          SecurityOrigin::Create(params.Url());
++      if (profile_changed || !doc_origin ||
++          !doc_origin->IsSameOriginWith(req_origin.get())) {
++        preloads_->Clear();
++        return nullptr;
++      }
++    }
++  }
+   PreloadKey key(params.Url(), type);
+   auto it = preloads_->find(key);
+   if (it == preloads_->end()) {

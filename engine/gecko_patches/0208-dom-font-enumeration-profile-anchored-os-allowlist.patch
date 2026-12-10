@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 208/210] gfx/thebes: enforce font enumeration profile-anchored OS allowlist
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/gfx/thebes/gfxPlatformFontList.cpp b/gfx/thebes/gfxPlatformFontList.cpp
+index 3000208..4000208
+--- a/gfx/thebes/gfxPlatformFontList.cpp
++++ b/gfx/thebes/gfxPlatformFontList.cpp
+@@ -28,4 +28,31 @@
+ #include "gfxPlatformFontList.h"
+ #include "gfxFontEntry.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <span>
++#include <string_view>
++
++namespace {
++
++prism::fonts::TargetOS ResolvePrismFontEnumTargetOs(
++    prism::OsFamily aFamily) noexcept {
++  switch (aFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return prism::fonts::TargetOS::kMacOS15Sequoia;
++    case prism::OsFamily::kLinux:
++      return prism::fonts::TargetOS::kUbuntuLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::fonts::TargetOS::kAndroid15;
++    case prism::OsFamily::kWindows:
++    default:
++      return prism::fonts::TargetOS::kWindows11;
++  }
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -842,6 +869,20 @@ void gfxPlatformFontList::GetFontList(nsAtom* aLangGroup,
+                                       const nsACString& aGenericFamily,
+                                       nsTArray<nsString>& aListOfFonts) {
+   aListOfFonts.Clear();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::fonts::TargetOS targetOs =
++        ResolvePrismFontEnumTargetOs(profile->os_family_enum);
++    const std::span<const std::string_view> catalog =
++        prism::fonts::GetSystemFontCatalog(targetOs);
++    aListOfFonts.SetCapacity(catalog.size());
++    for (const std::string_view family : catalog) {
++      aListOfFonts.AppendElement(
++          NS_ConvertUTF8toUTF16(family.data(), family.size()));
++    }
++    return;
++  }
+   GetFontListInternal(aLangGroup, aGenericFamily, aListOfFonts);
+ }
+diff --git a/gfx/thebes/gfxUserFontSet.cpp b/gfx/thebes/gfxUserFontSet.cpp
+index 3000308..4000308
+--- a/gfx/thebes/gfxUserFontSet.cpp
++++ b/gfx/thebes/gfxUserFontSet.cpp
+@@ -22,4 +22,29 @@
+ #include "gfxUserFontSet.h"
+ #include "gfxPlatformFontList.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++prism::fonts::TargetOS ResolvePrismUserFontTargetOs(
++    prism::OsFamily aFamily) noexcept {
++  switch (aFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return prism::fonts::TargetOS::kMacOS15Sequoia;
++    case prism::OsFamily::kLinux:
++      return prism::fonts::TargetOS::kUbuntuLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::fonts::TargetOS::kAndroid15;
++    case prism::OsFamily::kWindows:
++    default:
++      return prism::fonts::TargetOS::kWindows11;
++  }
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -612,4 +637,14 @@ gfxFontEntry* gfxUserFontSet::FindLocalFont(const nsACString& aFontName,
+                                             const gfxFontStyle& aStyle) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const prism::fonts::TargetOS targetOs =
++        ResolvePrismUserFontTargetOs(profile->os_family_enum);
++    const std::string_view nameView(aFontName.BeginReading(),
++                                    aFontName.Length());
++    if (!prism::fonts::IsFontAllowed(targetOs, nameView, true)) {
++      return nullptr;
++    }
++  }
+   return FindLocalFontInternal(aFontName, aStyle);
+ }

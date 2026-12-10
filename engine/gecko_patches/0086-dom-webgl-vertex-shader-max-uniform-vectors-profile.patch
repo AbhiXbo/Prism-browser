@@ -1,0 +1,72 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 86/89] dom/canvas: anchor WebGL MAX_VERTEX_UNIFORM_VECTORS, MAX_FRAGMENT_UNIFORM_VECTORS, and MAX_VARYING_VECTORS to active Prism GPU profile
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000086..4000086 100644
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -36,5 +36,33 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLContextUtils.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++struct PrismShaderUniformLimits {
++  int32_t maxVertexUniformVectors;
++  int32_t maxFragmentUniformVectors;
++  int32_t maxVaryingVectors;
++  int32_t maxVertexUniformComponents;
++  int32_t maxFragmentUniformComponents;
++};
++
++PrismShaderUniformLimits ResolvePrismShaderUniformLimits(
++    prism::OsFamily osFamily) {
++  switch (osFamily) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return {256, 256, 15, 1024, 1024};
++    case prism::OsFamily::kMacOS:
++      return {1024, 1024, 31, 4096, 4096};
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    default:
++      return {4096, 1024, 30, 16384, 4096};
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -2950,6 +2978,29 @@ void ClientWebGLContext::GetParameter(JSContext* cx, GLenum pname,
+   if (IsContextLost()) {
+     aRetval.setNull();
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismShaderUniformLimits limits =
++        ResolvePrismShaderUniformLimits(profile->os_family_enum);
++    switch (pname) {
++      case LOCAL_GL_MAX_VERTEX_UNIFORM_VECTORS:
++        aRetval.set(JS::Int32Value(limits.maxVertexUniformVectors));
++        return;
++      case LOCAL_GL_MAX_FRAGMENT_UNIFORM_VECTORS:
++        aRetval.set(JS::Int32Value(limits.maxFragmentUniformVectors));
++        return;
++      case LOCAL_GL_MAX_VARYING_VECTORS:
++        aRetval.set(JS::Int32Value(limits.maxVaryingVectors));
++        return;
++      case LOCAL_GL_MAX_VERTEX_UNIFORM_COMPONENTS:
++        aRetval.set(JS::Int32Value(limits.maxVertexUniformComponents));
++        return;
++      case LOCAL_GL_MAX_FRAGMENT_UNIFORM_COMPONENTS:
++        aRetval.set(JS::Int32Value(limits.maxFragmentUniformComponents));
++        return;
++      default:
++        break;
++    }
++  }
+   GetParameterInternal(cx, pname, aRetval, rv);
+ }

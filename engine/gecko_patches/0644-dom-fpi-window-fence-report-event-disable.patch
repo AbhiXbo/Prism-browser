@@ -1,0 +1,95 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 644/645] dom/fencedframes: disable window.fence.reportEvent and automatic Fenced Frames reporting beacons under FPI
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/fencedframes/Fence.cpp b/dom/fencedframes/Fence.cpp
+index 3000644..4000644
+--- a/dom/fencedframes/Fence.cpp
++++ b/dom/fencedframes/Fence.cpp
+@@ -18,4 +18,21 @@
+ #include "mozilla/dom/Fence.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldDisableFenceReportEventUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -112,7 +129,12 @@ void Fence::ReportEvent(const ReportEventType& aEvent, ErrorResult& aRv) {
+   nsIPrincipal* principal = GetWindowPrincipal();
+   if (!principal) {
+     aRv.ThrowSecurityError("window.fence.reportEvent requires an active principal");
+     return;
+   }
++  if (ShouldDisableFenceReportEventUnderFpi(principal->OriginAttributesRef())) {
++    // Suppress Fenced Frames reporting beacons under FPI and active Prism
++    // profiles without leaking partition state via thrown errors.
++    return;
++  }
+   DispatchFenceReportEvent(aEvent, principal->OriginAttributesRef(), aRv);
+ }
+@@ -148,8 +170,12 @@ void Fence::SetReportEventDataForAutomaticBeacons(const FenceEvent& aEvent,
+                                                   ErrorResult& aRv) {
+   nsIPrincipal* principal = GetWindowPrincipal();
+   if (!principal) {
+     aRv.ThrowSecurityError("window.fence automatic beacons require an active principal");
+     return;
+   }
++  if (ShouldDisableFenceReportEventUnderFpi(principal->OriginAttributesRef())) {
++    ClearAutomaticBeaconData();
++    return;
++  }
+   StoreAutomaticBeaconData(aEvent, principal->OriginAttributesRef(), aRv);
+ }
+diff --git a/dom/fencedframes/FenceBeaconDispatcher.cpp b/dom/fencedframes/FenceBeaconDispatcher.cpp
+index 3000744..4000744
+--- a/dom/fencedframes/FenceBeaconDispatcher.cpp
++++ b/dom/fencedframes/FenceBeaconDispatcher.cpp
+@@ -20,4 +20,21 @@
+ #include "FenceBeaconDispatcher.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldDropFenceBeaconUnderFpi(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -88,8 +105,11 @@ nsresult FenceBeaconDispatcher::QueueReportingBeacon(
+     const nsACString& aDestinationUrl,
+     const nsACString& aEventType,
+     const OriginAttributes& aOriginAttributes) {
+   if (aDestinationUrl.IsEmpty() || aEventType.IsEmpty()) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (ShouldDropFenceBeaconUnderFpi(aOriginAttributes)) {
++    return NS_OK;
++  }
+   return EnqueueOutboundFenceBeacon(aDestinationUrl, aEventType, aOriginAttributes);
+ }

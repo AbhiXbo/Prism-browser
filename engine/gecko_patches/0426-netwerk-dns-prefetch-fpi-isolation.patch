@@ -1,0 +1,106 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 426/430] netwerk/dns + dom/html: enforce First-Party Isolation (FPI) and active Prism profile partitioning for speculative DNS prefetch requests
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/dns/nsDNSService2.cpp b/netwerk/dns/nsDNSService2.cpp
+index 3000426..4000426
+--- a/netwerk/dns/nsDNSService2.cpp
++++ b/netwerk/dns/nsDNSService2.cpp
+@@ -26,4 +26,35 @@
+ #include "nsDNSService2.h"
+ #include "nsHostResolver.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++nsAutoCString BuildPrismDnsPrefetchScopeKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_dns_prefetch:");
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return key;
++}
++
++bool ShouldBlockPrismDnsPrefetch(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return true;
++  }
++  return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++         aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -784,4 +815,23 @@ nsresult nsDNSService::AsyncResolveInternal(
+     const OriginAttributes& aOriginAttributes, nsICancelable** aResult) {
++  if (aFlags & nsIDNSService::RESOLVE_SPECULATE) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        if (ShouldBlockPrismDnsPrefetch(*profile, aOriginAttributes)) {
++          if (aResult) {
++            *aResult = nullptr;
++          }
++          return NS_ERROR_ABORT;
++        }
++        const nsAutoCString scopeKey =
++            BuildPrismDnsPrefetchScopeKey(*profile, aOriginAttributes);
++        if (!mPrismPrefetchScopeKey.IsEmpty() &&
++            mPrismPrefetchScopeKey != scopeKey) {
++          mResolver->FlushCache(false);
++        }
++        mPrismPrefetchScopeKey.Assign(scopeKey);
++      }
++    }
++  }
+   if (mDisablePrefetch && (aFlags & nsIDNSService::RESOLVE_SPECULATE)) {
+     return NS_ERROR_DNS_LOOKUP_QUEUE_FULL;
+   }
+diff --git a/dom/html/nsHTMLDNSPrefetch.cpp b/dom/html/nsHTMLDNSPrefetch.cpp
+index 3000526..4000526
+--- a/dom/html/nsHTMLDNSPrefetch.cpp
++++ b/dom/html/nsHTMLDNSPrefetch.cpp
+@@ -18,4 +18,23 @@
+ #include "nsHTMLDNSPrefetch.h"
+ #include "nsIDNSService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool IsPrismHtmlDnsPrefetchBlocked(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++        return true;
++      }
++      return aOriginAttributes.mFirstPartyDomain.IsEmpty() &&
++             aOriginAttributes.mPartitionKey.IsEmpty();
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ using namespace mozilla;
+@@ -142,5 +161,8 @@ nsresult nsHTMLDNSPrefetch::Prefetch(
+     const nsACString& aHostname, bool aIsHttps,
+     const OriginAttributes& aOriginAttributes, nsIDNSService::DNSFlags aFlags) {
++  if (IsPrismHtmlDnsPrefetchBlocked(aOriginAttributes)) {
++    return NS_OK;
++  }
+   if (IsAllowed(aIsHttps)) {
+     return sPrefetches->Submit(aHostname, aIsHttps, aOriginAttributes, aFlags);
+   }

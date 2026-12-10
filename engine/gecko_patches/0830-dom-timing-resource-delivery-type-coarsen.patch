@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 830/830] dom/performance + netwerk/protocol/http: coarsen PerformanceResourceTiming deliveryType and HttpBaseChannel delivery-type classification under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceResourceTiming.cpp b/dom/performance/PerformanceResourceTiming.cpp
+index 3000830..4000830
+--- a/dom/performance/PerformanceResourceTiming.cpp
++++ b/dom/performance/PerformanceResourceTiming.cpp
+@@ -24,4 +24,30 @@
+ #include "PerformanceResourceTiming.h"
+ #include "mozilla/dom/PerformanceResourceTimingBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismResourceDeliveryTypeCoarsenActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void CoarsenPrismDeliveryTypeString(nsAString& aDeliveryType,
++                                    bool aTimingAllowed) {
++  if (!aTimingAllowed) {
++    aDeliveryType.Truncate();
++    return;
++  }
++  if (aDeliveryType.EqualsLiteral("cache")) {
++    return;
++  }
++  // Collapse speculative, prefetch, or internal transport sub-types to the
++  // baseline empty deliveryType token so cache-tier state is not exposed.
++  aDeliveryType.Truncate();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -312,6 +338,10 @@ void PerformanceResourceTiming::GetDeliveryType(nsAString& aDeliveryType) const {
+   if (!mTimingData) {
+     aDeliveryType.Truncate();
+     return;
+   }
+   mTimingData->GetDeliveryType(aDeliveryType);
++  if (IsPrismResourceDeliveryTypeCoarsenActive()) {
++    CoarsenPrismDeliveryTypeString(aDeliveryType,
++                                   mTimingData->TimingAllowed());
++  }
+ }
+diff --git a/netwerk/protocol/http/HttpBaseChannel.cpp b/netwerk/protocol/http/HttpBaseChannel.cpp
+index 3000830..4000830
+--- a/netwerk/protocol/http/HttpBaseChannel.cpp
++++ b/netwerk/protocol/http/HttpBaseChannel.cpp
+@@ -46,4 +46,23 @@
+ #include "HttpBaseChannel.h"
+ #include "nsHttpChannel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool IsPrismChannelDeliveryTypeGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void NormalizePrismChannelDeliveryType(nsACString& aOutType) {
++  if (aOutType.EqualsLiteral("cache")) {
++    return;
++  }
++  aOutType.Truncate();
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -4812,3 +4831,6 @@ nsresult HttpBaseChannel::GetDeliveryType(nsACString& aDeliveryType) {
+   aDeliveryType = mDeliveryType;
++  if (IsPrismChannelDeliveryTypeGuardActive()) {
++    NormalizePrismChannelDeliveryType(aDeliveryType);
++  }
+   return NS_OK;
+ }

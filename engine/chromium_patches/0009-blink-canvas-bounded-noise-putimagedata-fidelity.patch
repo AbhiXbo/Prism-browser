@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 9/16] blink/canvas: apply bounded deterministic readback noise while preserving putImageData fidelity
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h
+index 1000011..2000011 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h
+@@ -412,5 +412,9 @@ class MODULES_EXPORT BaseRenderingContext2D {
+   bool origin_tainted_by_content_ = false;
+   bool did_draw_text_ = false;
++  // Tracks whether rendered primitives (paths, text, shaders) were drawn since
++  // the last full-surface putImageData call so unmodified putImageData pixels
++  // are preserved verbatim on readback.
++  bool has_rendered_primitives_ = false;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 1000012..2000012 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -38,5 +38,7 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h"
+ #include "third_party/blink/renderer/core/html/canvas/image_data.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -1842,6 +1844,12 @@ void BaseRenderingContext2D::putImageData(ImageData* data,
+   if (!WritePixels(data, dx, dy, dirty_rect)) {
+     return;
+   }
++  // Preserve exact pixel fidelity when putImageData writes unmodified pixels
++  // across the full canvas surface without subsequent primitive rendering.
++  if (dx == 0 && dy == 0 && data->width() == Width() &&
++      data->height() == Height()) {
++    has_rendered_primitives_ = false;
++  }
+ }
+ 
+ ImageData* BaseRenderingContext2D::getImageDataInternal(
+@@ -1918,7 +1926,26 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+   if (!image_data) {
+     return nullptr;
+   }
++  if (has_rendered_primitives_) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const std::uint64_t seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++          profile->canvas_seed, prism::seed_domain::kCanvas2D);
++      auto* bytes = image_data->data()->Data();
++      const std::size_t byte_len = image_data->data()->byteLength();
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(bytes, byte_len),
++          static_cast<std::uint32_t>(image_data->width()),
++          static_cast<std::uint32_t>(image_data->height()),
++          static_cast<std::size_t>(image_data->width()) * 4u};
++      const auto surface = IsOffscreenCanvas()
++                               ? prism::canvas::CanvasSurface::kOffscreenCanvas
++                               : prism::canvas::CanvasSurface::kMainThreadCanvas;
++      prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(
++          view, seed, GetExecutionContextOriginString(), surface);
++    }
++  }
+   return image_data;
+ }
+ 
+ }  // namespace blink

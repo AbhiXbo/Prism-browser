@@ -1,0 +1,107 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 501/505] dom/webgpu: partition GPU pipeline cache keys per active Prism profile and enforce deterministic warmup timing
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/webgpu/Device.cpp b/dom/webgpu/Device.cpp
+index 3000501..4000501
+--- a/dom/webgpu/Device.cpp
++++ b/dom/webgpu/Device.cpp
+@@ -26,4 +26,39 @@
+ #include "Device.h"
+ #include "RenderPipeline.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++constexpr uint64_t kPrismWebGpuPipelineCacheSalt = 0x505249534D504950ULL;
++
++[[nodiscard]] uint64_t HashPrismPipelinePartitionKey(
++    std::string_view aProfileId, std::string_view aAnchorId) noexcept {
++  uint64_t hash = 14695981039346656037ULL ^ kPrismWebGpuPipelineCacheSalt;
++  auto mix = [&](std::string_view aSegment) noexcept {
++    for (const unsigned char ch : aSegment) {
++      hash ^= static_cast<uint64_t>(ch);
++      hash *= 1099511628211ULL;
++    }
++    hash ^= 0xFFULL;
++    hash *= 1099511628211ULL;
++  };
++  mix(aProfileId);
++  mix(aAnchorId);
++  return hash;
++}
++
++[[nodiscard]] uint64_t ResolvePrismPipelineCachePartition() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return HashPrismPipelinePartitionKey(profile->profile_id,
++                                           profile->anchor_id);
++    }
++  }
++  return 0ULL;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -342,4 +377,10 @@ already_AddRefed<RenderPipeline> Device::CreateRenderPipeline(
+     const dom::GPURenderPipelineDescriptor& aDesc) {
+   PipelineCacheKey cacheKey = BuildRenderPipelineCacheKey(aDesc);
++  const uint64_t partitionKey = ResolvePrismPipelineCachePartition();
++  if (partitionKey != 0ULL) {
++    cacheKey.mProfilePartitionHash = partitionKey;
++    cacheKey.mAllowGlobalDiskCacheReuse = false;
++    cacheKey.mDisableCrossOriginWarmupHit = true;
++  }
+   return CreateRenderPipelineWithCacheKey(aDesc, cacheKey);
+ }
+diff --git a/dom/webgpu/ComputePipeline.cpp b/dom/webgpu/ComputePipeline.cpp
+index 3000601..4000601
+--- a/dom/webgpu/ComputePipeline.cpp
++++ b/dom/webgpu/ComputePipeline.cpp
+@@ -18,4 +18,33 @@
+ #include "ComputePipeline.h"
+ #include "Device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr double kPrismPipelineWarmupQuantumMs = 4.0;
++constexpr double kPrismPipelineWarmupFloorMs = 4.0;
++constexpr double kPrismPipelineWarmupMaxMs = 2000.0;
++
++[[nodiscard]] bool IsPrismPipelineWarmupDeterminismActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double QuantizePrismPipelineWarmupMs(double aElapsedMs) noexcept {
++  if (!std::isfinite(aElapsedMs) || aElapsedMs <= 0.0) {
++    return kPrismPipelineWarmupFloorMs;
++  }
++  const double clamped = std::clamp(aElapsedMs, kPrismPipelineWarmupFloorMs,
++                                    kPrismPipelineWarmupMaxMs);
++  return std::ceil(clamped / kPrismPipelineWarmupQuantumMs) *
++         kPrismPipelineWarmupQuantumMs;
++}
++
++}  // namespace
+ 
+ namespace mozilla::webgpu {
+@@ -128,4 +157,8 @@ double ComputePipeline::ComputeAsyncReadyDelayMs(
+     double aRawCompileElapsedMs) const {
+   double readyDelayMs = aRawCompileElapsedMs;
++  if (IsPrismPipelineWarmupDeterminismActive()) {
++    const double quantizedMs = QuantizePrismPipelineWarmupMs(readyDelayMs);
++    readyDelayMs = std::max(0.0, quantizedMs - aRawCompileElapsedMs);
++  }
+   return readyDelayMs;
+ }

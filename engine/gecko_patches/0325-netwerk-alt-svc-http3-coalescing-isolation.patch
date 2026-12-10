@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 325/325] netwerk/protocol/http: enforce Alt-Svc HTTP/3 connection coalescing isolation per profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000325..4000325
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -30,4 +30,26 @@
+ #include "Http3Session.h"
+ #include "nsHttpConnectionInfo.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++bool IsPrismHttp3CoalescingAllowed(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aSessionAttrs,
++    const mozilla::OriginAttributes& aCandidateAttrs) noexcept {
++  if (aProfile.socks5_auth.enabled && aProfile.socks5_auth.remote_dns) {
++    return false;
++  }
++  if (aSessionAttrs.mFirstPartyDomain != aCandidateAttrs.mFirstPartyDomain) {
++    return false;
++  }
++  if (aSessionAttrs.mPartitionKey != aCandidateAttrs.mPartitionKey) {
++    return false;
++  }
++  return aSessionAttrs.mPrivateBrowsingId == aCandidateAttrs.mPrivateBrowsingId;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1620,6 +1642,14 @@ bool Http3Session::TestJoinConnection(const nsACString& aHostname,
+     int32_t aPort, const OriginAttributes& aCandidateAttrs) {
+   if (!mConnInfo) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (!IsPrismHttp3CoalescingAllowed(
++              *profile, mConnInfo->GetOriginAttributes(), aCandidateAttrs)) {
++        return false;
++      }
++    }
++  }
+   return TestJoinConnectionInternal(aHostname, aPort, aCandidateAttrs);
+ }
+diff --git a/netwerk/protocol/http/nsHttpConnectionMgr.cpp b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+index 3000425..4000425
+--- a/netwerk/protocol/http/nsHttpConnectionMgr.cpp
++++ b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
+@@ -36,4 +36,6 @@
+ #include "nsHttpConnectionMgr.h"
+ #include "Http3Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace mozilla::net {
+@@ -2840,4 +2842,17 @@ nsHttpConnection* nsHttpConnectionMgr::FindCoalescableHttp3Connection(
+     const nsACString& aHashKey, const OriginAttributes& aOriginAttributes) {
+   MOZ_ASSERT(OnSocketThread());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (profile->socks5_auth.enabled && profile->socks5_auth.remote_dns) {
++      return nullptr;
++    }
++    if (!profile->profile_id.empty()) {
++      std::string scopedHash("prism_h3_coalesce:");
++      scopedHash.append(profile->profile_id);
++      scopedHash.push_back('|');
++      scopedHash.append(aHashKey.BeginReading(), aHashKey.Length());
++      nsCString partitionedKey(scopedHash.data(), scopedHash.size());
++      return LookupHttp3ConnectionByHashKey(partitionedKey, aOriginAttributes);
++    }
++  }
+   return LookupHttp3ConnectionByHashKey(aHashKey, aOriginAttributes);
+ }

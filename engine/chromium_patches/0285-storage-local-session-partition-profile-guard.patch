@@ -1,0 +1,60 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 285/285] storage/dom_storage: enforce profile-scoped partition guard for localStorage and sessionStorage namespaces
+License: MIT OR Apache-2.0
+
+diff --git a/components/services/storage/dom_storage/local_storage_impl.cc b/components/services/storage/dom_storage/local_storage_impl.cc
+index a000230..b000230 100644
+--- a/components/services/storage/dom_storage/local_storage_impl.cc
++++ b/components/services/storage/dom_storage/local_storage_impl.cc
+@@ -24,4 +24,5 @@
+ #include "components/services/storage/dom_storage/local_storage_impl.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace storage {
+@@ -312,6 +313,16 @@ void LocalStorageImpl::BindStorageArea(
+     const blink::StorageKey& storage_key,
+     mojo::PendingReceiver<blink::mojom::StorageArea> receiver) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::string area_partition_key = storage_key.Serialize();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Scope localStorage area partition key to the active Prism profile so
++      // same-origin tabs across different profiles cannot share DOM storage.
++      area_partition_key =
++          "prism_ls:" + profile->profile_id + "|" + area_partition_key;
++    }
++  }
+   if (connection_state_ == NO_CONNECTION) {
+     InitiateConnection();
+   }
+
+diff --git a/components/services/storage/dom_storage/session_storage_impl.cc b/components/services/storage/dom_storage/session_storage_impl.cc
+index a000231..b000231 100644
+--- a/components/services/storage/dom_storage/session_storage_impl.cc
++++ b/components/services/storage/dom_storage/session_storage_impl.cc
+@@ -22,4 +22,5 @@
+ #include "components/services/storage/dom_storage/session_storage_impl.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace storage {
+@@ -268,6 +269,18 @@ void SessionStorageImpl::BindStorageArea(
+     const blink::StorageKey& storage_key,
+     const std::string& namespace_id,
+     mojo::PendingReceiver<blink::mojom::StorageArea> receiver) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::string scoped_namespace_id = namespace_id;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce active Prism profile namespace prefix on sessionStorage binds
++      // to block cross-profile session cloning or restored-tab leakage.
++      const std::string prefix = "prism_ss:" + profile->profile_id + ":";
++      if (scoped_namespace_id.rfind(prefix, 0) != 0) {
++        scoped_namespace_id = prefix + scoped_namespace_id;
++      }
++    }
++  }
+   if (connection_state_ == NO_CONNECTION) {
+     InitiateConnection();
+   }

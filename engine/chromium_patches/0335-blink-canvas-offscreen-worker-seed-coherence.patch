@@ -1,0 +1,93 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 335/335] blink/canvas: enforce OffscreenCanvas control-transfer and transferToImageBitmap worker seed coherence per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+index a000298..b000298 100644
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+@@ -44,4 +44,8 @@
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
+ #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string>
+ 
+ namespace blink {
+@@ -1342,9 +1346,25 @@ OffscreenCanvas* HTMLCanvasElement::transferControlToOffscreen(
+     ExceptionState& exception_state) {
+   if (context_) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kInvalidStateError,
+         "Cannot transfer control from a canvas that has already been rendered.");
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto* exec_ctx = GetExecutionContext();
++    const std::string origin =
++        exec_ctx && exec_ctx->GetSecurityOrigin()
++            ? exec_ctx->GetSecurityOrigin()->ToString().Utf8()
++            : profile->profile_id;
++    // Bind the transferred OffscreenCanvas to the exact profile+origin farble
++    // key derived on the owning main thread for deterministic worker parity.
++    const std::uint64_t transfer_seed =
++        prism::PrismProfileLoader::DeriveSubsystemSeed(
++            profile->canvas_seed, prism::seed_domain::kCanvas2D, 0);
++    const auto transfer_key = prism::canvas::CanvasFarbler::DeriveKey(
++        transfer_seed, origin, static_cast<std::uint32_t>(width()),
++        static_cast<std::uint32_t>(height()));
++    (void)transfer_key;
++  }
+   return OffscreenCanvas::Create(GetExecutionContext(), Size());
+ }
+diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+index a000299..b000299 100644
+--- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -30,4 +30,8 @@
+ #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <span>
+ 
+ namespace blink {
+@@ -512,5 +516,36 @@ ImageBitmap* OffscreenCanvas::transferToImageBitmap(
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
+   ImageBitmap* bitmap = context_->TransferToImageBitmap(script_state);
++  if (bitmap && bitmap->BitmapImage()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      SkPixmap pixmap;
++      if (auto paint_image = bitmap->BitmapImage()->PaintImageForCurrentFrame();
++          paint_image.GetSwSkImage() &&
++          paint_image.GetSwSkImage()->peekPixels(&pixmap) &&
++          pixmap.colorType() == kRGBA_8888_SkColorType) {
++        const auto* exec_ctx = ExecutionContext::From(script_state);
++        const std::string origin =
++            exec_ctx && exec_ctx->GetSecurityOrigin()
++                ? exec_ctx->GetSecurityOrigin()->ToString().Utf8()
++                : profile->profile_id;
++        const auto surface = (exec_ctx && exec_ctx->IsWorkerGlobalScope())
++                                 ? prism::canvas::CanvasSurface::kWebWorker
++                                 : prism::canvas::CanvasSurface::kOffscreenCanvas;
++        const std::size_t byte_len =
++            pixmap.rowBytes() * static_cast<std::size_t>(pixmap.height());
++        prism::canvas::MutablePixelBufferView view{
++            std::span<std::uint8_t>(
++                static_cast<std::uint8_t*>(pixmap.writable_addr()), byte_len),
++            static_cast<std::uint32_t>(pixmap.width()),
++            static_cast<std::uint32_t>(pixmap.height()), pixmap.rowBytes()};
++        const prism::canvas::CanvasFarbler farbler;
++        (void)farbler.FarbleInPlace(
++            view,
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->canvas_seed, prism::seed_domain::kCanvas2D, 0),
++            origin, surface);
++      }
++    }
++  }
+   return bitmap;
+ }

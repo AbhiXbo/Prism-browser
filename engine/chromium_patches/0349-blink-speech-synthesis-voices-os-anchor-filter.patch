@@ -1,0 +1,92 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 349/350] content/speech+blink: filter SpeechSynthesis voice lists by OS anchor at Mojo IPC and Blink voice construction boundaries
+License: MIT OR Apache-2.0
+
+diff --git a/content/browser/speech/speech_synthesis_impl.cc b/content/browser/speech/speech_synthesis_impl.cc
+index a0002c6..b0002c6 100644
+--- a/content/browser/speech/speech_synthesis_impl.cc
++++ b/content/browser/speech/speech_synthesis_impl.cc
+@@ -16,4 +16,9 @@
+ #include "content/browser/speech/speech_synthesis_impl.h"
+ #include "content/public/browser/tts_controller.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/speech/prism_speech_voices_synth.h"
++#include <cstdint>
++#include <string>
++#include <vector>
+ 
+ namespace content {
+@@ -142,3 +147,46 @@ void SpeechSynthesisImpl::OnVoicesChanged() {
+   std::vector<blink::mojom::SpeechSynthesisVoicePtr> out_voices;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::speech::SpeechProfileConfig cfg;
++    switch (profile->os_family_enum) {
++      case prism::OsFamily::kMacOS:
++        cfg.platform = prism::speech::OsPlatform::kMacOS;
++        break;
++      case prism::OsFamily::kLinux:
++        cfg.platform = prism::speech::OsPlatform::kLinux;
++        break;
++      case prism::OsFamily::kAndroid:
++        cfg.platform = prism::speech::OsPlatform::kAndroid;
++        break;
++      case prism::OsFamily::kIOS:
++        cfg.platform = prism::speech::OsPlatform::kIOS;
++        break;
++      case prism::OsFamily::kWindows:
++      case prism::OsFamily::kUnknown:
++        cfg.platform = prism::speech::OsPlatform::kWindows;
++        break;
++    }
++    cfg.profile_seed = profile->canvas_seed ^ profile->audio_seed;
++    cfg.primary_locale =
++        profile->locale.empty() ? std::string("en-US") : profile->locale;
++    cfg.accepted_locales = {cfg.primary_locale};
++    cfg.locale_filter_mode =
++        prism::speech::LocaleFilterMode::kAcceptedLanguages;
++    const std::vector<prism::speech::SynthesizedVoice> catalog =
++        prism::speech::SynthesizeVoiceCatalog(cfg);
++    out_voices.reserve(catalog.size());
++    for (const prism::speech::SynthesizedVoice& voice : catalog) {
++      auto mojo_voice = blink::mojom::SpeechSynthesisVoice::New();
++      mojo_voice->voice_uri = voice.voice_uri;
++      mojo_voice->name = voice.name;
++      mojo_voice->lang = voice.lang;
++      mojo_voice->is_local_service = voice.local_service;
++      mojo_voice->is_default = voice.is_default;
++      out_voices.push_back(std::move(mojo_voice));
++    }
++    for (const auto& client : observer_set_) {
++      client->OnSetVoiceList(mojo::Clone(out_voices));
++    }
++    return;
++  }
+   std::vector<VoiceData> voices;
+   TtsController::GetInstance()->GetVoices(browser_context_, &voices);
+diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis_voice.cc b/third_party/blink/renderer/modules/speech/speech_synthesis_voice.cc
+index a0002c7..b0002c7 100644
+--- a/third_party/blink/renderer/modules/speech/speech_synthesis_voice.cc
++++ b/third_party/blink/renderer/modules/speech/speech_synthesis_voice.cc
+@@ -26,4 +26,8 @@
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis_voice.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/speech/prism_speech_voices_synth.h"
++#include <string>
++#include <string_view>
+ 
+ namespace blink {
+@@ -42,3 +46,13 @@ SpeechSynthesisVoice::SpeechSynthesisVoice(
+     PlatformSpeechSynthesisVoice* voice)
+     : platform_voice_(voice) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (platform_voice_ != nullptr) {
++      const std::string raw_lang = platform_voice_->Lang().Utf8();
++      const std::string normalized =
++          prism::speech::NormalizeLocaleTag(raw_lang);
++      if (!normalized.empty() && normalized != raw_lang) {
++        platform_voice_->SetLang(String::FromUTF8(normalized));
++      }
++    }
++  }
+ }

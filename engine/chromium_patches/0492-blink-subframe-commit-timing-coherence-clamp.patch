@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 492/495] blink/frame: clamp subframe commit timing and align cross-frame rAF phase under active Prism profiles
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+index a000493..b000493
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -42,4 +42,7 @@
+ #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
+ #include "components/viz/common/frame_sinks/begin_frame_args.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -1624,5 +1627,28 @@ void WebFrameWidgetImpl::BeginMainFrame(const viz::BeginFrameArgs& args) {
+   viz::BeginFrameArgs effective_args = args;
+   base::TimeTicks frame_time = effective_args.frame_time;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !ForMainFrame()) {
++      // Snap subframe BeginMainFrame timestamps onto a profile-coherent
++      // 60 Hz (16.6667 ms) phase grid derived from the active profile seed so
++      // cross-origin subframes cannot measure host compositor commit skew.
++      constexpr double kCoherentFrameIntervalUs = 16666.6667;
++      const std::uint64_t phase_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->rects_seed, prism::seed_domain::kClientRects, 492ULL);
++      const double phase_offset_us =
++          static_cast<double>(phase_seed % 16667ULL);
++      const double raw_us =
++          static_cast<double>(frame_time.since_origin().InMicroseconds());
++      const double aligned_us =
++          std::floor((raw_us - phase_offset_us) / kCoherentFrameIntervalUs) *
++              kCoherentFrameIntervalUs +
++          phase_offset_us;
++      frame_time = base::TimeTicks() +
++                   base::Microseconds(static_cast<int64_t>(aligned_us));
++      effective_args.frame_time = frame_time;
++      effective_args.interval = base::Microseconds(16667);
++    }
++  }
+   UpdateLifecycle(WebLifecycleUpdate::kAll, DocumentUpdateReason::kBeginMainFrame);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index a000494..b000494
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -54,4 +54,7 @@
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -3912,5 +3915,24 @@ void LocalFrameView::ServiceScriptedAnimations(
+     base::TimeTicks monotonic_frame_begin_time) {
+   base::TimeTicks dispatch_time = monotonic_frame_begin_time;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !frame_->IsOutermostMainFrame()) {
++      // Align subframe requestAnimationFrame callback timestamps onto the
++      // shared 60 Hz phase epoch so parent and child frames observe a
++      // coherent rAF cadence without sub-frame phase-drift leakage.
++      constexpr double kRafPhaseStepMs = 16.6667;
++      const std::uint64_t phase_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->rects_seed, prism::seed_domain::kClientRects, 492ULL);
++      const double phase_offset_ms =
++          static_cast<double>(phase_seed % 16667ULL) / 1000.0;
++      const double raw_ms = dispatch_time.since_origin().InMillisecondsF();
++      const double quantized_ms =
++          std::floor((raw_ms - phase_offset_ms) / kRafPhaseStepMs) *
++              kRafPhaseStepMs +
++          phase_offset_ms;
++      dispatch_time = base::TimeTicks() + base::Milliseconds(quantized_ms);
++    }
++  }
+   if (Document* document = frame_->GetDocument()) {
+     document->GetScriptedAnimationController().ServiceScriptedAnimations(
+         dispatch_time);

@@ -1,0 +1,75 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 519/520] blink/payments/goods: enforce Digital Goods API default-deny under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/payments/goods/dom_window_digital_goods.cc b/third_party/blink/renderer/modules/payments/goods/dom_window_digital_goods.cc
+index a00051c..b00051c
+--- a/third_party/blink/renderer/modules/payments/goods/dom_window_digital_goods.cc
++++ b/third_party/blink/renderer/modules/payments/goods/dom_window_digital_goods.cc
+@@ -16,4 +16,5 @@
+ #include "third_party/blink/renderer/modules/payments/goods/dom_window_digital_goods.h"
+ #include "third_party/blink/renderer/modules/payments/goods/digital_goods_service.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -78,6 +79,16 @@ ScriptPromise<DigitalGoodsService> DOMWindowDigitalGoods::GetDigitalGoodsService
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Default-deny Digital Goods API under active Prism profiles so
++      // origins cannot probe Play Store, ChromeOS, or TWA billing backends.
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kNotAllowedError,
++          "Digital Goods API is disabled under active Prism profile");
++      return EmptyPromise();
++    }
++  }
+   if (payment_method.empty()) {
+     exception_state.ThrowTypeError("Empty payment method.");
+     return EmptyPromise();
+
+diff --git a/third_party/blink/renderer/modules/payments/goods/digital_goods_service.cc b/third_party/blink/renderer/modules/payments/goods/digital_goods_service.cc
+index a00051d..b00051d
+--- a/third_party/blink/renderer/modules/payments/goods/digital_goods_service.cc
++++ b/third_party/blink/renderer/modules/payments/goods/digital_goods_service.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/modules/payments/goods/digital_goods_service.h"
+ #include "third_party/blink/renderer/modules/payments/goods/digital_goods_type_converters.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -112,6 +113,15 @@ ScriptPromise<IDLSequence<ItemDetails>> DigitalGoodsService::getDetails(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Defense-in-depth default-deny for SKU metadata lookups.
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kNotAllowedError,
++          "Digital Goods API is disabled under active Prism profile");
++      return EmptyPromise();
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<ItemDetails>>>(
+           script_state, exception_state.GetContext());
+@@ -154,6 +164,15 @@ ScriptPromise<IDLSequence<PurchaseDetails>> DigitalGoodsService::listPurchases(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Defense-in-depth default-deny for purchase history enumeration.
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kNotAllowedError,
++          "Digital Goods API is disabled under active Prism profile");
++      return EmptyPromise();
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<PurchaseDetails>>>(
+           script_state, exception_state.GetContext());

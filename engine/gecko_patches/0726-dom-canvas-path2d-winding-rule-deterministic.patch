@@ -1,0 +1,148 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 726/730] dom/canvas + gfx/2d: enforce deterministic Path2D winding-rule fill and clip tessellation under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000726..4000726
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -78,4 +78,38 @@
+ #include "CanvasRenderingContext2D.h"
+ #include "CanvasPath.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++#include <cstdint>
++
++namespace {
++
++constexpr float kPrismPathWindingQuantizationScale = 256.0f;
++
++[[nodiscard]] bool IsPrismPathWindingAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] mozilla::gfx::FillRule ResolvePrismCanonicalFillRule(
++    mozilla::dom::CanvasWindingRule aWinding) noexcept {
++  return (aWinding == mozilla::dom::CanvasWindingRule::Evenodd)
++             ? mozilla::gfx::FillRule::FILL_EVEN_ODD
++             : mozilla::gfx::FillRule::FILL_WINDING;
++}
++
++[[nodiscard]] mozilla::gfx::Float SnapPrismWindingTolerance(
++    mozilla::gfx::Float aValue) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0f;
++  }
++  const float snapped =
++      std::nearbyintf(aValue * kPrismPathWindingQuantizationScale) /
++      kPrismPathWindingQuantizationScale;
++  return (snapped == 0.0f) ? 0.0f : snapped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -3512,10 +3546,17 @@ void CanvasRenderingContext2D::Fill(const CanvasPath& aPath,
+                                     const CanvasWindingRule& aWinding) {
+-  FillRule fillRule = (aWinding == CanvasWindingRule::Evenodd)
+-                          ? FillRule::FILL_EVEN_ODD
+-                          : FillRule::FILL_WINDING;
++  const FillRule fillRule = ResolvePrismCanonicalFillRule(aWinding);
+   RefPtr<gfx::Path> path = aPath.GetPath(fillRule, mTarget);
+   if (!path) {
+     return;
+   }
++  if (IsPrismPathWindingAnchorActive()) {
++    const gfx::Rect bounds = path->GetBounds();
++    const gfx::Float snappedWidth = SnapPrismWindingTolerance(bounds.Width());
++    const gfx::Float snappedHeight = SnapPrismWindingTolerance(bounds.Height());
++    if (snappedWidth <= 0.0f && snappedHeight <= 0.0f) {
++      return;
++    }
++    path = path->CopyToBuilder(fillRule)->Finish();
++  }
+   FillImpl(path);
+ }
+@@ -3554,10 +3595,14 @@ void CanvasRenderingContext2D::Clip(const CanvasPath& aPath,
+                                     const CanvasWindingRule& aWinding) {
+-  FillRule fillRule = (aWinding == CanvasWindingRule::Evenodd)
+-                          ? FillRule::FILL_EVEN_ODD
+-                          : FillRule::FILL_WINDING;
++  const FillRule fillRule = ResolvePrismCanonicalFillRule(aWinding);
+   RefPtr<gfx::Path> path = aPath.GetPath(fillRule, mTarget);
+   if (!path) {
+     return;
+   }
++  if (IsPrismPathWindingAnchorActive()) {
++    RefPtr<gfx::PathBuilder> canonicalBuilder = path->CopyToBuilder(fillRule);
++    if (canonicalBuilder) {
++      path = canonicalBuilder->Finish();
++    }
++  }
+   ClipImpl(path);
+ }
+diff --git a/gfx/2d/PathSkia.cpp b/gfx/2d/PathSkia.cpp
+index 3000826..4000826
+--- a/gfx/2d/PathSkia.cpp
++++ b/gfx/2d/PathSkia.cpp
+@@ -18,4 +18,36 @@
+ #include "PathSkia.h"
+ #include "HelpersSkia.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++constexpr SkScalar kPrismSkiaVertexGridScale = 256.0f;
++
++[[nodiscard]] bool IsPrismSkiaWindingAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] SkScalar CanonicalizePrismSkiaCoord(SkScalar aCoord) noexcept {
++  if (!std::isfinite(aCoord)) {
++    return 0.0f;
++  }
++  const SkScalar quantized =
++      std::nearbyintf(aCoord * kPrismSkiaVertexGridScale) /
++      kPrismSkiaVertexGridScale;
++  return (quantized == 0.0f) ? 0.0f : quantized;
++}
++
++void CanonicalizePrismSkiaFillType(SkPath& aPath,
++                                   mozilla::gfx::FillRule aFillRule) noexcept {
++  aPath.setFillType(aFillRule == mozilla::gfx::FillRule::FILL_EVEN_ODD
++                        ? SkPathFillType::kEvenOdd
++                        : SkPathFillType::kWinding);
++}
++
++}  // namespace
+ 
+ namespace mozilla::gfx {
+@@ -142,7 +174,16 @@ already_AddRefed<PathBuilder> PathSkia::CopyToBuilder(
+     FillRule aFillRule) const {
+   SkPath copy = mPath;
+-  copy.setFillType(aFillRule == FillRule::FILL_EVEN_ODD
+-                       ? SkPathFillType::kEvenOdd
+-                       : SkPathFillType::kWinding);
++  CanonicalizePrismSkiaFillType(copy, aFillRule);
++  if (IsPrismSkiaWindingAnchorActive() && copy.countPoints() > 0) {
++    const int pointCount = copy.countPoints();
++    for (int i = 0; i < pointCount; ++i) {
++      const SkPoint pt = copy.getPoint(i);
++      const SkScalar qx = CanonicalizePrismSkiaCoord(pt.fX);
++      const SkScalar qy = CanonicalizePrismSkiaCoord(pt.fY);
++      if (qx != pt.fX || qy != pt.fY) {
++        copy.setPoint(i, qx, qy);
++      }
++    }
++  }
+   return MakeAndAddRef<PathBuilderSkia>(std::move(copy), aFillRule);
+ }

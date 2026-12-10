@@ -1,0 +1,94 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 483/485] blink/webgpu: anchor WebGPU bind group layout binding ceilings and pipeline layout validation to active profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+index a000485..b000485
+--- a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h"
+ #include "third_party/blink/renderer/modules/webgpu/dawn_conversions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -112,6 +115,45 @@ uint32_t GPUSupportedLimits::maxBindingsPerBindGroup() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Anchor maxBindingsPerBindGroup to the active profile's mobile/desktop
++    // WebGPU tier so high-end discrete host adapters do not expose larger
++    // descriptor set capacities.
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const std::uint32_t anchored_ceiling = is_mobile ? 640u : 1000u;
++    return std::min<std::uint32_t>(limits_.maxBindingsPerBindGroup,
++                                   anchored_ceiling);
++  }
+   return limits_.maxBindingsPerBindGroup;
+ }
++
++uint32_t GPUSupportedLimits::maxDynamicUniformBuffersPerPipelineLayout() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    (void)profile;
++    constexpr std::uint32_t kAnchoredDynamicUniformBuffers = 8u;
++    return std::min<std::uint32_t>(
++        limits_.maxDynamicUniformBuffersPerPipelineLayout,
++        kAnchoredDynamicUniformBuffers);
++  }
++  return limits_.maxDynamicUniformBuffersPerPipelineLayout;
++}
++
++uint32_t GPUSupportedLimits::maxDynamicStorageBuffersPerPipelineLayout() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    (void)profile;
++    constexpr std::uint32_t kAnchoredDynamicStorageBuffers = 4u;
++    return std::min<std::uint32_t>(
++        limits_.maxDynamicStorageBuffersPerPipelineLayout,
++        kAnchoredDynamicStorageBuffers);
++  }
++  return limits_.maxDynamicStorageBuffersPerPipelineLayout;
++}
+ 
+ uint32_t GPUSupportedLimits::maxSampledTexturesPerShaderStage() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    (void)profile;
++    constexpr std::uint32_t kAnchoredSampledTextures = 16u;
++    return std::min<std::uint32_t>(limits_.maxSampledTexturesPerShaderStage,
++                                   kAnchoredSampledTextures);
++  }
+   return limits_.maxSampledTexturesPerShaderStage;
+ }
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_pipeline_layout.cc b/third_party/blink/renderer/modules/webgpu/gpu_pipeline_layout.cc
+index a000486..b000486
+--- a/third_party/blink/renderer/modules/webgpu/gpu_pipeline_layout.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_pipeline_layout.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_pipeline_layout.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace blink {
+@@ -42,5 +44,19 @@ GPUPipelineLayout* GPUPipelineLayout::Create(
+     GPUDevice* device,
+     const GPUPipelineLayoutDescriptor* webgpu_desc) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    // Enforce the anchored bind group slot ceiling before constructing the
++    // Dawn pipeline layout so oversized bindGroupLayouts arrays emit identical
++    // validation diagnostics across host GPUs.
++    (void)profile;
++    constexpr std::uint32_t kAnchoredMaxBindGroups = 4u;
++    if (webgpu_desc &&
++        webgpu_desc->bindGroupLayouts().size() > kAnchoredMaxBindGroups) {
++      device->InjectError(
++          wgpu::ErrorType::Validation,
++          "bindGroupLayouts length exceeds anchored maxBindGroups limit");
++      return MakeGarbageCollected<GPUPipelineLayout>(device, nullptr);
++    }
++  }
+   DCHECK(device);
+   DCHECK(webgpu_desc);
+   std::string label;

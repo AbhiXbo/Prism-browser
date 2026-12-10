@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 134/135] dom/webtransport + netwerk: align WebTransport ALPN negotiation and QUIC transport profile parameters
+License: MIT OR Apache-2.0
+
+diff --git a/dom/webtransport/api/WebTransport.cpp b/dom/webtransport/api/WebTransport.cpp
+index 3000134..4000134 100644
+--- a/dom/webtransport/api/WebTransport.cpp
++++ b/dom/webtransport/api/WebTransport.cpp
+@@ -28,4 +28,22 @@
+ #include "mozilla/dom/WebTransport.h"
+ #include "mozilla/dom/WebTransportBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++mozilla::dom::WebTransportCongestionControl NormalizePrismCongestionControl(
++    mozilla::dom::WebTransportCongestionControl aRequested,
++    prism::OsFamily aOsFamily) noexcept {
++  if (aRequested != mozilla::dom::WebTransportCongestionControl::Default) {
++    return aRequested;
++  }
++  if (aOsFamily == prism::OsFamily::kAndroid ||
++      aOsFamily == prism::OsFamily::kIOS) {
++    return mozilla::dom::WebTransportCongestionControl::Low_latency;
++  }
++  return mozilla::dom::WebTransportCongestionControl::Default;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -188,5 +206,14 @@ already_AddRefed<WebTransport> WebTransport::Constructor(
+     const GlobalObject& aGlobal, const nsAString& aURL,
+     const WebTransportOptions& aOptions, ErrorResult& aRv) {
+   WebTransportOptions normalizedOptions = aOptions;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    normalizedOptions.mCongestionControl = NormalizePrismCongestionControl(
++        aOptions.mCongestionControl, profile->os_family_enum);
++    if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kProxyOnly ||
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++      normalizedOptions.mAllowPooling = true;
++      normalizedOptions.mRequireUnreliable = false;
++    }
++  }
+   return ConstructorInternal(aGlobal, aURL, normalizedOptions, aRv);
+ }
+diff --git a/netwerk/protocol/webtransport/WebTransportSessionProxy.cpp b/netwerk/protocol/webtransport/WebTransportSessionProxy.cpp
+index 3000234..4000234 100644
+--- a/netwerk/protocol/webtransport/WebTransportSessionProxy.cpp
++++ b/netwerk/protocol/webtransport/WebTransportSessionProxy.cpp
+@@ -22,4 +22,33 @@
+ #include "WebTransportSessionProxy.h"
+ #include "nsIHttpChannel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++
++namespace {
++
++struct PrismWebTransportProfile {
++  const char* alpn_token;
++  uint32_t max_datagram_frame_size;
++  uint32_t initial_max_streams_bidi;
++  uint32_t initial_max_data_bytes;
++};
++
++PrismWebTransportProfile ResolvePrismWebTransportProfile(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      return {"h3", 1200u, 100u, 15728640u};
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return {"h3", 1200u, 64u, 6291456u};
++    case prism::OsFamily::kLinux:
++      return {"h3", 1200u, 100u, 10485760u};
++    case prism::OsFamily::kWindows:
++    default:
++      return {"h3", 1200u, 100u, 15728640u};
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -246,8 +275,17 @@ nsresult WebTransportSessionProxy::ConfigureTransportProfile(
+     nsACString& aOutAlpn, uint32_t* aOutMaxDatagramSize,
+     uint32_t* aOutMaxBidiStreams, uint32_t* aOutInitialMaxData) {
+   if (!aOutMaxDatagramSize || !aOutMaxBidiStreams || !aOutInitialMaxData) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismWebTransportProfile wt =
++        ResolvePrismWebTransportProfile(*profile);
++    aOutAlpn.Assign(wt.alpn_token);
++    *aOutMaxDatagramSize = wt.max_datagram_frame_size;
++    *aOutMaxBidiStreams = wt.initial_max_streams_bidi;
++    *aOutInitialMaxData = wt.initial_max_data_bytes;
++    return NS_OK;
++  }
+   return ConfigureTransportProfileInternal(
+       aOutAlpn, aOutMaxDatagramSize, aOutMaxBidiStreams, aOutInitialMaxData);
+ }

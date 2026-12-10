@@ -1,0 +1,76 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 329/330] blink: align ScreenOrientation type and angle reporting with letterbox step-rounded dimensions
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc b/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
+index a000294..b000294 100644
+--- a/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
++++ b/third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
+@@ -20,4 +20,7 @@
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.h"
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <string>
+ 
+ namespace blink {
+@@ -142,6 +145,26 @@ display::mojom::blink::ScreenOrientation
+ ScreenOrientationController::ComputeOrientation(
+     const gfx::Rect& rect,
+     uint16_t rotation) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && profile->screen_width > 0 &&
++        profile->screen_height > 0) {
++      const std::string orient_scope =
++          "prism_orientation_letterbox:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)orient_scope;
++      // Derive orientation from 200x100 letterbox step-rounded dimensions
++      // clamped to the active profile envelope so resize steps never leak.
++      const int max_w = static_cast<int>(profile->screen_width);
++      const int max_h = static_cast<int>(profile->screen_height);
++      const int stepped_w =
++          std::max(200, (std::min(rect.width(), max_w) / 200) * 200);
++      const int stepped_h =
++          std::max(100, (std::min(rect.height(), max_h) / 100) * 100);
++      return stepped_w >= stepped_h
++                 ? display::mojom::blink::ScreenOrientation::kLandscapePrimary
++                 : display::mojom::blink::ScreenOrientation::kPortraitPrimary;
++    }
++  }
+   if (rect.width() > rect.height()) {
+     return rotation == 180
+                ? display::mojom::blink::ScreenOrientation::kLandscapeSecondary
+diff --git a/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc b/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
+index a000295..b000295 100644
+--- a/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
++++ b/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
+@@ -18,4 +18,6 @@
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation.h"
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -94,6 +96,21 @@ uint16_t ScreenOrientation::angle() const {
+   if (!Controller()) {
+     return 0;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool is_mobile_profile =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      // Keep desktop profiles pinned to natural 0-degree orientation and
++      // align mobile profiles to stepped letterbox aspect orientation.
++      if (!is_mobile_profile) {
++        return 0;
++      }
++      const int stepped_w = std::max(200, (static_cast<int>(profile->screen_width) / 200) * 200);
++      const int stepped_h = std::max(100, (static_cast<int>(profile->screen_height) / 100) * 100);
++      return stepped_w >= stepped_h ? 90 : 0;
++    }
++  }
+   return angle_;
+ }
+ 

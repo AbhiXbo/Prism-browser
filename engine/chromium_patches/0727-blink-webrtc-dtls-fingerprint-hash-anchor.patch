@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 727/730] blink/webrtc: anchor RTCDtlsTransport and RTCCertificate fingerprint hash algorithm to canonical sha-256
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_certificate.cc b/third_party/blink/renderer/modules/peerconnection/rtc_certificate.cc
+index a000728..b000728
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_certificate.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_certificate.cc
+@@ -22,4 +22,8 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_certificate.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_dtls_fingerprint.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <string>
+ 
+ namespace blink {
+@@ -42,12 +46,38 @@ HeapVector<Member<RTCDtlsFingerprint>> RTCCertificate::getFingerprints() {
+   HeapVector<Member<RTCDtlsFingerprint>> fingerprints;
+   std::unique_ptr<webrtc::SSLFingerprint> fp =
+       webrtc::SSLFingerprint::CreateFromCertificate(*certificate_);
+   if (fp) {
+-    RTCDtlsFingerprint* fingerprint = RTCDtlsFingerprint::Create();
+-    fingerprint->setAlgorithm(String::FromUTF8(fp->algorithm));
+-    fingerprint->setValue(String::FromUTF8(fp->GetRfc4572Fingerprint()));
+-    fingerprints.push_back(fingerprint);
++    std::string algorithm = fp->algorithm;
++    std::string value = fp->GetRfc4572Fingerprint();
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Canonicalize DTLS certificate fingerprint hash algorithm to RFC 8122
++        // lowercase "sha-256" and normalize hex casing so TLS crypto-backend
++        // digest defaults cannot fingerprint the host BoringSSL/OS build.
++        std::transform(algorithm.begin(), algorithm.end(), algorithm.begin(),
++                       [](unsigned char c) {
++                         return static_cast<char>(std::tolower(c));
++                       });
++        if (algorithm != "sha-256") {
++          std::unique_ptr<webrtc::SSLFingerprint> sha256_fp =
++              webrtc::SSLFingerprint::Create("sha-256",
++                                             certificate_->identity());
++          if (sha256_fp) {
++            algorithm = "sha-256";
++            value = sha256_fp->GetRfc4572Fingerprint();
++          }
++        }
++        std::transform(value.begin(), value.end(), value.begin(),
++                       [](unsigned char c) {
++                         return static_cast<char>(std::tolower(c));
++                       });
++      }
++    }
++    RTCDtlsFingerprint* fingerprint = RTCDtlsFingerprint::Create();
++    fingerprint->setAlgorithm(String::FromUTF8(algorithm));
++    fingerprint->setValue(String::FromUTF8(value));
++    fingerprints.push_back(fingerprint);
+   }
+   return fingerprints;
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_dtls_transport.cc b/third_party/blink/renderer/modules/peerconnection/rtc_dtls_transport.cc
+index a000729..b000729
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_dtls_transport.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_dtls_transport.cc
+@@ -24,4 +24,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_dtls_transport.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_ice_transport.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/webrtc/rtc_base/ssl_fingerprint.h"
++#include <string>
+ 
+ namespace blink {
+@@ -134,10 +137,25 @@ void RTCDtlsTransport::OnStateChange(webrtc::DtlsTransportInformation info) {
+   current_state_ = info;
+   if (current_state_.state() == webrtc::DtlsTransportState::kConnected) {
+     remote_certificates_.clear();
+     if (info.remote_ssl_certificates()) {
++      const bool enforce_sha256_anchor = []() {
++        if (auto profile = prism::PrismProfileLoader::GetActive()) {
++          return !profile->profile_id.empty();
++        }
++        return false;
++      }();
+       for (size_t i = 0; i < info.remote_ssl_certificates()->GetSize(); ++i) {
+         const webrtc::SSLCertificate& cert =
+             info.remote_ssl_certificates()->Get(i);
++        if (enforce_sha256_anchor) {
++          // Verify each exposed remote DTLS certificate supports canonical
++          // SHA-256 digest computation before surfacing DER bytes to JS.
++          std::unique_ptr<webrtc::SSLFingerprint> sha256_fp =
++              webrtc::SSLFingerprint::Create("sha-256", cert);
++          if (!sha256_fp || sha256_fp->algorithm != "sha-256") {
++            continue;
++          }
++        }
+         webrtc::Buffer der_cert;
+         cert.ToDER(&der_cert);
+         remote_certificates_.push_back(

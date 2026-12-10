@@ -1,0 +1,117 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 456/460] netwerk/cookie: enforce CHIPS Partitioned cookie attribute validation and First-Party Isolation (FPI) per active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/cookie/CookieParser.cpp b/netwerk/cookie/CookieParser.cpp
+index 3000456..4000456
+--- a/netwerk/cookie/CookieParser.cpp
++++ b/netwerk/cookie/CookieParser.cpp
+@@ -22,4 +22,43 @@
+ #include "CookieParser.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismChipsFpiActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool HasValidChipsPartitionScope(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty();
++}
++
++[[nodiscard]] bool ValidatePrismChipsAttributes(
++    bool aIsPartitioned,
++    bool aIsSecure,
++    bool aIsForeign,
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  if (!IsPrismChipsFpiActive()) {
++    return true;
++  }
++  if (aIsPartitioned && !aIsSecure) {
++    return false;
++  }
++  if (aIsPartitioned && !HasValidChipsPartitionScope(aOriginAttributes)) {
++    return false;
++  }
++  if (aIsForeign && !aIsPartitioned) {
++    return false;
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -164,5 +203,12 @@ void CookieParser::ParseAttributes(nsACString& aCookieHeader,
+   if (mCookieData.isPartitioned() && !mCookieData.isSecure()) {
+     RejectCookie(RejectedInvalidPartitionedAttribute);
+     return;
+   }
++  if (!ValidatePrismChipsAttributes(mCookieData.isPartitioned(),
++                                    mCookieData.isSecure(),
++                                    mIsForeign,
++                                    mOriginAttributes)) {
++    RejectCookie(RejectedInvalidPartitionedAttribute);
++    return;
++  }
+ }
+diff --git a/netwerk/cookie/CookieService.cpp b/netwerk/cookie/CookieService.cpp
+index 3000556..4000556
+--- a/netwerk/cookie/CookieService.cpp
++++ b/netwerk/cookie/CookieService.cpp
+@@ -28,4 +28,29 @@
+ #include "CookieService.h"
+ #include "CookieCommons.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++mozilla::OriginAttributes ScopeChipsOriginAttributes(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aBaseAttrs) {
++  mozilla::OriginAttributes scoped = aBaseAttrs;
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoString chipsKey;
++  chipsKey.AssignLiteral(u"prism_chips:");
++  chipsKey.Append(NS_ConvertUTF8toUTF16(
++      nsDependentCSubstring(scopeId.data(), scopeId.size())));
++  chipsKey.Append(u'|');
++  chipsKey.Append(aBaseAttrs.mFirstPartyDomain);
++  chipsKey.Append(u'|');
++  chipsKey.Append(aBaseAttrs.mPartitionKey);
++  scoped.mPartitionKey = chipsKey;
++  return scoped;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -510,5 +535,15 @@ nsresult CookieService::SetCookieStringFromHttp(
+     nsIURI* aHostURI,
+     const nsACString& aCookieHeader,
+     nsIChannel* aChannel) {
++  OriginAttributes effectiveAttrs = aOriginAttributes;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (aIsForeign && effectiveAttrs.mFirstPartyDomain.IsEmpty() &&
++          effectiveAttrs.mPartitionKey.IsEmpty()) {
++        return NS_OK;
++      }
++      effectiveAttrs = ScopeChipsOriginAttributes(*profile, effectiveAttrs);
++    }
++  }
+-  return SetCookieInternal(aHostURI, aOriginAttributes, aCookieHeader, aChannel);
++  return SetCookieInternal(aHostURI, effectiveAttrs, aCookieHeader, aChannel);
+ }

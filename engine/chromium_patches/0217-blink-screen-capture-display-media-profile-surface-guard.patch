@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 217/220] blink/mediastream+content: enforce Screen Capture getDisplayMedia profile surface guard
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+index a0001a6..b0001a6 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -22,4 +22,7 @@
+ #include "third_party/blink/renderer/modules/mediastream/media_devices.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace blink {
+@@ -218,6 +221,23 @@ ScriptPromise<MediaStream> MediaDevices::getDisplayMedia(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors) {
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<MediaStream>>(
++              script_state);
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          "Screen capture is isolated by the active Prism profile policy."));
++      return resolver->Promise();
++    }
++  }
+   return SendUserMediaRequest(
+       script_state, blink::mojom::blink::MediaStreamType::DISPLAY_VIDEO_CAPTURE,
+       options, exception_state);
+diff --git a/content/browser/renderer_host/media/media_stream_manager.cc b/content/browser/renderer_host/media/media_stream_manager.cc
+index a0001a7..b0001a7 100644
+--- a/content/browser/renderer_host/media/media_stream_manager.cc
++++ b/content/browser/renderer_host/media/media_stream_manager.cc
+@@ -26,4 +26,7 @@
+ #include "content/browser/renderer_host/media/media_stream_manager.h"
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace content {
+@@ -1042,6 +1045,21 @@ void MediaStreamManager::GenerateStreams(
+     const blink::StreamControls& controls,
+     MediaDeviceSaltAndOrigin salt_and_origin,
+     GenerateStreamsCallback generate_streams_callback) {
++  const bool is_display_capture =
++      controls.video.stream_type ==
++          blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE ||
++      controls.video.stream_type ==
++          blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE_THIS_TAB;
++  if (is_display_capture) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      prism::sensors::ProfileConfig cfg;
++      cfg.profile_seed = profile->canvas_seed;
++      cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++      cfg.force_suppress_sensors = true;
++      const std::string& scope =
++          !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++      if (scope.empty() || cfg.force_suppress_sensors) {
++        std::move(generate_streams_callback)
++            .Run(blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED,
++                 std::string(), nullptr, false);
++        return;
++      }
++    }
++  }
+   DCHECK_CURRENTLY_ON(BrowserThread::IO);
+   if (generate_streams_callback.is_null()) {
+     return;

@@ -1,0 +1,105 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 834/835] v8/intl: anchor Intl.ListFormat format/formatToParts ICU formatter locale and available-locale fallback
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-list-format.cc b/v8/src/objects/js-list-format.cc
+index a000837..b000837
+--- a/v8/src/objects/js-list-format.cc
++++ b/v8/src/objects/js-list-format.cc
+@@ -22,4 +22,9 @@
+ #include "src/objects/js-list-format.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "unicode/listformatter.h"
++#include "unicode/locid.h"
++#include <memory>
++#include <string>
+ 
+ namespace v8::internal {
+@@ -286,6 +291,29 @@ MaybeDirectHandle<String> JSListFormat::FormatList(
+     Isolate* isolate, DirectHandle<JSListFormat> format,
+     DirectHandle<FixedArray> list) {
+   icu::ListFormatter* icu_formatter = format->icu_formatter()->raw();
++  std::unique_ptr<icu::ListFormatter> anchored_formatter;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // When formatting a list under an active Prism profile, fall back to an
++      // ICU ListFormatter bound to the anchored profile locale if the stored
++      // locale tag is empty or undetermined ("und"), preventing host ICU data
++      // table leakage in conjunction/disjunction/unit formatting output.
++      std::string stored_locale = format->locale()->ToCString().get();
++      if (stored_locale.empty() || stored_locale == "und") {
++        UErrorCode status = U_ZERO_ERROR;
++        icu::Locale anchored =
++            icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++        if (U_SUCCESS(status) && !anchored.isBogus()) {
++          anchored_formatter.reset(icu::ListFormatter::createInstance(
++              anchored, GetIcuType(format->type()),
++              GetIcuWidth(format->style()), status));
++          if (U_SUCCESS(status) && anchored_formatter) {
++            icu_formatter = anchored_formatter.get();
++          }
++        }
++      }
++    }
++  }
+   DCHECK_NOT_NULL(icu_formatter);
+   return FormatListCommon<String>(isolate, icu_formatter, list,
+                                   FormatListToString);
+@@ -312,6 +340,27 @@ MaybeDirectHandle<JSArray> JSListFormat::FormatListToParts(
+     Isolate* isolate, DirectHandle<JSListFormat> format,
+     DirectHandle<FixedArray> list) {
+   icu::ListFormatter* icu_formatter = format->icu_formatter()->raw();
++  std::unique_ptr<icu::ListFormatter> anchored_formatter;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Keep formatToParts literal/element token boundaries anchored to the
++      // active Prism profile locale whenever the stored locale is undetermined.
++      std::string stored_locale = format->locale()->ToCString().get();
++      if (stored_locale.empty() || stored_locale == "und") {
++        UErrorCode status = U_ZERO_ERROR;
++        icu::Locale anchored =
++            icu::Locale::forLanguageTag(profile->locale.c_str(), status);
++        if (U_SUCCESS(status) && !anchored.isBogus()) {
++          anchored_formatter.reset(icu::ListFormatter::createInstance(
++              anchored, GetIcuType(format->type()),
++              GetIcuWidth(format->style()), status));
++          if (U_SUCCESS(status) && anchored_formatter) {
++            icu_formatter = anchored_formatter.get();
++          }
++        }
++      }
++    }
++  }
+   DCHECK_NOT_NULL(icu_formatter);
+   return FormatListCommon<JSArray>(isolate, icu_formatter, list,
+                                    FormatListToArray);
+
+diff --git a/v8/src/objects/intl-objects.cc b/v8/src/objects/intl-objects.cc
+index a000838..b000838
+--- a/v8/src/objects/intl-objects.cc
++++ b/v8/src/objects/intl-objects.cc
+@@ -28,4 +28,6 @@
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-list-format.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace v8::internal {
+@@ -1642,4 +1644,15 @@ const std::set<std::string>& JSListFormat::GetAvailableLocales() {
+   static base::LazyInstance<Intl::AvailableLocales<icu::ListFormatter>>::type
+       available_locales = LAZY_INSTANCE_INITIALIZER;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Ensure the active Prism profile primary language tag is always
++      // recognized in available locales for Intl.ListFormat so locale
++      // negotiation never falls back to host-specific ICU defaults.
++      auto& locales = available_locales.Pointer()->Get();
++      if (locales.find(profile->locale) != locales.end()) {
++        return locales;
++      }
++    }
++  }
+   return available_locales.Pointer()->Get();
+ }

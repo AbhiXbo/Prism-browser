@@ -1,0 +1,164 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 795/795] netwerk/protocol/http: clamp HTTP/2 RFC 9113 WINDOW_UPDATE emission cadence and stream coalescing burst frequency under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http2Session.cpp b/netwerk/protocol/http/Http2Session.cpp
+index 3000795..4000795
+--- a/netwerk/protocol/http/Http2Session.cpp
++++ b/netwerk/protocol/http/Http2Session.cpp
+@@ -28,4 +28,65 @@
+ #include "Http2Session.h"
+ #include "Http2StreamBase.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++// RFC 9113 Section 6.9: Clamp HTTP/2 WINDOW_UPDATE emission cadence and
++// per-interval burst frequency so passive observers or servers cannot
++// fingerprint host receive-buffer draining rhythms or induce rapid-update
++// flow-control timing side channels.
++constexpr uint64_t kPrismH2WindowUpdateMinCadenceDesktopMs = 25ULL;
++constexpr uint64_t kPrismH2WindowUpdateMaxCadenceDesktopMs = 75ULL;
++constexpr uint64_t kPrismH2WindowUpdateMinCadenceMobileMs = 40ULL;
++constexpr uint64_t kPrismH2WindowUpdateMaxCadenceMobileMs = 100ULL;
++constexpr uint32_t kPrismH2WindowUpdateMinWatermarkDesktop = 131072u;  // 128 KiB
++constexpr uint32_t kPrismH2WindowUpdateMinWatermarkMobile = 65536u;    // 64 KiB
++constexpr uint32_t kPrismH2WindowUpdateMaxBurstPerInterval = 8u;
++constexpr uint64_t kPrismH2WindowUpdateCadenceSalt = 0x4832575543414431ULL;
++
++[[nodiscard]] bool IsPrismH2WindowUpdateCadenceClamped() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint64_t ComputePrismH2WindowUpdateCadenceMs(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  const uint64_t minMs = isMobile ? kPrismH2WindowUpdateMinCadenceMobileMs
++                                  : kPrismH2WindowUpdateMinCadenceDesktopMs;
++  const uint64_t maxMs = isMobile ? kPrismH2WindowUpdateMaxCadenceMobileMs
++                                  : kPrismH2WindowUpdateMaxCadenceDesktopMs;
++  const std::string_view scope = !aProfile.anchor_id.empty()
++                                     ? std::string_view(aProfile.anchor_id)
++                                     : std::string_view(aProfile.profile_id);
++  uint64_t scopeHash = 14695981039346656037ULL ^ aProfile.canvas_seed;
++  for (unsigned char ch : scope) {
++    scopeHash ^= static_cast<uint64_t>(ch);
++    scopeHash *= 1099511628211ULL;
++  }
++  const uint64_t derived = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      scopeHash, kPrismH2WindowUpdateCadenceSalt,
++      static_cast<uint64_t>(aProfile.os_family_enum));
++  const uint64_t stepMs = 5ULL;
++  const uint64_t buckets = ((maxMs - minMs) / stepMs) + 1ULL;
++  const uint64_t selected = minMs + ((derived % buckets) * stepMs);
++  return std::clamp(selected, minMs, maxMs);
++}
++
++[[nodiscard]] uint32_t ResolvePrismH2WindowUpdateWatermark(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  return isMobile ? kPrismH2WindowUpdateMinWatermarkMobile
++                  : kPrismH2WindowUpdateMinWatermarkDesktop;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -1624,8 +1685,24 @@ bool Http2Session::ShouldEmitWindowUpdateFrame(
+     uint32_t aStreamID, uint32_t aPendingIncrement,
+     uint64_t aElapsedSinceLastMs, uint32_t aRecentBurstCount) {
+   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+   if (aPendingIncrement == 0u) {
+     return false;
+   }
++  if (IsPrismH2WindowUpdateCadenceClamped()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const uint64_t minCadenceMs =
++          ComputePrismH2WindowUpdateCadenceMs(*profile);
++      const uint32_t minWatermark =
++          ResolvePrismH2WindowUpdateWatermark(*profile);
++      if (aRecentBurstCount >= kPrismH2WindowUpdateMaxBurstPerInterval &&
++          aElapsedSinceLastMs < minCadenceMs) {
++        return false;
++      }
++      if (aElapsedSinceLastMs < minCadenceMs &&
++          aPendingIncrement < minWatermark) {
++        return false;
++      }
++    }
++  }
+   return ShouldEmitWindowUpdateInternal(aStreamID, aPendingIncrement);
+ }
+diff --git a/netwerk/protocol/http/Http2StreamBase.cpp b/netwerk/protocol/http/Http2StreamBase.cpp
+index 3000895..4000895
+--- a/netwerk/protocol/http/Http2StreamBase.cpp
++++ b/netwerk/protocol/http/Http2StreamBase.cpp
+@@ -24,4 +24,33 @@
+ #include "Http2StreamBase.h"
+ #include "Http2Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismH2StreamMinCadenceDesktopMs = 25ULL;
++constexpr uint64_t kPrismH2StreamMinCadenceMobileMs = 40ULL;
++constexpr uint32_t kPrismH2StreamCoalesceQuantumDesktop = 65536u;  // 64 KiB
++constexpr uint32_t kPrismH2StreamCoalesceQuantumMobile = 32768u;   // 32 KiB
++constexpr uint32_t kPrismH2StreamMaxWindowDelta = 0x7FFFFFFFu;
++
++[[nodiscard]] bool IsPrismH2StreamCadenceGateActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint32_t CoalescePrismStreamWindowDelta(
++    uint32_t aAccumulatedBytes, uint32_t aQuantum) noexcept {
++  if (aAccumulatedBytes < aQuantum) {
++    return 0u;
++  }
++  const uint32_t aligned = (aAccumulatedBytes / aQuantum) * aQuantum;
++  return std::clamp(aligned, aQuantum, kPrismH2StreamMaxWindowDelta);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -418,7 +447,25 @@ bool Http2StreamBase::EvaluateWindowUpdateCadenceGate(
+     uint32_t aAccumulatedBytes, uint64_t aElapsedMs,
+     uint32_t* aOutCoalescedDelta) {
+   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+   MOZ_ASSERT(aOutCoalescedDelta);
++  if (IsPrismH2StreamCadenceGateActive()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      const bool isMobile = profile->os_family_enum == prism::OsFamily::kAndroid ||
++                            profile->os_family_enum == prism::OsFamily::kIOS;
++      const uint64_t minCadenceMs = isMobile ? kPrismH2StreamMinCadenceMobileMs
++                                             : kPrismH2StreamMinCadenceDesktopMs;
++      const uint32_t quantum = isMobile ? kPrismH2StreamCoalesceQuantumMobile
++                                        : kPrismH2StreamCoalesceQuantumDesktop;
++      const uint32_t coalesced =
++          CoalescePrismStreamWindowDelta(aAccumulatedBytes, quantum);
++      if (coalesced == 0u || (aElapsedMs < minCadenceMs && coalesced < (quantum * 2u))) {
++        *aOutCoalescedDelta = 0u;
++        return false;
++      }
++      *aOutCoalescedDelta = coalesced;
++      return true;
++    }
++  }
+   *aOutCoalescedDelta = aAccumulatedBytes;
+   return aAccumulatedBytes > 0u;
+ }

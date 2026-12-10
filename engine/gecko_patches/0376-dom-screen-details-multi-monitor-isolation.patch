@@ -1,0 +1,110 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 376/380] dom/base: isolate ScreenDetails and ScreenDetailed multi-monitor enumeration to active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/ScreenDetails.cpp b/dom/base/ScreenDetails.cpp
+index 3000376..4000376
+--- a/dom/base/ScreenDetails.cpp
++++ b/dom/base/ScreenDetails.cpp
+@@ -24,4 +24,32 @@
+ #include "mozilla/dom/ScreenDetails.h"
+ #include "mozilla/dom/ScreenDetailed.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismPrimaryDisplaySpec {
++  int32_t width = 1920;
++  int32_t height = 1080;
++  double dpr = 1.0;
++};
++
++PrismPrimaryDisplaySpec ResolvePrismPrimaryDisplay(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  PrismPrimaryDisplaySpec spec;
++  spec.width = aProfile.screen_width > 0u
++                   ? static_cast<int32_t>(
++                         std::clamp(aProfile.screen_width, 320u, 7680u))
++                   : 1920;
++  spec.height = aProfile.screen_height > 0u
++                    ? static_cast<int32_t>(
++                          std::clamp(aProfile.screen_height, 240u, 4320u))
++                    : 1080;
++  spec.dpr = (aProfile.dpr >= 1.0 && aProfile.dpr <= 4.0) ? aProfile.dpr : 1.0;
++  return spec;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -94,6 +122,27 @@ void ScreenDetails::GetScreens(
+     nsTArray<RefPtr<ScreenDetailed>>& aScreens) const {
+   aScreens.Clear();
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const PrismPrimaryDisplaySpec spec = ResolvePrismPrimaryDisplay(*profile);
++      RefPtr<ScreenDetailed> primary =
++          ScreenDetailed::CreateSyntheticPrimary(mWindow, spec.width,
++                                                 spec.height, spec.dpr);
++      if (primary) {
++        aScreens.AppendElement(primary.forget());
++      }
++      return;
++    }
++  }
+   for (const RefPtr<ScreenDetailed>& screen : mScreens) {
+     aScreens.AppendElement(screen);
+   }
+ }
++
++void ScreenDetails::OnHostScreensChanged() {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return;
++    }
++  }
++  DispatchTrustedEvent(u"screenschange"_ns);
++}
+diff --git a/dom/base/ScreenDetailed.cpp b/dom/base/ScreenDetailed.cpp
+index 3000476..4000476
+--- a/dom/base/ScreenDetailed.cpp
++++ b/dom/base/ScreenDetailed.cpp
+@@ -18,4 +18,6 @@
+ #include "mozilla/dom/ScreenDetailed.h"
+ #include "nsGlobalWindowInner.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
+ 
+ namespace mozilla::dom {
+@@ -112,2 +114,28 @@ bool ScreenDetailed::IsExtended() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return false;
++    }
++  }
+   return mIsExtended;
+ }
++
++bool ScreenDetailed::IsInternal() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return profile->os_family_enum == prism::OsFamily::kMacOS ||
++             profile->os_family_enum == prism::OsFamily::kAndroid ||
++             profile->os_family_enum == prism::OsFamily::kIOS;
++    }
++  }
++  return mIsInternal;
++}
++
++void ScreenDetailed::GetLabel(nsAString& aLabel) const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aLabel.Truncate();
++      return;
++    }
++  }
++  aLabel.Assign(mLabel);
++}

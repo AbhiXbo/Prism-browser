@@ -1,0 +1,70 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 215/215] blink/contacts_picker+content: enforce Contact Picker API profile-scoped isolation guard
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/contacts_picker/contacts_manager.cc b/third_party/blink/renderer/modules/contacts_picker/contacts_manager.cc
+index a0001a2..b0001a2 100644
+--- a/third_party/blink/renderer/modules/contacts_picker/contacts_manager.cc
++++ b/third_party/blink/renderer/modules/contacts_picker/contacts_manager.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/contacts_picker/contacts_manager.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace blink {
+@@ -126,6 +129,23 @@ ScriptPromise<IDLSequence<ContactInfo>> ContactsManager::select(
+   if (!script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors) {
++      auto* resolver =
++          MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<ContactInfo>>>(
++              script_state);
++      resolver->Reject(MakeGarbageCollected<DOMException>(
++          DOMExceptionCode::kNotAllowedError,
++          "Contact Picker API is isolated by the active Prism profile policy."));
++      return resolver->Promise();
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<ContactInfo>>>(
+           script_state);
+diff --git a/content/browser/contacts/contacts_manager_impl.cc b/content/browser/contacts/contacts_manager_impl.cc
+index a0001a3..b0001a3 100644
+--- a/content/browser/contacts/contacts_manager_impl.cc
++++ b/content/browser/contacts/contacts_manager_impl.cc
+@@ -16,4 +16,7 @@
+ #include "content/browser/contacts/contacts_manager_impl.h"
+ #include "third_party/blink/public/mojom/contacts/contacts_manager.mojom.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/sensors/prism_sensor_permission_api.h"
++#include <string>
+ 
+ namespace content {
+@@ -62,5 +65,17 @@ void ContactsManagerImpl::Select(bool multiple,
+                                  bool include_icons,
+                                  SelectCallback callback) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::sensors::ProfileConfig cfg;
++    cfg.profile_seed = profile->canvas_seed;
++    cfg.privacy_policy = prism::sensors::PrivacyPolicyTier::kStrict;
++    cfg.force_suppress_sensors = true;
++    const std::string& scope =
++        !profile->profile_id.empty() ? profile->profile_id : profile->anchor_id;
++    if (scope.empty() || cfg.force_suppress_sensors) {
++      std::move(callback).Run(std::nullopt);
++      return;
++    }
++  }
+   if (!contacts_provider_) {
+     std::move(callback).Run(std::nullopt);
+     return;

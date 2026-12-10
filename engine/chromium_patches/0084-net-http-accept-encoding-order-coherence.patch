@@ -1,0 +1,58 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 84/85] net/http: enforce canonical Chromium M159 Accept-Encoding token order coherence
+License: MIT OR Apache-2.0
+
+diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
+index a00009b..b00009b 100644
+--- a/net/url_request/url_request_http_job.cc
++++ b/net/url_request/url_request_http_job.cc
+@@ -56,4 +56,5 @@
+ #include "prism/intl/prism_intl_collator_locale.h"
+ #include "prism/profile_loader/prism_profile_loader.h"
++#include "net/http/http_request_headers.h"
+ 
+ namespace net {
+@@ -668,7 +669,14 @@ void URLRequestHttpJob::AddExtraHeaders() {
+     if (!has_header ||
+         !prism::intl::VerifyLocaleHeaderParity(synthesized, current_header).ok()) {
+       request_info_.extra_headers.SetHeader(
+           HttpRequestHeaders::kAcceptLanguage, synthesized.accept_language);
+     }
++    // Enforce canonical Chromium M159 Accept-Encoding token ordering across
++    // HTTP/1.1, HTTP/2, and HTTP/3 so host build flags cannot drift wire order.
++    const char* canonical_encoding = request_->url().SchemeIsCryptographic()
++                                         ? "gzip, deflate, br, zstd"
++                                         : "gzip, deflate";
++    request_info_.extra_headers.SetHeader(
++        HttpRequestHeaders::kAcceptEncoding, canonical_encoding);
+   }
+ }
+diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transaction.cc
+index a00009c..b00009c 100644
+--- a/net/http/http_network_transaction.cc
++++ b/net/http/http_network_transaction.cc
+@@ -40,4 +40,6 @@
+ #include "net/http/http_network_transaction.h"
+ #include "net/http/http_request_headers.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace net {
+@@ -1288,5 +1290,17 @@ int HttpNetworkTransaction::BuildRequestHeaders(
+     bool using_http_proxy_without_tunnel) {
+   request_headers_.MergeFrom(request_->extra_headers);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_secure = request_->url.SchemeIsCryptographic();
++    const std::string expected_encoding =
++        is_secure ? "gzip, deflate, br, zstd" : "gzip, deflate";
++    std::string current_encoding;
++    if (!request_headers_.GetHeader(HttpRequestHeaders::kAcceptEncoding,
++                                    &current_encoding) ||
++        current_encoding != expected_encoding) {
++      request_headers_.SetHeader(HttpRequestHeaders::kAcceptEncoding,
++                                 expected_encoding);
++    }
++  }
+   if (using_http_proxy_without_tunnel) {
+     request_headers_.SetHeader(HttpRequestHeaders::kProxyConnection,
+                                "keep-alive");

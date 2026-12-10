@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 321/325] netwerk/protocol/http + security/manager/ssl: enforce first-party isolation HSTS supercookie guard per profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/manager/ssl/nsSiteSecurityService.cpp b/security/manager/ssl/nsSiteSecurityService.cpp
+index 3000321..4000321
+--- a/security/manager/ssl/nsSiteSecurityService.cpp
++++ b/security/manager/ssl/nsSiteSecurityService.cpp
+@@ -42,4 +42,33 @@
+ #include "nsSiteSecurityService.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++bool IsThirdPartyHstsSubresourceMutation(
++    const mozilla::OriginAttributes& aOriginAttributes,
++    uint32_t aFlags) noexcept {
++  const bool hasPartition = !aOriginAttributes.mPartitionKey.IsEmpty() ||
++                            !aOriginAttributes.mFirstPartyDomain.IsEmpty();
++  const bool isSubresource =
++      (aFlags & nsISiteSecurityService::HEADER_HSTS_SUBRESOURCE) != 0;
++  return hasPartition && isSubresource;
++}
++
++nsCString BuildPrismFirstPartyHstsScope(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  nsCString scope;
++  scope.AssignLiteral("prism_fpi_hsts:");
++  scope.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  scope.Append('|');
++  scope.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  scope.Append('|');
++  scope.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return scope;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -520,5 +549,15 @@ nsresult nsSiteSecurityService::ProcessHeader(
+     nsIURI* aSourceURI, const nsACString& aHeader,
+     const OriginAttributes& aOriginAttributes, uint32_t aFlags) {
+   MOZ_ASSERT(aSourceURI);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (IsThirdPartyHstsSubresourceMutation(aOriginAttributes, aFlags)) {
++        return NS_OK;
++      }
++      const nsCString fpiScope =
++          BuildPrismFirstPartyHstsScope(*profile, aOriginAttributes);
++      return ProcessHeaderWithinPartition(aSourceURI, aHeader, fpiScope, aFlags);
++    }
++  }
+   return ProcessHeaderInternal(aSourceURI, aHeader, aOriginAttributes, aFlags);
+ }
+@@ -742,5 +781,12 @@ nsresult nsSiteSecurityService::IsSecureURI(
+     nsIURI* aURI, const OriginAttributes& aOriginAttributes,
+     uint32_t aFlags, bool* aResult) {
+   MOZ_ASSERT(aURI && aResult);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const nsCString fpiScope =
++          BuildPrismFirstPartyHstsScope(*profile, aOriginAttributes);
++      return LookupSecureURIWithinPartition(aURI, fpiScope, aFlags, aResult);
++    }
++  }
+   return IsSecureURIInternal(aURI, aOriginAttributes, aFlags, aResult);
+ }
+diff --git a/netwerk/protocol/http/HttpBaseChannel.cpp b/netwerk/protocol/http/HttpBaseChannel.cpp
+index 3000421..4000421
+--- a/netwerk/protocol/http/HttpBaseChannel.cpp
++++ b/netwerk/protocol/http/HttpBaseChannel.cpp
+@@ -38,4 +38,6 @@
+ #include "HttpBaseChannel.h"
+ #include "nsISiteSecurityService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace mozilla::net {
+@@ -1840,6 +1842,15 @@ bool HttpBaseChannel::ShouldUpgradeSubresourceForHSTS(
+     nsIURI* aURI, const OriginAttributes& aOriginAttributes) const {
+   if (!aURI) {
+     return false;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const bool isCrossSiteSubresource =
++          !aOriginAttributes.mPartitionKey.IsEmpty() && IsThirdPartySubresource();
++      if (isCrossSiteSubresource) {
++        return false;
++      }
++    }
++  }
+   return EvaluateStandardHstsUpgrade(aURI, aOriginAttributes);
+ }

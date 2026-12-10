@@ -1,0 +1,140 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 17/18] dom/media/webcodecs + js/src/wasm: clamp WebCodecs hardware profiles and Wasm Relaxed-SIMD/memory ceilings
+License: MIT OR Apache-2.0
+
+diff --git a/dom/media/webcodecs/VideoDecoder.cpp b/dom/media/webcodecs/VideoDecoder.cpp
+index 3000017..4000017 100644
+--- a/dom/media/webcodecs/VideoDecoder.cpp
++++ b/dom/media/webcodecs/VideoDecoder.cpp
+@@ -26,9 +26,44 @@
+ #include "mozilla/dom/VideoDecoder.h"
+ #include "mozilla/dom/VideoDecoderBinding.h"
+ #include "mozilla/dom/Promise.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/webcodecs/prism_webcodecs_hardware.h"
+ 
+ namespace mozilla::dom {
+ 
++namespace {
++
++prism::webcodecs::HardwareProfile BuildCodecHardwareProfile(
++    const prism::PrismRuntimeProfile& profile) noexcept {
++  prism::webcodecs::HardwareProfile hw;
++  switch (profile.os_family_enum) {
++    case prism::OsFamily::kMacOS:
++      hw.os = prism::webcodecs::TargetOs::kMacOS;
++      break;
++    case prism::OsFamily::kLinux:
++      hw.os = prism::webcodecs::TargetOs::kLinux;
++      break;
++    case prism::OsFamily::kWindows:
++    default:
++      hw.os = prism::webcodecs::TargetOs::kWindows;
++      break;
++  }
++  if (profile.webgl_vendor.find("Apple") != std::string::npos) {
++    hw.gpu_vendor = prism::webcodecs::GpuVendor::kApple;
++  } else if (profile.webgl_vendor.find("AMD") != std::string::npos) {
++    hw.gpu_vendor = prism::webcodecs::GpuVendor::kAmd;
++  } else if (profile.webgl_vendor.find("Intel") != std::string::npos) {
++    hw.gpu_vendor = prism::webcodecs::GpuVendor::kIntel;
++  } else {
++    hw.gpu_vendor = prism::webcodecs::GpuVendor::kNvidia;
++  }
++  hw.gpu_tier = prism::webcodecs::GpuTier::kMidrange;
++  hw.cohort_id = profile.canvas_seed;
++  return prism::webcodecs::NormalizeHardwareProfile(hw);
++}
++
++}  // namespace
++
+ already_AddRefed<Promise> VideoDecoder::IsConfigSupported(
+     const GlobalObject& aGlobal, const VideoDecoderConfig& aConfig,
+     ErrorResult& aRv) {
+@@ -188,5 +223,32 @@ already_AddRefed<Promise> VideoDecoder::IsConfigSupported(
+   if (NS_WARN_IF(aRv.Failed())) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto hw = BuildCodecHardwareProfile(*profile);
++    prism::webcodecs::PrismWebCodecsHardwarePolicy policy(hw);
++    prism::webcodecs::VideoDecoderConfig cfg;
++    cfg.codec = NS_ConvertUTF16toUTF8(aConfig.mCodec).get();
++    if (aConfig.mCodedWidth.WasPassed()) {
++      cfg.coded_width = aConfig.mCodedWidth.Value();
++    }
++    if (aConfig.mCodedHeight.WasPassed()) {
++      cfg.coded_height = aConfig.mCodedHeight.Value();
++    }
++    if (aConfig.mHardwareAcceleration == HardwareAcceleration::Prefer_hardware) {
++      cfg.hardware_acceleration =
++          prism::webcodecs::HardwareAcceleration::kPreferHardware;
++    } else if (aConfig.mHardwareAcceleration ==
++               HardwareAcceleration::Prefer_software) {
++      cfg.hardware_acceleration =
++          prism::webcodecs::HardwareAcceleration::kPreferSoftware;
++    }
++    const auto decision = policy.CheckVideoDecoderConfig(cfg);
++    if (!decision.supported) {
++      VideoDecoderSupport support;
++      support.mSupported.Construct(false);
++      p->MaybeResolve(support);
++      return p.forget();
++    }
++  }
+   return IsConfigSupportedInternal(p, aGlobal, aConfig, aRv);
+ }
+diff --git a/js/src/wasm/WasmFeatures.cpp b/js/src/wasm/WasmFeatures.cpp
+index 3000027..4000027 100644
+--- a/js/src/wasm/WasmFeatures.cpp
++++ b/js/src/wasm/WasmFeatures.cpp
+@@ -18,6 +18,8 @@
+ #include "wasm/WasmFeatures.h"
+ #include "js/Prefs.h"
+ #include "vm/JSContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/wasm_simd/prism_wasm_simd_threads.h"
+ 
+ using namespace js;
+ using namespace js::wasm;
+@@ -142,3 +144,19 @@ bool wasm::RelaxedSimdAvailable(JSContext* cx) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::wasm_simd::OriginContext originCtx;
++    originCtx.origin_key = profile->profile_id;
++    originCtx.session_nonce = profile->canvas_seed;
++    originCtx.is_secure_context = true;
++    prism::wasm_simd::HostHardwareHints hints;
++    hints.host_logical_cores = profile->cpu_cores;
++    hints.host_supports_simd128 = true;
++    hints.host_supports_relaxed_simd = false;
++    const auto env = prism::wasm_simd::BuildNormalizedEnvelope(
++        prism::wasm_simd::ProfileTier::kStrict, originCtx, hints);
++    if (!prism::wasm_simd::IsFeatureEnabled(
++            prism::wasm_simd::WasmFeature::kRelaxedSimd, env)) {
++      return false;
++    }
++  }
+   return JS::Prefs::wasm_relaxed_simd() && RelaxedSimdSupportedByHost();
+ }
+ 
+@@ -196,2 +214,20 @@ uint32_t wasm::ClampMemoryMaxPages(uint32_t requestedMaxPages, bool isShared) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::wasm_simd::OriginContext originCtx;
++    originCtx.origin_key = profile->profile_id;
++    originCtx.session_nonce = profile->canvas_seed;
++    originCtx.is_secure_context = true;
++    prism::wasm_simd::HostHardwareHints hints;
++    hints.host_logical_cores = profile->cpu_cores;
++    const auto env = prism::wasm_simd::BuildNormalizedEnvelope(
++        prism::wasm_simd::ProfileTier::kStrict, originCtx, hints);
++    prism::wasm_simd::WasmMemoryDescriptor desc;
++    desc.initial_pages = 1;
++    desc.maximum_pages = requestedMaxPages;
++    desc.is_shared = isShared;
++    const auto res = prism::wasm_simd::ValidateMemoryDescriptor(desc, env, 0);
++    if (!res.allowed) {
++      return isShared ? env.memory.max_pages_shared : env.memory.max_pages_non_shared;
++    }
++  }
+   return requestedMaxPages;
+ }

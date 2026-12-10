@@ -1,0 +1,96 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 744/745] blink+v8/intl: anchor Intl.DurationFormat digital separator and platform default locale to Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/v8/src/objects/js-duration-format.cc b/v8/src/objects/js-duration-format.cc
+index a000747..b000747
+--- a/v8/src/objects/js-duration-format.cc
++++ b/v8/src/objects/js-duration-format.cc
+@@ -20,4 +20,7 @@
+ #include "src/objects/js-duration-format.h"
+ #include "src/objects/intl-objects.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <memory>
++#include <string>
+ 
+ namespace v8 {
+@@ -688,6 +691,27 @@ icu::UnicodeString GetTimeSeparator(const icu::Locale& icu_locale) {
+   UErrorCode status = U_ZERO_ERROR;
+   std::unique_ptr<icu::DateFormatSymbols> dfs(
+       new icu::DateFormatSymbols(icu_locale, status));
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Anchor digital-style Intl.DurationFormat time separators to the active
++      // Prism profile locale when ICU falls back to host default symbols so
++      // regional separator glyphs (e.g. ':' vs '.') remain profile-coherent.
++      UErrorCode anchor_status = U_ZERO_ERROR;
++      icu::Locale anchored = icu::Locale::forLanguageTag(
++          profile->locale.c_str(), anchor_status);
++      if (U_SUCCESS(anchor_status) && !anchored.isBogus()) {
++        std::unique_ptr<icu::NumberingSystem> ns(
++            icu::NumberingSystem::createInstance(anchored, anchor_status));
++        if (U_SUCCESS(anchor_status) && ns && ns->getName()) {
++          icu::DecimalFormatSymbols anchored_syms(anchored, anchor_status);
++          if (U_SUCCESS(anchor_status)) {
++            return anchored_syms.getSymbol(
++                icu::DecimalFormatSymbols::kTimeSeparatorSymbol);
++          }
++        }
++      }
++    }
++  }
+   if (U_FAILURE(status)) {
+     return icu::UnicodeString(u":");
+   }
+@@ -912,6 +936,22 @@ MaybeDirectHandle<JSArray> JSDurationFormat::FormatToParts(
+   icu::Locale icu_locale = *(df->icu_locale()->raw());
+   UErrorCode status = U_ZERO_ERROR;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Ensure list-conjunction formatting in FormatToParts uses the anchored
++      // Prism profile locale when the resolved locale matches the host default.
++      const char* default_name = icu::Locale::getDefault().getName();
++      if (default_name &&
++          std::string(icu_locale.getName()) == std::string(default_name)) {
++        UErrorCode anchor_status = U_ZERO_ERROR;
++        icu::Locale anchored = icu::Locale::forLanguageTag(
++            profile->locale.c_str(), anchor_status);
++        if (U_SUCCESS(anchor_status) && !anchored.isBogus()) {
++          icu_locale = anchored;
++        }
++      }
++    }
++  }
+   std::unique_ptr<icu::ListFormatter> list_formatter(
+       icu::ListFormatter::createInstance(icu_locale, ULISTFMT_TYPE_UNITS,
+                                          list_width, status));
+ 
+diff --git a/third_party/blink/renderer/platform/text/platform_locale.cc b/third_party/blink/renderer/platform/text/platform_locale.cc
+index a000748..b000748
+--- a/third_party/blink/renderer/platform/text/platform_locale.cc
++++ b/third_party/blink/renderer/platform/text/platform_locale.cc
+@@ -28,4 +28,6 @@
+ #include "third_party/blink/renderer/platform/text/platform_locale.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -104,4 +106,16 @@ Locale& Locale::DefaultLocale() {
+   DEFINE_STATIC_LOCAL(std::unique_ptr<Locale>, locale,
+                       (Locale::Create(DefaultLanguage())));
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && !profile->locale.empty()) {
++      // Keep Blink platform default locale aligned with the active Prism
++      // profile locale so Intl and duration formatting helpers never inherit
++      // host OS locale settings.
++      static std::unique_ptr<Locale> anchored_locale;
++      anchored_locale = Locale::Create(String::FromUTF8(profile->locale));
++      if (anchored_locale) {
++        return *anchored_locale;
++      }
++    }
++  }
+   return *locale;
+ }

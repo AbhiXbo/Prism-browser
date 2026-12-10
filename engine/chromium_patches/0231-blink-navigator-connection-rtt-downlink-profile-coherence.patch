@@ -1,0 +1,130 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 231/235] blink/netinfo+platform: enforce navigator.connection rtt and downlink quantized profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b/third_party/blink/renderer/modules/netinfo/network_information.cc
+index a0001c2..b0001c2 100644
+--- a/third_party/blink/renderer/modules/netinfo/network_information.cc
++++ b/third_party/blink/renderer/modules/netinfo/network_information.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/netinfo/network_information.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
++#include <cmath>
+ 
+ namespace blink {
+@@ -142,10 +145,58 @@ uint32_t NetworkInformation::rtt() const {
+   if (!IsObserving()) {
+     return 50;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    prism::storage_quota::DeviceProfile dev_profile;
++    dev_profile.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x4E4554494E464F31ULL, 1u);
++    dev_profile.device_class = is_mobile
++                                   ? prism::storage_quota::DeviceClass::kMobile
++                                   : prism::storage_quota::DeviceClass::kDesktop;
++    dev_profile.connection_profile =
++        is_mobile ? prism::storage_quota::ConnectionProfile::kMobile4G
++                  : prism::storage_quota::ConnectionProfile::kDesktopWifi;
++    dev_profile.device_memory_gb =
++        (std::isfinite(profile->device_memory_gb) &&
++         profile->device_memory_gb > 0.0)
++            ? static_cast<std::uint32_t>(std::lround(profile->device_memory_gb))
++            : (is_mobile ? 4u : 8u);
++    dev_profile.hardware_concurrency =
++        profile->cpu_cores > 0 ? profile->cpu_cores : 8u;
++    const auto net_info =
++        prism::storage_quota::SynthesizeNetworkInformation(dev_profile);
++    return prism::storage_quota::QuantizeRttMs(net_info.rtt_ms);
++  }
+   return rtt_msec_;
+ }
+ 
+ double NetworkInformation::downlink() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    prism::storage_quota::DeviceProfile dev_profile;
++    dev_profile.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x4E4554494E464F31ULL, 1u);
++    dev_profile.device_class = is_mobile
++                                   ? prism::storage_quota::DeviceClass::kMobile
++                                   : prism::storage_quota::DeviceClass::kDesktop;
++    dev_profile.connection_profile =
++        is_mobile ? prism::storage_quota::ConnectionProfile::kMobile4G
++                  : prism::storage_quota::ConnectionProfile::kDesktopWifi;
++    dev_profile.device_memory_gb =
++        (std::isfinite(profile->device_memory_gb) &&
++         profile->device_memory_gb > 0.0)
++            ? static_cast<std::uint32_t>(std::lround(profile->device_memory_gb))
++            : (is_mobile ? 4u : 8u);
++    dev_profile.hardware_concurrency =
++        profile->cpu_cores > 0 ? profile->cpu_cores : 8u;
++    const auto net_info =
++        prism::storage_quota::SynthesizeNetworkInformation(dev_profile);
++    return prism::storage_quota::QuantizeDownlinkMbps(net_info.downlink_mbps);
++  }
+   return downlink_mbps_;
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/network/network_state_notifier.cc b/third_party/blink/renderer/platform/network/network_state_notifier.cc
+index a0001c3..b0001c3 100644
+--- a/third_party/blink/renderer/platform/network/network_state_notifier.cc
++++ b/third_party/blink/renderer/platform/network/network_state_notifier.cc
+@@ -14,4 +14,6 @@
+ #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
+ #include "third_party/blink/public/platform/web_effective_connection_type.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/storage/prism_storage_quota.h"
+ 
+ namespace blink {
+@@ -212,10 +214,44 @@ std::optional<base::TimeDelta> NetworkStateNotifier::HttpRtt() const {
+   base::AutoLock locker(lock_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    prism::storage_quota::DeviceProfile dev_profile;
++    dev_profile.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x4E4554494E464F31ULL, 1u);
++    dev_profile.device_class = is_mobile
++                                   ? prism::storage_quota::DeviceClass::kMobile
++                                   : prism::storage_quota::DeviceClass::kDesktop;
++    dev_profile.connection_profile =
++        is_mobile ? prism::storage_quota::ConnectionProfile::kMobile4G
++                  : prism::storage_quota::ConnectionProfile::kDesktopWifi;
++    const auto net_info =
++        prism::storage_quota::SynthesizeNetworkInformation(dev_profile);
++    return base::Milliseconds(
++        prism::storage_quota::QuantizeRttMs(net_info.rtt_ms));
++  }
+   return state_.http_rtt;
+ }
+ 
+ std::optional<double> NetworkStateNotifier::DownlinkThroughputMbps() const {
+   base::AutoLock locker(lock_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool is_mobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    prism::storage_quota::DeviceProfile dev_profile;
++    dev_profile.seed = prism::PrismProfileLoader::DeriveSubsystemSeed(
++        profile->canvas_seed, 0x4E4554494E464F31ULL, 1u);
++    dev_profile.device_class = is_mobile
++                                   ? prism::storage_quota::DeviceClass::kMobile
++                                   : prism::storage_quota::DeviceClass::kDesktop;
++    dev_profile.connection_profile =
++        is_mobile ? prism::storage_quota::ConnectionProfile::kMobile4G
++                  : prism::storage_quota::ConnectionProfile::kDesktopWifi;
++    const auto net_info =
++        prism::storage_quota::SynthesizeNetworkInformation(dev_profile);
++    return prism::storage_quota::QuantizeDownlinkMbps(net_info.downlink_mbps);
++  }
+   return state_.downlink_throughput_mbps;
+ }

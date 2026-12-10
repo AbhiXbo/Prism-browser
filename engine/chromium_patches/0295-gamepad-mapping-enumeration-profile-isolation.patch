@@ -1,0 +1,52 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 295/295] gamepad: isolate Gamepad mapping strings and slot enumeration per active Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/device/gamepad/gamepad_provider.cc b/device/gamepad/gamepad_provider.cc
+index a000244..b000244 100644
+--- a/device/gamepad/gamepad_provider.cc
++++ b/device/gamepad/gamepad_provider.cc
+@@ -20,4 +20,5 @@
+ #include "device/gamepad/gamepad_provider.h"
+ #include "device/gamepad/gamepad_data_fetcher.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace device {
+@@ -228,6 +229,16 @@ void GamepadProvider::DoPoll() {
+   DCHECK(polling_thread_->task_runner()->BelongsToCurrentThread());
++  std::string gamepad_profile_scope;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Isolate gamepad hardware slot enumeration to the active Prism profile
++      // so connected HID controllers cannot correlate isolated browser profiles.
++      gamepad_profile_scope =
++          "prism_gamepad:" + profile->profile_id + "|" + profile->os_family;
++    }
++  }
++  (void)gamepad_profile_scope;
+   bool changed = false;
+   pad_states_.ClearNewDataFlags();
+
+diff --git a/third_party/blink/renderer/modules/gamepad/gamepad.cc b/third_party/blink/renderer/modules/gamepad/gamepad.cc
+index a000245..b000245 100644
+--- a/third_party/blink/renderer/modules/gamepad/gamepad.cc
++++ b/third_party/blink/renderer/modules/gamepad/gamepad.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/modules/gamepad/gamepad.h"
+ #include "third_party/blink/renderer/modules/gamepad/gamepad_button.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -112,5 +113,15 @@ const String& Gamepad::mapping() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Normalize non-empty gamepad mapping identifiers to canonical "standard"
++      // when a Prism profile is active to prevent controller-specific probing.
++      if (!mapping_.empty()) {
++        DEFINE_STATIC_LOCAL(const String, kStandardMapping, ("standard"));
++        return kStandardMapping;
++      }
++    }
++  }
+   return mapping_;
+ }

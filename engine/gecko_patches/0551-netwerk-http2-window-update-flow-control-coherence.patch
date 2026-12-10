@@ -1,0 +1,150 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 551/555] netwerk/protocol/http: enforce HTTP/2 WINDOW_UPDATE initial window and flow-control increment OS-anchor coherence in Necko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http2StreamBase.cpp b/netwerk/protocol/http/Http2StreamBase.cpp
+index 3000551..4000551
+--- a/netwerk/protocol/http/Http2StreamBase.cpp
++++ b/netwerk/protocol/http/Http2StreamBase.cpp
+@@ -24,4 +24,50 @@
+ #include "Http2StreamBase.h"
+ #include "Http2Session.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismH2MaxWindowSize = 0x7FFFFFFFu;
++constexpr uint32_t kPrismH2MinStreamWindow = 65535u;
++constexpr uint32_t kPrismH2DesktopStreamWindow = 6291456u;   // 6 MiB
++constexpr uint32_t kPrismH2MacStreamWindow = 4194304u;       // 4 MiB
++constexpr uint32_t kPrismH2MobileStreamWindow = 2097152u;    // 2 MiB
++constexpr uint32_t kPrismH2DesktopIncrementStep = 65536u;    // 64 KiB
++constexpr uint32_t kPrismH2MobileIncrementStep = 32768u;     // 32 KiB
++
++struct PrismH2FlowAnchor {
++  uint32_t initial_stream_window;
++  uint32_t increment_step;
++};
++
++[[nodiscard]] PrismH2FlowAnchor ResolvePrismH2StreamFlowAnchor(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return {kPrismH2MobileStreamWindow, kPrismH2MobileIncrementStep};
++    case prism::OsFamily::kMacOS:
++      return {kPrismH2MacStreamWindow, kPrismH2DesktopIncrementStep};
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kUnknown:
++    default:
++      return {kPrismH2DesktopStreamWindow, kPrismH2DesktopIncrementStep};
++  }
++}
++
++[[nodiscard]] uint32_t QuantizePrismStreamWindowDelta(
++    uint32_t aRawDelta, const PrismH2FlowAnchor& aAnchor) noexcept {
++  const uint32_t clamped =
++      std::clamp(aRawDelta, aAnchor.increment_step, aAnchor.initial_stream_window);
++  const uint32_t quantized =
++      (clamped / aAnchor.increment_step) * aAnchor.increment_step;
++  return std::clamp(quantized, aAnchor.increment_step, kPrismH2MaxWindowSize);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -188,4 +234,13 @@ void Http2StreamBase::AdjustInitialWindow() {
+   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+   uint32_t targetWindow = mLocalWindow;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const PrismH2FlowAnchor anchor = ResolvePrismH2StreamFlowAnchor(*profile);
++      targetWindow = std::clamp(anchor.initial_stream_window,
++                                kPrismH2MinStreamWindow,
++                                kPrismH2MaxWindowSize);
++      mLocalWindow = targetWindow;
++    }
++  }
+   ApplyLocalWindowTarget(targetWindow);
+ }
+@@ -342,5 +397,12 @@ void Http2StreamBase::UpdateLocalRwin(uint32_t aIncrement) {
+   if (!aIncrement) {
+     return;
+   }
++  uint32_t effectiveIncrement = aIncrement;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const PrismH2FlowAnchor anchor = ResolvePrismH2StreamFlowAnchor(*profile);
++      effectiveIncrement = QuantizePrismStreamWindowDelta(aIncrement, anchor);
++    }
++  }
+-  CommitLocalRwinIncrement(aIncrement);
++  CommitLocalRwinIncrement(effectiveIncrement);
+ }
+diff --git a/netwerk/protocol/http/Http2Session.cpp b/netwerk/protocol/http/Http2Session.cpp
+index 3000651..4000651
+--- a/netwerk/protocol/http/Http2Session.cpp
++++ b/netwerk/protocol/http/Http2Session.cpp
+@@ -28,4 +28,42 @@
+ #include "Http2Session.h"
+ #include "Http2StreamBase.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/tls/prism_tls_ja4_profile.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismH2ConnWindowDesktop = 15663105u;
++constexpr uint32_t kPrismH2ConnWindowMac = 10485760u;
++constexpr uint32_t kPrismH2ConnWindowMobile = 6291456u;
++constexpr uint32_t kPrismH2ConnStepDesktop = 131072u;
++constexpr uint32_t kPrismH2ConnStepMobile = 65536u;
++
++[[nodiscard]] uint32_t ResolvePrismConnWindowCeiling(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  switch (aProfile.os_family_enum) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return kPrismH2ConnWindowMobile;
++    case prism::OsFamily::kMacOS:
++      return kPrismH2ConnWindowMac;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kUnknown:
++    default:
++      return kPrismH2ConnWindowDesktop;
++  }
++}
++
++[[nodiscard]] uint32_t ResolvePrismConnIncrementStep(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++          aProfile.os_family_enum == prism::OsFamily::kIOS)
++             ? kPrismH2ConnStepMobile
++             : kPrismH2ConnStepDesktop;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -612,4 +650,14 @@ uint32_t Http2Session::ComputeFlowControlIncrement(uint32_t aStreamID,
+                                                    uint32_t aBufferedBytes) {
+   uint32_t delta = ComputeRawFlowControlIncrement(aStreamID, aBufferedBytes);
++  if (delta > 0) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++        const uint32_t ceiling = ResolvePrismConnWindowCeiling(*profile);
++        const uint32_t step = ResolvePrismConnIncrementStep(*profile);
++        const uint32_t bounded = std::clamp(delta, step, ceiling);
++        delta = std::max(step, (bounded / step) * step);
++      }
++    }
++  }
+   return delta;
+ }

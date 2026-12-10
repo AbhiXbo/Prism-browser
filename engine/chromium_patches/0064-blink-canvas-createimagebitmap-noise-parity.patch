@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 64/68] blink/canvas: enforce createImageBitmap deterministic noise parity with 2D and OffscreenCanvas
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc b/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
+index a000070..b000070 100644
+--- a/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
++++ b/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
+@@ -32,5 +32,8 @@
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/skia/include/core/SkPixmap.h"
+ 
+ namespace blink {
+ 
+@@ -642,6 +645,36 @@ ImageBitmap::ImageBitmap(HTMLCanvasElement* canvas,
+   image_ = CropImageAndApplyColorSpaceConversion(
+       std::move(input), parsed_options);
+   if (!image_) {
+     return;
+   }
++  if (canvas->OriginClean()) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      SkPixmap pixmap;
++      if (auto paint_image = image_->PaintImageForCurrentFrame();
++          paint_image.GetSwSkImage() &&
++          paint_image.GetSwSkImage()->peekPixels(&pixmap) &&
++          pixmap.colorType() == kRGBA_8888_SkColorType) {
++        const std::uint64_t seed =
++            prism::PrismProfileLoader::DeriveSubsystemSeed(
++                profile->canvas_seed, prism::seed_domain::kCanvas2D);
++        const std::size_t byte_len =
++            pixmap.rowBytes() * static_cast<std::size_t>(pixmap.height());
++        prism::canvas::MutablePixelBufferView view{
++            std::span<std::uint8_t>(
++                static_cast<std::uint8_t*>(pixmap.writable_addr()), byte_len),
++            static_cast<std::uint32_t>(pixmap.width()),
++            static_cast<std::uint32_t>(pixmap.height()),
++            pixmap.rowBytes()};
++        std::string origin_str = "null";
++        if (auto* exec_ctx = canvas->GetExecutionContext();
++            exec_ctx && exec_ctx->GetSecurityOrigin()) {
++          origin_str = exec_ctx->GetSecurityOrigin()->ToString().Utf8();
++        }
++        prism::canvas::CanvasFarbler farbler;
++        (void)farbler.FarbleInPlace(
++            view, seed, origin_str,
++            prism::canvas::CanvasSurface::kMainThreadCanvas);
++      }
++    }
++  }
+   image_->SetOriginClean(canvas->OriginClean());
+diff --git a/third_party/blink/renderer/modules/canvas/imagebitmap/image_bitmap_factories.cc b/third_party/blink/renderer/modules/canvas/imagebitmap/image_bitmap_factories.cc
+index a000071..b000071 100644
+--- a/third_party/blink/renderer/modules/canvas/imagebitmap/image_bitmap_factories.cc
++++ b/third_party/blink/renderer/modules/canvas/imagebitmap/image_bitmap_factories.cc
+@@ -28,5 +28,8 @@
+ #include "third_party/blink/renderer/modules/canvas/imagebitmap/image_bitmap_factories.h"
+ #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/skia/include/core/SkPixmap.h"
+ 
+ namespace blink {
+ 
+@@ -284,7 +287,36 @@ ScriptPromise<ImageBitmap> ImageBitmapFactories::CreateImageBitmapFromOffscreen(
+   scoped_refptr<StaticBitmapImage> snapshot =
+       offscreen_canvas->GetImage(FlushReason::kCreateImageBitmap);
+   if (!snapshot) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    SkPixmap pixmap;
++    if (auto paint_image = snapshot->PaintImageForCurrentFrame();
++        paint_image.GetSwSkImage() &&
++        paint_image.GetSwSkImage()->peekPixels(&pixmap) &&
++        pixmap.colorType() == kRGBA_8888_SkColorType) {
++      const std::uint64_t seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->canvas_seed, prism::seed_domain::kCanvas2D);
++      const std::size_t byte_len =
++          pixmap.rowBytes() * static_cast<std::size_t>(pixmap.height());
++      prism::canvas::MutablePixelBufferView view{
++          std::span<std::uint8_t>(
++              static_cast<std::uint8_t*>(pixmap.writable_addr()), byte_len),
++          static_cast<std::uint32_t>(pixmap.width()),
++          static_cast<std::uint32_t>(pixmap.height()),
++          pixmap.rowBytes()};
++      auto* exec_ctx = ExecutionContext::From(script_state);
++      const auto surface = (exec_ctx && exec_ctx->IsWorkerGlobalScope())
++                               ? prism::canvas::CanvasSurface::kWebWorker
++                               : prism::canvas::CanvasSurface::kOffscreenCanvas;
++      std::string origin_str = "null";
++      if (exec_ctx && exec_ctx->GetSecurityOrigin()) {
++        origin_str = exec_ctx->GetSecurityOrigin()->ToString().Utf8();
++      }
++      prism::canvas::CanvasFarbler farbler;
++      (void)farbler.FarbleInPlace(view, seed, origin_str, surface);
++    }
++  }
+   return ResolveImageBitmapPromise(script_state, std::move(snapshot),
+                                    crop_rect, options);

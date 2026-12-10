@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+*.o
+*.tmp
+.prism-data/
+app/.dart_tool/
+app/build/
+app/.flutter-plugins*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,81 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 211/215] blink/screen_enumeration+content: enforce Window Management getScreenDetails profile monitor coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/screen_enumeration/window_screens.cc b/third_party/blink/renderer/modules/screen_enumeration/window_screens.cc
+index a00019a..b00019a 100644
+--- a/third_party/blink/renderer/modules/screen_enumeration/window_screens.cc
++++ b/third_party/blink/renderer/modules/screen_enumeration/window_screens.cc
+@@ -16,4 +16,6 @@
+ #include "third_party/blink/renderer/modules/screen_enumeration/window_screens.h"
+ #include "third_party/blink/renderer/modules/screen_enumeration/screen_details.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
+ 
+ namespace blink {
+@@ -78,5 +80,19 @@ ScriptPromise<ScreenDetails> WindowScreens::getScreenDetails(
+   if (!GetSupplementable() || !script_state->ContextIsValid()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    if (metrics.width > 0 && metrics.height > 0 && screen_details_) {
++      screen_details_->UpdateScreenInfos(
++          GetSupplementable(), GetSupplementable()->GetFrame()->GetScreenInfos(),
++          /*dispatch_events=*/false);
++    }
++  }
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<ScreenDetails>>(script_state);
+diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
+index a00019b..b00019b 100644
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -24,4 +24,7 @@
+ #include "content/browser/renderer_host/render_widget_host_impl.h"
+ #include "ui/display/screen_infos.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/screen/prism_screen_viewport.h"
++#include <algorithm>
+ 
+ namespace content {
+@@ -1142,5 +1145,27 @@ display::ScreenInfos RenderWidgetHostImpl::GetScreenInfos() const {
+   display::ScreenInfos screen_infos =
+       view_ ? view_->GetScreenInfos() : display::ScreenInfos(display::ScreenInfo());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto preset =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::screen::DisplayPresetId::kMacBookPro14Retina
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::screen::DisplayPresetId::kUbuntuDesktop1080p
++        : (profile->os_family_enum == prism::OsFamily::kAndroid ||
++           profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::screen::DisplayPresetId::kPixel9Android
++            : prism::screen::DisplayPresetId::kWin11Desktop1080p;
++    const auto metrics = prism::screen::SynthesizeScreenViewport(preset);
++    display::ScreenInfo primary = screen_infos.current();
++    const int width =
++        profile->screen_width > 0 ? static_cast<int>(profile->screen_width) : metrics.width;
++    const int height =
++        profile->screen_height > 0 ? static_cast<int>(profile->screen_height) : metrics.height;
++    primary.rect = gfx::Rect(0, 0, width, height);
++    primary.available_rect = gfx::Rect(
++        static_cast<int>(metrics.avail_left), static_cast<int>(metrics.avail_top),
++        width, std::max(1, height - static_cast<int>(metrics.avail_top)));
++    primary.device_scale_factor =
++        static_cast<float>(profile->dpr > 0.0 ? profile->dpr : 1.0);
++    primary.is_primary = true;
++    primary.is_extended = false;
++    return display::ScreenInfos(primary);
++  }
+   return screen_infos;
+ }

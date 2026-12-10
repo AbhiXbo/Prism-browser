@@ -1,0 +1,118 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 829/830] js/src/builtin/intl + intl/components: anchor Intl.ListFormat resolvedOptions locale tag and supportedLocalesOf ICU inventory under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/ListFormat.cpp b/js/src/builtin/intl/ListFormat.cpp
+index 3000829..4000829
+--- a/js/src/builtin/intl/ListFormat.cpp
++++ b/js/src/builtin/intl/ListFormat.cpp
+@@ -32,4 +32,47 @@
+ #include "builtin/intl/ListFormat.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string NormalizePrismResolvedListLocale(
++    std::string_view aRawTag) {
++  std::string tag(aRawTag);
++  std::replace(tag.begin(), tag.end(), '_', '-');
++  const auto ext = tag.find("-u-");
++  if (ext != std::string::npos) {
++    tag.erase(ext);
++  }
++  const auto dash = tag.find('-');
++  for (size_t i = 0; i < tag.size(); ++i) {
++    const unsigned char c = static_cast<unsigned char>(tag[i]);
++    if (dash == std::string::npos || i < dash) {
++      tag[i] = static_cast<char>(std::tolower(c));
++    } else if (i > dash && tag.size() - dash - 1 == 2) {
++      tag[i] = static_cast<char>(std::toupper(c));
++    }
++  }
++  return tag.empty() ? "en-US" : tag;
++}
++
++[[nodiscard]] bool GetPrismAnchoredListResolvedLocale(std::string& aOut) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      aOut = NormalizePrismResolvedListLocale(profile->locale);
++      return true;
++    }
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOut = "en-US";
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -268,6 +311,11 @@ bool ListFormatObject::FillResolvedOptionsLocale(
+     JSContext* cx, Handle<ListFormatObject*> listFormat,
+     MutableHandleString aOutLocale) {
+   std::string resolved = listFormat->localeAscii();
++  std::string anchored;
++  if (GetPrismAnchoredListResolvedLocale(anchored) &&
++      listFormat->usedDefaultLocale()) {
++    resolved = anchored;
++  }
+   JSString* str = NewStringCopyN<CanGC>(cx, resolved.data(), resolved.size());
+   if (!str) {
+     return false;
+diff --git a/intl/components/src/ListFormat.cpp b/intl/components/src/ListFormat.cpp
+index 3000829..4000829
+--- a/intl/components/src/ListFormat.cpp
++++ b/intl/components/src/ListFormat.cpp
+@@ -24,4 +24,37 @@
+ #include "mozilla/intl/ListFormat.h"
+ #include "mozilla/intl/Locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <array>
++#include <string_view>
++
++namespace {
++
++constexpr std::array<std::string_view, 8> kPrismCanonicalListLocales = {
++    "en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "ja-JP", "zh-CN", "pt-BR",
++};
++
++[[nodiscard]] bool IsPrismListAvailableLocaleAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] bool IsPrismAllowedListLocale(std::string_view aLocale) noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty() && profile->locale == aLocale) {
++      return true;
++    }
++  }
++  for (std::string_view canonical : kPrismCanonicalListLocales) {
++    if (canonical == aLocale) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::intl {
+@@ -168,2 +201,6 @@ bool ListFormat::IsLocaleSupported(Span<const char> aLocale) {
++  if (IsPrismListAvailableLocaleAnchorActive()) {
++    return IsPrismAllowedListLocale(
++        std::string_view(aLocale.data(), aLocale.size()));
++  }
+   return HasIcuListPatternData(aLocale);
+ }

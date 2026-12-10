@@ -1,0 +1,80 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 622/625] blink/peerconnection: clamp RTCSctpTransport maxMessageSize and maxChannels state updates to Prism OS/engine anchor
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_sctp_transport.cc b/third_party/blink/renderer/modules/peerconnection/rtc_sctp_transport.cc
+index a000623..b000623
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_sctp_transport.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_sctp_transport.cc
+@@ -16,4 +16,7 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_sctp_transport.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_dtls_transport.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -126,4 +129,36 @@ void RTCSctpTransport::OnStateChange(webrtc::SctpTransportInformation info) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      if (profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++        current_state_ = webrtc::SctpTransportInformation(
++            webrtc::SctpTransportState::kClosed);
++        return;
++      }
++      // Clamp negotiated SCTP transport capabilities on state ingestion to the
++      // active Prism OS/engine anchor ceiling so host kernel socket buffers
++      // and usrsctp build limits cannot fingerprint the client environment.
++      const bool is_mobile_anchor =
++          profile->os_family_enum == prism::OsFamily::kAndroid ||
++          profile->os_family_enum == prism::OsFamily::kIOS;
++      const double anchor_max_msg = is_mobile_anchor ? 65536.0 : 262144.0;
++      const int anchor_max_channels = is_mobile_anchor ? 256 : 1024;
++      std::optional<double> clamped_msg_size = info.MaxMessageSize();
++      if (clamped_msg_size.has_value()) {
++        clamped_msg_size = (*clamped_msg_size > 0.0)
++                               ? std::min(*clamped_msg_size, anchor_max_msg)
++                               : 0.0;
++      }
++      std::optional<int> clamped_channels = info.MaxChannels();
++      if (clamped_channels.has_value()) {
++        clamped_channels = (*clamped_channels > 0)
++                               ? std::min(*clamped_channels, anchor_max_channels)
++                               : 0;
++      }
++      info = webrtc::SctpTransportInformation(
++          info.state(), info.dtls_transport(), clamped_msg_size,
++          clamped_channels);
++    }
++  }
+   current_state_ = info;
+   DispatchEvent(*Event::Create(event_type_names::kStatechange));
+ }
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+index a000624..b000624
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+@@ -42,4 +42,6 @@
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_sctp_transport.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
+ 
+ namespace blink {
+@@ -2140,5 +2142,13 @@ RTCSctpTransport* RTCPeerConnection::sctp() const {
+   if (closed_) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() &&
++        profile->webrtc_policy_enum == prism::WebRtcPolicy::kDisabled) {
++      // Hide SCTP transport capability metadata entirely when the active
++      // Prism profile disables WebRTC.
++      return nullptr;
++    }
++  }
+   return sctp_transport_.Get();
+ }

@@ -1,0 +1,111 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 626/630] netwerk/protocol/http + netwerk/socket/neqo_glue: anchor QUIC max_datagram_frame_size (RFC 9221) transport parameter to active Prism OS/engine profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/protocol/http/Http3Session.cpp b/netwerk/protocol/http/Http3Session.cpp
+index 3000626..4000626
+--- a/netwerk/protocol/http/Http3Session.cpp
++++ b/netwerk/protocol/http/Http3Session.cpp
+@@ -52,4 +52,44 @@
+ #include "Http3Session.h"
+ #include "nsHttpHandler.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismQuicDatagramDisabled = 0ULL;
++constexpr uint64_t kPrismQuicDesktopMaxDatagramFrameSize = 65536ULL;
++constexpr uint64_t kPrismQuicMobileMaxDatagramFrameSize = 65536ULL;
++constexpr uint64_t kPrismQuicMinEnabledDatagramFrameSize = 1200ULL;
++constexpr uint64_t kPrismQuicMaxRfc9221DatagramFrameSize = 65536ULL;
++constexpr uint64_t kPrismQuicDatagramAnchorSalt = 0x5246433932323144ULL;
++
++[[nodiscard]] bool IsPrismQuicDatagramAnchorActive(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return !aProfile.profile_id.empty() || !aProfile.anchor_id.empty();
++}
++
++[[nodiscard]] uint64_t ResolvePrismMaxDatagramFrameSize(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint64_t aRequestedSize,
++    bool aDatagramsEnabled) noexcept {
++  if (!aDatagramsEnabled || aRequestedSize == kPrismQuicDatagramDisabled) {
++    return kPrismQuicDatagramDisabled;
++  }
++  const bool isMobile = aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++                        aProfile.os_family_enum == prism::OsFamily::kIOS;
++  (void)prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, kPrismQuicDatagramAnchorSalt,
++      static_cast<uint64_t>(aProfile.os_family_enum));
++  // RFC 9221 transport parameter 0x20: anchor to standard browser 65536-byte
++  // advertisement so host interface MTU does not leak into QUIC ClientHello.
++  const uint64_t anchoredSize = isMobile
++                                    ? kPrismQuicMobileMaxDatagramFrameSize
++                                    : kPrismQuicDesktopMaxDatagramFrameSize;
++  return std::clamp(anchoredSize, kPrismQuicMinEnabledDatagramFrameSize,
++                    kPrismQuicMaxRfc9221DatagramFrameSize);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -842,5 +882,12 @@ nsresult Http3Session::ConfigureMaxDatagramFrameSizeParam(
+     uint64_t aRequestedMaxDatagramFrameSize, bool aDatagramsEnabled) {
+   uint64_t effectiveMaxFrameSize =
+       aDatagramsEnabled ? aRequestedMaxDatagramFrameSize : 0ULL;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (IsPrismQuicDatagramAnchorActive(*profile)) {
++      effectiveMaxFrameSize = ResolvePrismMaxDatagramFrameSize(
++          *profile, aRequestedMaxDatagramFrameSize, aDatagramsEnabled);
++      return ApplyNeqoMaxDatagramFrameSizeParam(effectiveMaxFrameSize);
++    }
++  }
+   return ApplyNeqoMaxDatagramFrameSizeParam(effectiveMaxFrameSize);
+ }
+diff --git a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+index 3000726..4000726
+--- a/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
++++ b/netwerk/socket/neqo_glue/NeqoHttp3Conn.cpp
+@@ -28,4 +28,29 @@
+ #include "NeqoHttp3Conn.h"
+ #include "mozilla/net/neqo_glue_ffi_generated.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismNeqoDatagramDisabled = 0ULL;
++constexpr uint64_t kPrismNeqoAnchoredDatagramFrameSize = 65536ULL;
++constexpr uint64_t kPrismNeqoMinDatagramFrameSize = 1200ULL;
++
++[[nodiscard]] uint64_t ResolveNeqoAnchoredDatagramFrameSize(
++    const prism::PrismRuntimeProfile& aProfile,
++    uint64_t aRequestedSize) noexcept {
++  if (aRequestedSize == kPrismNeqoDatagramDisabled) {
++    return kPrismNeqoDatagramDisabled;
++  }
++  if (aProfile.profile_id.empty() && aProfile.anchor_id.empty()) {
++    return aRequestedSize;
++  }
++  return std::clamp(kPrismNeqoAnchoredDatagramFrameSize,
++                    kPrismNeqoMinDatagramFrameSize,
++                    kPrismNeqoAnchoredDatagramFrameSize);
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -264,5 +289,9 @@ nsresult NeqoHttp3Conn::InitMaxDatagramFrameSizeParam(
+     uint64_t aMaxDatagramFrameSize) {
+   uint64_t maxDatagramFrameSize = aMaxDatagramFrameSize;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    maxDatagramFrameSize =
++        ResolveNeqoAnchoredDatagramFrameSize(*profile, aMaxDatagramFrameSize);
++  }
+   return neqo_http3conn_set_max_datagram_frame_size(mConn,
+                                                      maxDatagramFrameSize);
+ }

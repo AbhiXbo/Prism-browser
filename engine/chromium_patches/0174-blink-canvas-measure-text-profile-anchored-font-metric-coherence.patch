@@ -1,0 +1,109 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 174/175] blink/canvas: enforce CanvasRenderingContext2D::measureText profile-anchored font metric coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
+index a000150..b000150 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
+@@ -34,5 +34,8 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.h"
+ #include "third_party/blink/renderer/core/html/canvas/text_metrics.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -912,3 +915,46 @@ TextMetrics* CanvasRenderingContext2D::measureText(const String& text) {
+   TextMetrics* metrics = BaseRenderingContext2D::measureText(text);
++  if (!metrics) {
++    return metrics;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto target_os =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::fonts::TargetOS::kMacOS15Sequoia
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::fonts::TargetOS::kUbuntuLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::fonts::TargetOS::kAndroid15
++            : prism::fonts::TargetOS::kWindows11;
++    const Font& active_font = AccessFont(canvas());
++    std::string family_utf8 =
++        active_font.GetFontDescription().Family().FamilyName().Utf8();
++    if (!prism::fonts::IsFontAllowed(target_os, family_utf8,
++                                     /*allow_generic=*/true)) {
++      family_utf8 = (target_os == prism::fonts::TargetOS::kMacOS15Sequoia)
++                        ? "Helvetica"
++                    : (target_os == prism::fonts::TargetOS::kUbuntuLinux)
++                        ? "DejaVu Sans"
++                    : (target_os == prism::fonts::TargetOS::kAndroid15)
++                        ? "Roboto"
++                        : "Arial";
++    }
++    std::string origin_str = profile->profile_id;
++    if (auto* ctx = GetTopExecutionContext();
++        ctx && ctx->GetSecurityOrigin()) {
++      origin_str = ctx->GetSecurityOrigin()->ToString().Utf8();
++    }
++    prism::fonts::MetricsPerturbationKey key{
++        .profile_seed = profile->rects_seed,
++        .origin = origin_str,
++        .font_family = family_utf8,
++        .text = text.Utf8(),
++    };
++    const double ascent_delta = prism::fonts::ComputeSubpixelDelta(
++        key, /*metric_channel=*/10u, prism::fonts::kDefaultMaxPerturbationPx);
++    const double descent_delta = prism::fonts::ComputeSubpixelDelta(
++        key, /*metric_channel=*/11u, prism::fonts::kDefaultMaxPerturbationPx);
++    metrics->EnforceFontBoundingBoxCoherenceForPrism(ascent_delta,
++                                                     descent_delta);
++  }
+   return metrics;
+ }
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+index a000151..b000151 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+@@ -22,5 +22,8 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h"
+ #include "third_party/blink/renderer/platform/fonts/font_description.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -248,7 +251,31 @@ void CanvasRenderingContext2DState::SetFont(
+     const FontDescription& passed_font_description,
+     FontSelector* selector) {
+   FontDescription normalized_description = passed_font_description;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const auto target_os =
++        (profile->os_family_enum == prism::OsFamily::kMacOS)
++            ? prism::fonts::TargetOS::kMacOS15Sequoia
++        : (profile->os_family_enum == prism::OsFamily::kLinux)
++            ? prism::fonts::TargetOS::kUbuntuLinux
++        : (profile->os_family_enum == prism::OsFamily::kAndroid)
++            ? prism::fonts::TargetOS::kAndroid15
++            : prism::fonts::TargetOS::kWindows11;
++    const FontFamily& family = normalized_description.Family();
++    const std::string primary_family = family.FamilyName().Utf8();
++    if (!family.FamilyIsGeneric() &&
++        !prism::fonts::IsFontAllowed(target_os, primary_family,
++                                     /*allow_generic=*/true)) {
++      const char* fallback_name =
++          (target_os == prism::fonts::TargetOS::kMacOS15Sequoia) ? "Helvetica"
++          : (target_os == prism::fonts::TargetOS::kUbuntuLinux)  ? "DejaVu Sans"
++          : (target_os == prism::fonts::TargetOS::kAndroid15)    ? "Roboto"
++                                                                 : "Arial";
++      FontFamily anchored_family(AtomicString::FromUTF8(fallback_name),
++                                 FontFamily::Type::kFamilyName);
++      normalized_description.SetFamily(anchored_family);
++    }
++  }
+   font_.Update(selector);
+   font_ = Font(normalized_description, selector);
+   realized_font_ = true;
+ }

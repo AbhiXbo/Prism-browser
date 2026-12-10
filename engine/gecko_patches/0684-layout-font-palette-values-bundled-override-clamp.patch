@@ -1,0 +1,121 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 684/685] layout/style + gfx/thebes: clamp CSS @font-palette-values and COLRv1 color font fallback to strict bundled OS font registry
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/layout/style/CSSFontPaletteValuesRule.cpp b/layout/style/CSSFontPaletteValuesRule.cpp
+index 3000684..4000684
+--- a/layout/style/CSSFontPaletteValuesRule.cpp
++++ b/layout/style/CSSFontPaletteValuesRule.cpp
+@@ -18,4 +18,41 @@
+ #include "mozilla/dom/CSSFontPaletteValuesRule.h"
+ #include "mozilla/ServoBindings.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] prism::fonts::TargetOS MapPrismOsForPaletteClamp(
++    prism::OsFamily aFamily) noexcept {
++  switch (aFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return prism::fonts::TargetOS::kMacOS15Sequoia;
++    case prism::OsFamily::kLinux:
++      return prism::fonts::TargetOS::kUbuntuLinux;
++    case prism::OsFamily::kAndroid:
++      return prism::fonts::TargetOS::kAndroid15;
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return prism::fonts::TargetOS::kWindows11;
++  }
++}
++
++[[nodiscard]] bool IsPaletteFontFamilyPermittedByBundle(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aFamilyName) noexcept {
++  if (aFamilyName.empty() || prism::fonts::IsGenericFontFamily(aFamilyName)) {
++    return true;
++  }
++  const auto targetOs = MapPrismOsForPaletteClamp(aProfile.os_family_enum);
++  const std::string familyOwned(aFamilyName);
++  return prism::fonts::IsFontAllowed(targetOs, aFamilyName, false) &&
++         prism::fonts::IsFontAllowedInOsBundle(aProfile.os_family, familyOwned);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -84,2 +121,12 @@ void CSSFontPaletteValuesRule::GetFontFamily(nsACString& aFamily) {
+   Servo_FontPaletteValuesRule_GetFontFamily(mRawRule, &aFamily);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const std::string_view familyView(aFamily.BeginReading(),
++                                        aFamily.Length());
++      if (!IsDocumentWebFontFamily(familyView) &&
++          !IsPaletteFontFamilyPermittedByBundle(*profile, familyView)) {
++        aFamily.Truncate();
++      }
++    }
++  }
+ }
+diff --git a/gfx/thebes/gfxFontGroup.cpp b/gfx/thebes/gfxFontGroup.cpp
+index 3000784..4000784
+--- a/gfx/thebes/gfxFontGroup.cpp
++++ b/gfx/thebes/gfxFontGroup.cpp
+@@ -30,4 +30,35 @@
+ #include "gfxFontGroup.h"
+ #include "gfxTextRun.h"
++#include "prism/fonts/prism_fonts_metrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] const char* ResolveCanonicalBundledColorFont(
++    prism::OsFamily aFamily) noexcept {
++  switch (aFamily) {
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kIOS:
++      return "Apple Color Emoji";
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kAndroid:
++      return "Noto Color Emoji";
++    case prism::OsFamily::kWindows:
++    case prism::OsFamily::kUnknown:
++    default:
++      return "Segoe UI Emoji";
++  }
++}
++
++[[nodiscard]] bool IsColrV1FallbackFontInBundle(
++    const prism::PrismRuntimeProfile& aProfile,
++    std::string_view aFamilyName) noexcept {
++  const std::string familyOwned(aFamilyName);
++  return prism::fonts::IsFontAllowedInOsBundle(aProfile.os_family, familyOwned);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -1940,3 +1971,16 @@ already_AddRefed<gfxFont> gfxFontGroup::ResolveColorGlyphFallback(
+     uint32_t aCh, const gfxFontEntry* aCandidateEntry) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if ((!profile->profile_id.empty() || !profile->anchor_id.empty()) &&
++        aCandidateEntry && !aCandidateEntry->IsUserFont()) {
++      const nsCString& familyName = aCandidateEntry->FamilyName();
++      const std::string_view familyView(familyName.BeginReading(),
++                                        familyName.Length());
++      if (!IsColrV1FallbackFontInBundle(*profile, familyView)) {
++        const nsDependentCString canonicalFamily(
++            ResolveCanonicalBundledColorFont(profile->os_family_enum));
++        return FindBundledColorFontByFamily(canonicalFamily, aCh);
++      }
++    }
++  }
+   return ResolveColorGlyphFallbackInternal(aCh, aCandidateEntry);
+ }

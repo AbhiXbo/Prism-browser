@@ -1,0 +1,74 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 266/270] security/manager/ssl: enforce profile-isolated HSTS preload and dynamic state partitioning
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/security/manager/ssl/nsSiteSecurityService.cpp b/security/manager/ssl/nsSiteSecurityService.cpp
+index 3000266..4000266
+--- a/security/manager/ssl/nsSiteSecurityService.cpp
++++ b/security/manager/ssl/nsSiteSecurityService.cpp
+@@ -36,4 +36,22 @@
+ #include "nsSiteSecurityService.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++nsCString BuildProfileIsolatedHstsKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const nsACString& aStorageKey) {
++  nsCString partitioned;
++  partitioned.AssignLiteral("prism_hsts:");
++  partitioned.Append(aProfile.profile_id.data(), aProfile.profile_id.size());
++  if (!aStorageKey.IsEmpty()) {
++    partitioned.Append('|');
++    partitioned.Append(aStorageKey);
++  }
++  return partitioned;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -412,5 +430,10 @@ nsresult nsSiteSecurityService::SetHSTSState(
+   nsAutoCString storageKey;
+   SetStorageKey(aHost, aOriginAttributes, storageKey);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      storageKey = BuildProfileIsolatedHstsKey(*profile, storageKey);
++    }
++  }
+   return mSiteStateStorage->Put(storageKey, stateString, storageType);
+ }
+@@ -688,5 +711,10 @@ nsresult nsSiteSecurityService::IsSecureHost(
+   nsAutoCString storageKey;
+   SetStorageKey(aHost, aOriginAttributes, storageKey);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      storageKey = BuildProfileIsolatedHstsKey(*profile, storageKey);
++    }
++  }
+   return LookupHstsState(storageKey, aHost, aOriginAttributes, aCached, aResult);
+ }
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000366..4000366
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -44,4 +44,5 @@
+ #include "nsHttpChannel.h"
+ #include "nsISiteSecurityService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::net {
+@@ -2490,6 +2491,11 @@ nsresult nsHttpChannel::ProcessSTSHeader() {
+   nsAutoCString stsHeader;
+   if (NS_FAILED(mResponseHead->GetHeader(nsHttp::Strict_Transport_Security, stsHeader))) {
+     return NS_OK;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      return ProcessSTSHeaderForProfile(stsHeader, profile->profile_id);
++    }
++  }
+   return ProcessSTSHeaderInternal(stsHeader);
+ }

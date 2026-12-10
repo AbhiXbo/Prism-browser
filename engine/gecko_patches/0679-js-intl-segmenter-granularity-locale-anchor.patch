@@ -1,0 +1,122 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 679/680] js/src/builtin/intl: anchor Intl.Segmenter granularity/locale resolvedOptions and Segments.containing ICU boundaries under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/Segmenter.cpp b/js/src/builtin/intl/Segmenter.cpp
+index 3000679..4000679
+--- a/js/src/builtin/intl/Segmenter.cpp
++++ b/js/src/builtin/intl/Segmenter.cpp
+@@ -26,4 +26,48 @@
+ #include "builtin/intl/Segmenter.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] std::string NormalizePrismBcp47Locale(std::string_view aRaw) {
++  std::string out(aRaw);
++  std::replace(out.begin(), out.end(), '_', '-');
++  const auto ext = out.find("-u-");
++  if (ext != std::string::npos) {
++    out.erase(ext);
++  }
++  const auto sep = out.find('-');
++  for (std::size_t i = 0; i < out.size(); ++i) {
++    const unsigned char c = static_cast<unsigned char>(out[i]);
++    if (sep == std::string::npos || i < sep) {
++      out[i] = static_cast<char>(std::tolower(c));
++    } else if (i > sep && out.size() - sep - 1 == 2) {
++      out[i] = static_cast<char>(std::toupper(c));
++    }
++  }
++  return out.empty() ? "en-US" : out;
++}
++
++[[nodiscard]] bool ResolvePrismSegmenterAnchorLocale(
++    std::string& aOutLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->locale.empty()) {
++      aOutLocale = NormalizePrismBcp47Locale(profile->locale);
++      return true;
++    }
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      aOutLocale = "en-US";
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -296,4 +340,14 @@ bool SegmenterObject::resolvedOptions(JSContext* cx,
+                                       Handle<SegmenterObject*> segmenter,
+                                       MutableHandleObject result) {
++  std::string anchorLocale;
++  if (ResolvePrismSegmenterAnchorLocale(anchorLocale) &&
++      segmenter->requestedLocaleAscii().empty()) {
++    RootedString canonicalLocale(
++        cx, NewStringCopyN<CanGC>(cx, anchorLocale.data(), anchorLocale.size()));
++    if (!canonicalLocale) {
++      return false;
++    }
++    segmenter->setResolvedLocaleOverride(canonicalLocale);
++  }
+   return PopulateSegmenterResolvedOptions(cx, segmenter, result);
+ }
+diff --git a/js/src/builtin/intl/Segments.cpp b/js/src/builtin/intl/Segments.cpp
+index 3000779..4000779
+--- a/js/src/builtin/intl/Segments.cpp
++++ b/js/src/builtin/intl/Segments.cpp
+@@ -18,4 +18,31 @@
+ #include "builtin/intl/Segments.h"
+ #include "builtin/intl/Segmenter.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstddef>
++
++namespace {
++
++constexpr size_t kPrismSegmenterMaxUtf16Span = 65536u;
++
++[[nodiscard]] bool IsPrismSegmentBoundaryAnchorActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] size_t ClampPrismSegmentBoundarySpan(size_t aStart,
++                                                   size_t aEnd,
++                                                   size_t aLength) noexcept {
++  const size_t clampedStart = std::min(aStart, aLength);
++  const size_t clampedEnd = std::min(std::max(aEnd, clampedStart), aLength);
++  if (clampedEnd - clampedStart > kPrismSegmenterMaxUtf16Span) {
++    return clampedStart + kPrismSegmenterMaxUtf16Span;
++  }
++  return clampedEnd;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -164,5 +191,12 @@ bool SegmentsObject::containing(JSContext* cx,
+                                 Handle<SegmentsObject*> segments,
+                                 size_t index,
+                                 MutableHandleValue rval) {
++  size_t segStart = 0;
++  size_t segEnd = 0;
++  if (IsPrismSegmentBoundaryAnchorActive() &&
++      segments->resolveCanonicalBoundaries(index, &segStart, &segEnd)) {
++    segEnd = ClampPrismSegmentBoundarySpan(segStart, segEnd, segments->length());
++    return CreateSegmentDataObject(cx, segments, segStart, segEnd, rval);
++  }
+   return ContainingImpl(cx, segments, index, rval);
+ }

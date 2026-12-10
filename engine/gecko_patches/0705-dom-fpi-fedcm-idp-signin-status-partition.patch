@@ -1,0 +1,125 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 705/705] dom/credentialmanagement + netwerk/protocol/http: partition FedCM IdP Sign-In Status cache and Set-Login updates under First-Party Isolation
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/credentialmanagement/identity/IdentityProviderStatusCache.cpp b/dom/credentialmanagement/identity/IdentityProviderStatusCache.cpp
+index 3000705..4000705
+--- a/dom/credentialmanagement/identity/IdentityProviderStatusCache.cpp
++++ b/dom/credentialmanagement/identity/IdentityProviderStatusCache.cpp
+@@ -18,4 +18,39 @@
+ #include "IdentityProviderStatusCache.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstdint>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool HasFedCmStatusFpiBoundary(
++    const mozilla::OriginAttributes& aOriginAttributes) noexcept {
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++nsAutoCString BuildFedCmIdpStatusCacheKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes,
++    const nsACString& aIdpOrigin) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_fedcm_status:");
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  key.Append('|');
++  key.AppendInt(aOriginAttributes.mPrivateBrowsingId);
++  key.Append('|');
++  key.Append(aIdpOrigin);
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -94,5 +129,17 @@ nsresult IdentityProviderStatusCache::LookupSignInStatus(
+     const OriginAttributes& aOriginAttributes,
+     const nsACString& aIdpOrigin,
+     IdpSignInStatus& aOutStatus) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasFedCmStatusFpiBoundary(aOriginAttributes) ||
++          aIdpOrigin.IsEmpty()) {
++        aOutStatus = IdpSignInStatus::eUnknown;
++        return NS_OK;
++      }
++      const nsAutoCString cacheKey =
++          BuildFedCmIdpStatusCacheKey(*profile, aOriginAttributes, aIdpOrigin);
++      return LookupPartitionedStatusInternal(cacheKey, aOutStatus);
++    }
++  }
+   return LookupStatusInternal(aOriginAttributes, aIdpOrigin, aOutStatus);
+ }
+@@ -132,5 +179,16 @@ nsresult IdentityProviderStatusCache::UpdateSignInStatus(
+     const OriginAttributes& aOriginAttributes,
+     const nsACString& aIdpOrigin,
+     IdpSignInStatus aStatus) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!HasFedCmStatusFpiBoundary(aOriginAttributes) ||
++          aIdpOrigin.IsEmpty()) {
++        return NS_ERROR_DOM_SECURITY_ERR;
++      }
++      const nsAutoCString cacheKey =
++          BuildFedCmIdpStatusCacheKey(*profile, aOriginAttributes, aIdpOrigin);
++      return StorePartitionedStatusInternal(cacheKey, aStatus);
++    }
++  }
+   return StoreStatusInternal(aOriginAttributes, aIdpOrigin, aStatus);
+ }
+diff --git a/netwerk/protocol/http/nsHttpChannel.cpp b/netwerk/protocol/http/nsHttpChannel.cpp
+index 3000805..4000805
+--- a/netwerk/protocol/http/nsHttpChannel.cpp
++++ b/netwerk/protocol/http/nsHttpChannel.cpp
+@@ -64,4 +64,25 @@
+ #include "nsHttpChannel.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool ShouldGateFedCmSetLoginHeader(
++    const mozilla::OriginAttributes& aOriginAttributes,
++    bool aIsThirdPartySubresource) noexcept {
++  if (!aIsThirdPartySubresource) {
++    return false;
++  }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      return true;
++    }
++  }
++  return !aOriginAttributes.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttributes.mPartitionKey.IsEmpty() ||
++         aOriginAttributes.mPrivateBrowsingId != 0;
++}
++
++}  // namespace
+ 
+ namespace mozilla::net {
+@@ -3412,5 +3433,10 @@ nsresult nsHttpChannel::ProcessFedCmSetLoginHeader(
+     const nsACString& aHeaderValue,
+     const OriginAttributes& aOriginAttributes,
+     bool aIsThirdPartySubresource) {
++  if (ShouldGateFedCmSetLoginHeader(aOriginAttributes,
++                                    aIsThirdPartySubresource)) {
++    (void)SetResponseHeader("Set-Login"_ns, ""_ns, false);
++    return NS_OK;
++  }
+   return ApplyFedCmSetLoginStatus(aHeaderValue, aOriginAttributes);
+ }

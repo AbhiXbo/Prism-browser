@@ -1,0 +1,86 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 428/430] dom/base + dom/fetch: suppress Ad Topics (Topics API) and cross-site ad attribution fetch headers under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/base/Document.cpp b/dom/base/Document.cpp
+index 3000428..4000428
+--- a/dom/base/Document.cpp
++++ b/dom/base/Document.cpp
+@@ -44,4 +44,16 @@
+ #include "mozilla/dom/Document.h"
+ #include "mozilla/dom/Promise.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool ShouldSuppressPrismAdTopics() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -16420,5 +16432,14 @@ already_AddRefed<Promise> Document::BrowsingTopics(
+     const BrowsingTopicsOptions& aOptions, ErrorResult& aRv) {
+   nsIGlobalObject* global = GetScopeObject();
++  if (ShouldSuppressPrismAdTopics()) {
++    RefPtr<Promise> promise = Promise::Create(global, aRv);
++    if (aRv.Failed()) {
++      return nullptr;
++    }
++    nsTArray<BrowsingTopic> emptyTopics;
++    promise->MaybeResolve(emptyTopics);
++    return promise.forget();
++  }
+   if (!global) {
+     aRv.Throw(NS_ERROR_FAILURE);
+     return nullptr;
+diff --git a/dom/fetch/FetchDriver.cpp b/dom/fetch/FetchDriver.cpp
+index 3000528..4000528
+--- a/dom/fetch/FetchDriver.cpp
++++ b/dom/fetch/FetchDriver.cpp
+@@ -30,4 +30,28 @@
+ #include "FetchDriver.h"
+ #include "nsIHttpChannel.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool IsPrismAdTopicsSuppressionActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++void StripPrismAdTopicsAndAttributionHeaders(nsIHttpChannel* aChannel) {
++  if (!aChannel) {
++    return;
++  }
++  (void)aChannel->SetRequestHeader("Sec-Browsing-Topics"_ns, ""_ns, false);
++  (void)aChannel->SetRequestHeader("Observe-Browsing-Topics"_ns, ""_ns, false);
++  (void)aChannel->SetRequestHeader("Attribution-Reporting-Eligible"_ns, ""_ns,
++                                   false);
++  (void)aChannel->SetRequestHeader("Attribution-Reporting-Support"_ns, ""_ns,
++                                   false);
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -540,5 +564,11 @@ nsresult FetchDriver::HttpFetch(
+     const nsACString& aPreferredAlternativeDataType) {
+   nsCOMPtr<nsIHttpChannel> httpChannel = do_QueryInterface(mChannel);
++  if (IsPrismAdTopicsSuppressionActive()) {
++    if (mRequest) {
++      mRequest->SetBrowsingTopics(false);
++    }
++    StripPrismAdTopicsAndAttributionHeaders(httpChannel);
++  }
+   if (!httpChannel) {
+     return NS_ERROR_UNEXPECTED;
+   }

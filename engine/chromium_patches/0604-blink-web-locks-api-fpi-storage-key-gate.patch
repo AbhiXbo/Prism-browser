@@ -1,0 +1,75 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 604/605] blink/locks+content: enforce strict First-Party Isolation storage-key gate on navigator.locks and LockManager binding
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/locks/navigator_locks.cc b/third_party/blink/renderer/modules/locks/navigator_locks.cc
+index a000607..b000607
+--- a/third_party/blink/renderer/modules/locks/navigator_locks.cc
++++ b/third_party/blink/renderer/modules/locks/navigator_locks.cc
+@@ -14,4 +14,6 @@
+ #include "third_party/blink/renderer/modules/locks/navigator_locks.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ 
+ namespace blink {
+@@ -44,8 +46,24 @@ LockManager* NavigatorLocks::locks(ExecutionContext* context) {
+   if (!context) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Gate navigator.locks exposure under strict First-Party Isolation so
++      // opaque or cross-site storage-key contexts cannot acquire a shared
++      // LockManager handle across top-level site boundaries.
++      const SecurityOrigin* origin = context->GetSecurityOrigin();
++      if (!origin || origin->IsOpaque()) {
++        return nullptr;
++      }
++      const BlinkStorageKey& storage_key = context->GetStorageKey();
++      if (storage_key.GetTopLevelSite().IsOpaque() ||
++          storage_key.IsThirdPartyContext()) {
++        return nullptr;
++      }
++    }
++  }
+   if (!lock_manager_) {
+     lock_manager_ = MakeGarbageCollected<LockManager>(*context);
+   }
+   return lock_manager_.Get();
+ }
+
+diff --git a/content/browser/locks/lock_manager.cc b/content/browser/locks/lock_manager.cc
+index a000608..b000608
+--- a/content/browser/locks/lock_manager.cc
++++ b/content/browser/locks/lock_manager.cc
+@@ -28,4 +28,6 @@
+ #include "content/browser/locks/lock_manager.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -286,5 +288,21 @@ void LockManager::BindReceiver(
+     mojo::PendingReceiver<blink::mojom::LockManager> receiver) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Enforce strict First-Party Isolation storage-key binding on the
++      // browser LockManager Mojo endpoint: drop unpartitioned, opaque, or
++      // third-party StorageKey bindings before registering the receiver.
++      if (storage_key.origin().opaque() ||
++          storage_key.top_level_site().opaque() ||
++          storage_key.IsThirdPartyContext()) {
++        return;
++      }
++      if (storage_key.ancestor_chain_bit() !=
++          blink::mojom::AncestorChainBit::kSameSite) {
++        return;
++      }
++    }
++  }
+   receivers_.Add(this, std::move(receiver),
+                  {storage_key, GenerateClientId()});
+ }

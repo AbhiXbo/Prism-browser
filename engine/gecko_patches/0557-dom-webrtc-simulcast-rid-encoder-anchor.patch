@@ -1,0 +1,153 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 557/560] dom/media/webrtc: enforce simulcast RID and maxBitrate hardware encoder anchor coherence under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/jsapi/RTCRtpSender.cpp b/dom/media/webrtc/jsapi/RTCRtpSender.cpp
+index 3000557..4000557
+--- a/dom/media/webrtc/jsapi/RTCRtpSender.cpp
++++ b/dom/media/webrtc/jsapi/RTCRtpSender.cpp
+@@ -24,4 +24,55 @@
+ #include "RTCRtpSender.h"
+ #include "mozilla/dom/RTCRtpParametersBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++
++namespace {
++
++constexpr uint32_t kPrismSimulcastBitrateStepBps = 50000u;
++constexpr uint32_t kPrismSimulcastMinBitrateBps = 100000u;
++constexpr double kPrismSimulcastScaleStep = 0.5;
++
++struct PrismSimulcastEncoderEnvelope {
++  size_t maxLayers;
++  uint32_t maxBitrateBps;
++  double maxFramerate;
++};
++
++[[nodiscard]] PrismSimulcastEncoderEnvelope ResolvePrismSimulcastEnvelope(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const bool isMobile =
++      aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++      aProfile.os_family_enum == prism::OsFamily::kIOS;
++  if (isMobile) {
++    return {2u, 2500000u, 30.0};
++  }
++  const uint32_t cores = aProfile.cpu_cores > 0u ? aProfile.cpu_cores : 4u;
++  if (cores <= 4u) {
++    return {2u, 4000000u, 30.0};
++  }
++  return {3u, 6000000u, 60.0};
++}
++
++[[nodiscard]] uint32_t QuantizePrismSimulcastBitrate(
++    uint32_t aRawBitrate, uint32_t aMaxBitrate) noexcept {
++  const uint32_t clamped =
++      std::clamp(aRawBitrate, kPrismSimulcastMinBitrateBps, aMaxBitrate);
++  return (clamped / kPrismSimulcastBitrateStepBps) *
++         kPrismSimulcastBitrateStepBps;
++}
++
++[[nodiscard]] double QuantizePrismSimulcastScaleDown(double aScale) noexcept {
++  if (!std::isfinite(aScale) || aScale < 1.0) {
++    return 1.0;
++  }
++  const double clamped = std::clamp(aScale, 1.0, 8.0);
++  return std::nearbyint(clamped / kPrismSimulcastScaleStep) *
++         kPrismSimulcastScaleStep;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -412,5 +463,31 @@ already_AddRefed<Promise> RTCRtpSender::SetParameters(
+   if (!ValidateRtpSendParameters(aParameters, aRv)) {
+     return nullptr;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      const PrismSimulcastEncoderEnvelope env =
++          ResolvePrismSimulcastEnvelope(*profile);
++      auto& encodings = aParameters.mEncodings;
++      if (encodings.Length() > env.maxLayers) {
++        encodings.TruncateLength(env.maxLayers);
++      }
++      for (size_t i = 0; i < encodings.Length(); ++i) {
++        auto& enc = encodings[i];
++        if (enc.mMaxBitrate.WasPassed()) {
++          enc.mMaxBitrate.Value() = QuantizePrismSimulcastBitrate(
++              enc.mMaxBitrate.Value(), env.maxBitrateBps);
++        }
++        if (enc.mScaleResolutionDownBy.WasPassed()) {
++          enc.mScaleResolutionDownBy.Value() =
++              QuantizePrismSimulcastScaleDown(
++                  enc.mScaleResolutionDownBy.Value());
++        }
++        if (enc.mMaxFramerate.WasPassed()) {
++          enc.mMaxFramerate.Value() = std::min(
++              std::max(1.0, enc.mMaxFramerate.Value()), env.maxFramerate);
++        }
++      }
++    }
++  }
+   return ApplyRtpSendParameters(aParameters, aRv);
+ }
+diff --git a/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp b/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp
+index 3000657..4000657
+--- a/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp
++++ b/dom/media/webrtc/libwebrtcglue/VideoConduit.cpp
+@@ -26,4 +26,36 @@
+ #include "VideoConduit.h"
+ #include "VideoStreamFactory.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr int kPrismConduitMinBitrateBps = 100000;
++constexpr int kPrismConduitBitrateQuantumBps = 50000;
++
++[[nodiscard]] int ResolvePrismConduitMaxBitrateBps(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  if (aProfile.os_family_enum == prism::OsFamily::kAndroid ||
++      aProfile.os_family_enum == prism::OsFamily::kIOS) {
++    return 2500000;
++  }
++  return aProfile.cpu_cores <= 4u ? 4000000 : 6000000;
++}
++
++void ClampPrismSimulcastStreamBitrates(
++    int& aMinBitrateBps, int& aTargetBitrateBps, int& aMaxBitrateBps,
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  const int cap = ResolvePrismConduitMaxBitrateBps(aProfile);
++  const int clampedMax = std::clamp(aMaxBitrateBps, kPrismConduitMinBitrateBps, cap);
++  aMaxBitrateBps = (clampedMax / kPrismConduitBitrateQuantumBps) *
++                   kPrismConduitBitrateQuantumBps;
++  aTargetBitrateBps =
++      std::clamp(aTargetBitrateBps, kPrismConduitMinBitrateBps, aMaxBitrateBps);
++  aMinBitrateBps =
++      std::clamp(aMinBitrateBps, kPrismConduitMinBitrateBps, aTargetBitrateBps);
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -986,5 +1018,14 @@ MediaConduitErrorCode WebrtcVideoConduit::ConfigureSendMediaCodec(
+   if (!mCurSendCodecConfig) {
+     return kMediaConduitMalformedArgument;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      for (auto& encoding : mCurSendCodecConfig->mEncodings) {
++        ClampPrismSimulcastStreamBitrates(
++            encoding.constraints.minBr, encoding.constraints.targetBr,
++            encoding.constraints.maxBr, *profile);
++      }
++    }
++  }
+   return CommitSendCodecConfiguration();
+ }

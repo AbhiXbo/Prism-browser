@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 512/515] netwerk/sctp + dom/media/webrtc: anchor WebRTC DataChannel SCTP max-message-size and stream-id allocation under active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/netwerk/sctp/datachannel/DataChannel.cpp b/netwerk/sctp/datachannel/DataChannel.cpp
+index 3000512..4000512
+--- a/netwerk/sctp/datachannel/DataChannel.cpp
++++ b/netwerk/sctp/datachannel/DataChannel.cpp
+@@ -28,4 +28,42 @@
+ #include "DataChannel.h"
+ #include "DataChannelProtocol.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++constexpr uint64_t kPrismSctpMinMaxMessageSize = 65536ULL;
++constexpr uint64_t kPrismSctpAnchorMaxMessageSize = 262144ULL;
++constexpr uint16_t kPrismSctpMaxStreamCeiling = 256u;
++
++[[nodiscard]] bool HasActivePrismSctpProfile() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] uint64_t ClampPrismSctpMaxMessageSize(
++    uint64_t aRawMaxMessageSize) noexcept {
++  if (aRawMaxMessageSize == 0ULL) {
++    return kPrismSctpAnchorMaxMessageSize;
++  }
++  return std::clamp(aRawMaxMessageSize, kPrismSctpMinMaxMessageSize,
++                    kPrismSctpAnchorMaxMessageSize);
++}
++
++[[nodiscard]] uint16_t EnforcePrismStreamIdParity(uint16_t aStreamId,
++                                                  bool aIsDtlsClient) noexcept {
++  const uint16_t bounded =
++      std::min<uint16_t>(aStreamId, static_cast<uint16_t>(kPrismSctpMaxStreamCeiling - 1u));
++  const uint16_t desiredParity = aIsDtlsClient ? 0u : 1u;
++  if ((bounded & 1u) == desiredParity) {
++    return bounded;
++  }
++  return bounded > 0u ? static_cast<uint16_t>(bounded - 1u) : desiredParity;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -742,5 +780,8 @@ uint64_t DataChannelConnection::GetMaxMessageSize(
+     bool aRemoteMaxMessageSizeSet, uint64_t aRemoteMaxMessageSize) const {
+   const uint64_t negotiated = ComputeNegotiatedMaxMessageSize(
+       aRemoteMaxMessageSizeSet, aRemoteMaxMessageSize);
++  if (HasActivePrismSctpProfile()) {
++    return ClampPrismSctpMaxMessageSize(negotiated);
++  }
+   return negotiated;
+ }
+@@ -1188,3 +1229,12 @@ uint16_t DataChannelConnection::FindFreeStream() const {
+   uint16_t stream = FindFreeStreamInternal();
++  if (HasActivePrismSctpProfile()) {
++    if (stream == INVALID_STREAM) {
++      return INVALID_STREAM;
++    }
++    if (stream >= kPrismSctpMaxStreamCeiling) {
++      return INVALID_STREAM;
++    }
++    return EnforcePrismStreamIdParity(stream, mRole == CLIENT);
++  }
+   return stream;
+ }
+diff --git a/dom/media/webrtc/sdp/SipccSdpMediaSection.cpp b/dom/media/webrtc/sdp/SipccSdpMediaSection.cpp
+index 3000612..4000612
+--- a/dom/media/webrtc/sdp/SipccSdpMediaSection.cpp
++++ b/dom/media/webrtc/sdp/SipccSdpMediaSection.cpp
+@@ -22,4 +22,7 @@
+ #include "sdp/SipccSdpMediaSection.h"
+ #include "sdp/SdpAttributeList.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -418,4 +421,12 @@ void SipccSdpMediaSection::SetMaxMessageSize(uint64_t aMaxMessageSize) {
+   uint64_t effectiveMax = aMaxMessageSize;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      constexpr uint64_t kPrismSdpMinMaxMessageSize = 65536ULL;
++      constexpr uint64_t kPrismSdpAnchorMaxMessageSize = 262144ULL;
++      effectiveMax = std::clamp(aMaxMessageSize, kPrismSdpMinMaxMessageSize,
++                                kPrismSdpAnchorMaxMessageSize);
++    }
++  }
+   mAttributeList.SetAttribute(
+       new SdpNumberAttribute(SdpAttribute::kMaxMessageSizeAttribute, effectiveMax));
+ }

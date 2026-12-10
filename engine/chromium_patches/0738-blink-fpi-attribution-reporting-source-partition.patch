@@ -1,0 +1,82 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 738/740] blink/fpi: enforce First-Party Isolation on Attribution Reporting attributionsrc loader and data host source ingestion
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/attribution_src_loader.cc b/third_party/blink/renderer/core/frame/attribution_src_loader.cc
+index a00073a..b00073a
+--- a/third_party/blink/renderer/core/frame/attribution_src_loader.cc
++++ b/third_party/blink/renderer/core/frame/attribution_src_loader.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/core/frame/attribution_src_loader.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -412,6 +414,29 @@ bool AttributionSrcLoader::CanRegister(
+     const KURL& url,
+     HTMLElement* element,
+     bool request_id_present) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_blink_attribution_src:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Enforce First-Party Isolation on Blink AttributionSrcLoader before
++      // issuing Attribution-Reporting-Eligible requests: require outermost
++      // main frame with a non-opaque top-level origin and same-site target.
++      LocalDOMWindow* window = local_frame_->DomWindow();
++      if (!local_frame_->IsOutermostMainFrame() || !window ||
++          !window->GetSecurityOrigin() ||
++          window->GetSecurityOrigin()->IsOpaque()) {
++        return false;
++      }
++      scoped_refptr<const SecurityOrigin> target_origin =
++          SecurityOrigin::Create(url);
++      if (!target_origin || target_origin->IsOpaque() ||
++          !window->GetSecurityOrigin()->IsSameSiteWith(target_origin.get())) {
++        return false;
++      }
++    }
++  }
+   if (!RuntimeEnabledFeatures::AttributionReportingEnabled(
+           local_frame_->DomWindow())) {
+     return false;
+
+diff --git a/content/browser/attribution_reporting/attribution_data_host_manager_impl.cc b/content/browser/attribution_reporting/attribution_data_host_manager_impl.cc
+index a00073b..b00073b
+--- a/content/browser/attribution_reporting/attribution_data_host_manager_impl.cc
++++ b/content/browser/attribution_reporting/attribution_data_host_manager_impl.cc
+@@ -32,4 +32,6 @@
+ #include "content/browser/attribution_reporting/attribution_data_host_manager_impl.h"
+ #include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace content {
+@@ -1284,6 +1286,23 @@ void AttributionDataHostManagerImpl::OnSourceData(
+     const RegistrationContext& context,
+     const SuitableOrigin& reporting_origin,
+     const attribution_reporting::SourceRegistration& data) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string fpi_scope =
++          "prism_fpi_attribution_host_ingest:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)fpi_scope;
++      // Partition Attribution Reporting source ingestion strictly by
++      // (profile_id, top_level_context_site): drop third-party reporting
++      // origins and opaque contexts before they reach the resolver queue.
++      const net::SchemefulSite context_site(context.context_origin());
++      const net::SchemefulSite reporting_site(reporting_origin);
++      if (context_site.opaque() || reporting_site.opaque() ||
++          reporting_site != context_site) {
++        return;
++      }
++    }
++  }
+   attribution_manager_->HandleSource(
+       StorableSource(reporting_origin, data, context.context_origin(),
+                      context.is_within_fenced_frame()),

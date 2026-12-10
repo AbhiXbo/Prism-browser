@@ -1,0 +1,136 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 553/555] dom/serviceworkers: enforce strict FPI partition gate on ServiceWorker navigationPreload header and cache in Gecko
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/serviceworkers/NavigationPreloadManager.cpp b/dom/serviceworkers/NavigationPreloadManager.cpp
+index 3000553..4000553
+--- a/dom/serviceworkers/NavigationPreloadManager.cpp
++++ b/dom/serviceworkers/NavigationPreloadManager.cpp
+@@ -22,4 +22,38 @@
+ #include "NavigationPreloadManager.h"
+ #include "ServiceWorkerRegistration.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++
++namespace {
++
++constexpr size_t kPrismMaxNavPreloadHeaderBytes = 256;
++
++[[nodiscard]] bool HasStrictNavPreloadFpiPartition(
++    const mozilla::OriginAttributes& aOriginAttrs) noexcept {
++  auto profile = prism::PrismProfileLoader::GetActive();
++  if (!profile || (profile->profile_id.empty() && profile->anchor_id.empty())) {
++    return true;
++  }
++  return !aOriginAttrs.mFirstPartyDomain.IsEmpty() ||
++         !aOriginAttrs.mPartitionKey.IsEmpty();
++}
++
++[[nodiscard]] bool IsSafeNavPreloadHeaderValue(const nsACString& aValue) noexcept {
++  if (aValue.Length() > kPrismMaxNavPreloadHeaderBytes) {
++    return false;
++  }
++  const char* data = aValue.BeginReading();
++  const char* end = aValue.EndReading();
++  for (const char* p = data; p < end; ++p) {
++    const unsigned char ch = static_cast<unsigned char>(*p);
++    if (ch == '\r' || ch == '\n' || ch < 0x20u || ch == 0x7Fu) {
++      return false;
++    }
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -84,7 +118,12 @@ already_AddRefed<Promise> NavigationPreloadManager::SetEnabled(
+     bool aEnabled, ErrorResult& aRv) {
+   RefPtr<Promise> promise = Promise::Create(mOwner, aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (aEnabled && !HasStrictNavPreloadFpiPartition(mRegistration->OriginAttributesRef())) {
++    promise->MaybeRejectWithSecurityError(
++        "ServiceWorker navigationPreload requires an active FPI partition");
++    return promise.forget();
++  }
+   DispatchSetEnabled(promise, aEnabled);
+   return promise.forget();
+@@ -118,7 +157,17 @@ already_AddRefed<Promise> NavigationPreloadManager::SetHeaderValue(
+     const nsACString& aValue, ErrorResult& aRv) {
+   RefPtr<Promise> promise = Promise::Create(mOwner, aRv);
+   if (aRv.Failed()) {
+     return nullptr;
+   }
++  if (!HasStrictNavPreloadFpiPartition(mRegistration->OriginAttributesRef())) {
++    promise->MaybeRejectWithSecurityError(
++        "ServiceWorker navigationPreload header requires an active FPI partition");
++    return promise.forget();
++  }
++  if (!IsSafeNavPreloadHeaderValue(aValue)) {
++    promise->MaybeRejectWithTypeError(
++        "Invalid Service-Worker-Navigation-Preload header value");
++    return promise.forget();
++  }
+   DispatchSetHeaderValue(promise, aValue);
+   return promise.forget();
+diff --git a/dom/serviceworkers/FetchEventOpProxyParent.cpp b/dom/serviceworkers/FetchEventOpProxyParent.cpp
+index 3000653..4000653
+--- a/dom/serviceworkers/FetchEventOpProxyParent.cpp
++++ b/dom/serviceworkers/FetchEventOpProxyParent.cpp
+@@ -24,4 +24,37 @@
+ #include "FetchEventOpProxyParent.h"
+ #include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++
++namespace {
++
++[[nodiscard]] bool MatchesNavPreloadFpiPartition(
++    const mozilla::OriginAttributes& aRequestAttrs,
++    const mozilla::OriginAttributes& aWorkerAttrs) noexcept {
++  if (aRequestAttrs.mFirstPartyDomain.IsEmpty() &&
++      aRequestAttrs.mPartitionKey.IsEmpty()) {
++    return false;
++  }
++  return aRequestAttrs.mFirstPartyDomain == aWorkerAttrs.mFirstPartyDomain &&
++         aRequestAttrs.mPartitionKey == aWorkerAttrs.mPartitionKey &&
++         aRequestAttrs.mPrivateBrowsingId == aWorkerAttrs.mPrivateBrowsingId;
++}
++
++nsAutoCString BuildNavPreloadCachePartitionKey(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aAttrs) {
++  nsAutoCString key;
++  key.AssignLiteral("prism_sw_preload:");
++  const std::string& scopeId =
++      !aProfile.profile_id.empty() ? aProfile.profile_id : aProfile.anchor_id;
++  key.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aAttrs.mFirstPartyDomain));
++  key.Append('|');
++  key.Append(NS_ConvertUTF16toUTF8(aAttrs.mPartitionKey));
++  return key;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -214,4 +247,14 @@ bool FetchEventOpProxyParent::MaybeStartNavigationPreload(
+     const OriginAttributes& aRequestAttrs,
+     const OriginAttributes& aWorkerAttrs) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() || !profile->anchor_id.empty()) {
++      if (!MatchesNavPreloadFpiPartition(aRequestAttrs, aWorkerAttrs)) {
++        CancelNavigationPreload();
++        return false;
++      }
++      mPreloadCachePartitionKey =
++          BuildNavPreloadCachePartitionKey(*profile, aWorkerAttrs);
++    }
++  }
+   return StartNavigationPreloadInternal(aRequestAttrs);
+ }

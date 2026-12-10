@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 496/500] blink/shared_storage+content: enforce per-profile and FPI partition isolation on SharedStorageWorklet and host
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.cc b/third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.cc
+index a000496..b000496
+--- a/third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.cc
++++ b/third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.cc
+@@ -18,4 +18,7 @@
+ #include "third_party/blink/renderer/modules/shared_storage/shared_storage_worklet.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace blink {
+@@ -112,7 +115,35 @@ ScriptPromise<IDLUndefined> SharedStorageWorklet::addModule(
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
+   if (!execution_context || !execution_context->GetSecurityOrigin()) {
+     return EmptyPromise();
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_shared_storage_worklet_mu;
++      static std::string g_last_worklet_profile_scope;
++      const std::string active_scope =
++          "prism_shared_storage_worklet:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_shared_storage_worklet_mu);
++        if (!g_last_worklet_profile_scope.empty() &&
++            g_last_worklet_profile_scope != active_scope) {
++          profile_switched = true;
++        }
++        g_last_worklet_profile_scope = active_scope;
++      }
++      // Enforce First-Party Isolation and per-profile partition boundaries on
++      // SharedStorageWorklet module loads so cross-profile worklet state
++      // cannot leak through shared storage origins.
++      if (profile_switched ||
++          execution_context->GetSecurityOrigin()->IsOpaque()) {
++        exception_state.ThrowSecurityError(
++            "SharedStorageWorklet addModule blocked by active FPI profile "
++            "isolation.");
++        return EmptyPromise();
++      }
++    }
++  }
+   if (!worklet_host_.is_bound()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kOperationError,
+                                       "SharedStorageWorklet host is not bound.");
+diff --git a/content/browser/shared_storage/shared_storage_worklet_host.cc b/content/browser/shared_storage/shared_storage_worklet_host.cc
+index a000497..b000497
+--- a/content/browser/shared_storage/shared_storage_worklet_host.cc
++++ b/content/browser/shared_storage/shared_storage_worklet_host.cc
+@@ -24,4 +24,7 @@
+ #include "content/browser/shared_storage/shared_storage_worklet_host.h"
+ #include "content/browser/shared_storage/shared_storage_document_service_impl.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <mutex>
++#include <string>
+ 
+ namespace content {
+@@ -238,7 +241,33 @@ void SharedStorageWorkletHost::AddModuleOnWorklet(
+     AddModuleCallback callback) {
+   if (!IsSharedStorageAllowed()) {
+     std::move(callback).Run(/*success=*/false, "Shared Storage is disabled.");
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      static std::mutex g_shared_storage_host_mu;
++      static std::string g_last_host_profile_scope;
++      const std::string active_scope =
++          "prism_shared_storage_host:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      bool profile_switched = false;
++      {
++        std::lock_guard<std::mutex> lock(g_shared_storage_host_mu);
++        if (!g_last_host_profile_scope.empty() &&
++            g_last_host_profile_scope != active_scope) {
++          profile_switched = true;
++        }
++        g_last_host_profile_scope = active_scope;
++      }
++      // Reject browser-side SharedStorageWorkletHost module registration when
++      // crossing an active Prism profile or opaque FPI partition boundary.
++      if (profile_switched || shared_storage_origin_.opaque()) {
++        std::move(callback).Run(
++            /*success=*/false,
++            "SharedStorageWorkletHost blocked by FPI profile isolation.");
++        return;
++      }
++    }
++  }
+   GetAndConnectToSharedStorageWorkletService()->AddModule(
+       std::move(script_source_url), std::move(callback));

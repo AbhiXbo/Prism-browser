@@ -1,0 +1,19 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 1/6] xpcom: initialize native PrismProfileLoader from --prism-profile
+License: MIT OR Apache-2.0
+
+diff --git a/toolkit/xre/nsAppRunner.cpp b/toolkit/xre/nsAppRunner.cpp
+index 3000001..4000001 100644
+--- a/toolkit/xre/nsAppRunner.cpp
++++ b/toolkit/xre/nsAppRunner.cpp
+@@ -48,6 +48,7 @@
+ #include "nsAppRunner.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+@@ -4120,6 +4121,10 @@ int XREMain::XRE_mainInit(bool* aExitFlag) {
++  const char* prismProfilePath = nullptr;
++  if (CheckArg("prism-profile", false, &prismProfilePath) == ARG_FOUND && prismProfilePath) {
++    prism::profile_loader::InitializeFromPath(prismProfilePath);
++  }
+   return 0;
+ }

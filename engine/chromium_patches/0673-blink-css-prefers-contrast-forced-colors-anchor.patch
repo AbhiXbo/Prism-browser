@@ -1,0 +1,65 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 673/675] blink/css: anchor CSS Media Queries prefers-contrast and forced-colors in MediaValuesDynamic and MediaValuesCached
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/css/media_values_dynamic.cc b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+index a000674..b000674
+--- a/third_party/blink/renderer/core/css/media_values_dynamic.cc
++++ b/third_party/blink/renderer/core/css/media_values_dynamic.cc
+@@ -20,4 +20,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -244,8 +245,22 @@ mojom::blink::PreferredContrast MediaValuesDynamic::GetPreferredContrast()
+     const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor live prefers-contrast evaluation to no-preference so host OS
++      // accessibility contrast toggles cannot fingerprint the active profile.
++      return mojom::blink::PreferredContrast::kNoPreference;
++    }
++  }
+   return CalculatePreferredContrast(frame_);
+ }
+ 
+ ForcedColors MediaValuesDynamic::GetForcedColors() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Anchor live forced-colors evaluation to none so Windows High Contrast
++      // or Linux/macOS inverted palette modes cannot leak host OS state.
++      return ForcedColors::kNone;
++    }
++  }
+   return CalculateForcedColors(frame_);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/css/media_values_cached.cc b/third_party/blink/renderer/core/css/media_values_cached.cc
+index a000675..b000675
+--- a/third_party/blink/renderer/core/css/media_values_cached.cc
++++ b/third_party/blink/renderer/core/css/media_values_cached.cc
+@@ -18,4 +18,5 @@
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+@@ -112,7 +113,16 @@ MediaValuesCached::MediaValuesCachedData::MediaValuesCachedData(
+   preferred_color_scheme =
+       MediaValues::CalculatePreferredColorScheme(frame);
+   preferred_contrast = MediaValues::CalculatePreferredContrast(frame);
+   forced_colors = MediaValues::CalculateForcedColors(frame);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Mirror the MediaValuesDynamic prefers-contrast and forced-colors OS
++      // anchors in cached snapshots used for stylesheet pre-parsing and
++      // off-main-thread media query evaluation.
++      preferred_contrast = mojom::blink::PreferredContrast::kNoPreference;
++      forced_colors = ForcedColors::kNone;
++    }
++  }
+   forced_colors_active = forced_colors != ForcedColors::kNone;
+ }
+ 

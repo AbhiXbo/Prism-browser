@@ -1,0 +1,139 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 635/635] dom/performance: coarsen Long Animation Frames API PerformanceLongAnimationFrameTiming duration and script attribution under RFP and active Prism profile
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/performance/PerformanceLongAnimationFrameTiming.cpp b/dom/performance/PerformanceLongAnimationFrameTiming.cpp
+index 3000635..4000635
+--- a/dom/performance/PerformanceLongAnimationFrameTiming.cpp
++++ b/dom/performance/PerformanceLongAnimationFrameTiming.cpp
+@@ -20,4 +20,42 @@
+ #include "mozilla/dom/PerformanceLongAnimationFrameTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismLoafRfpStepMs = 8.0;
++constexpr double kPrismLoafDefaultStepMs = 2.0;
++constexpr double kPrismLoafDurationMaxMs = 10000.0;
++constexpr double kPrismLoafBlockingThresholdMs = 50.0;
++
++[[nodiscard]] bool IsPrismLoafTimingGuardActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismLoafTimestampMs(double aRawMs,
++                                                 bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double step = aRfpEnabled ? kPrismLoafRfpStepMs : kPrismLoafDefaultStepMs;
++  return std::floor(aRawMs / step) * step;
++}
++
++[[nodiscard]] double CoarsenPrismLoafDurationMs(double aRawDurationMs,
++                                                bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawDurationMs) || aRawDurationMs <= 0.0) {
++    return 0.0;
++  }
++  const double clamped = std::min(aRawDurationMs, kPrismLoafDurationMaxMs);
++  const double step = aRfpEnabled ? kPrismLoafRfpStepMs : kPrismLoafDefaultStepMs;
++  return std::floor(clamped / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -164,10 +202,24 @@ void PerformanceLongAnimationFrameTiming::FinalizeEntry(
+     DOMHighResTimeStamp aRenderStart,
+     DOMHighResTimeStamp aStyleAndLayoutStart,
+     DOMHighResTimeStamp aFirstUIEventTimestamp,
+     DOMHighResTimeStamp aEndTime) {
+   double rawDuration = std::max(0.0, aEndTime - mStartTime);
++  if (IsPrismLoafTimingGuardActive()) {
++    const bool rfp = ShouldResistFingerprinting();
++    mStartTime = CoarsenPrismLoafTimestampMs(mStartTime, rfp);
++    mRenderStart = CoarsenPrismLoafTimestampMs(aRenderStart, rfp);
++    mStyleAndLayoutStart =
++        CoarsenPrismLoafTimestampMs(aStyleAndLayoutStart, rfp);
++    mFirstUIEventTimestamp =
++        CoarsenPrismLoafTimestampMs(aFirstUIEventTimestamp, rfp);
++    mDuration = CoarsenPrismLoafDurationMs(rawDuration, rfp);
++    const double rawBlocking =
++        std::max(0.0, mDuration - kPrismLoafBlockingThresholdMs);
++    mBlockingDuration = CoarsenPrismLoafDurationMs(rawBlocking, rfp);
++    return;
++  }
+   mRenderStart = aRenderStart;
+   mStyleAndLayoutStart = aStyleAndLayoutStart;
+   mFirstUIEventTimestamp = aFirstUIEventTimestamp;
+   mDuration = rawDuration;
+ }
+diff --git a/dom/performance/PerformanceScriptTiming.cpp b/dom/performance/PerformanceScriptTiming.cpp
+index 3000735..4000735
+--- a/dom/performance/PerformanceScriptTiming.cpp
++++ b/dom/performance/PerformanceScriptTiming.cpp
+@@ -18,4 +18,33 @@
+ #include "mozilla/dom/PerformanceScriptTiming.h"
+ #include "nsRFPService.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++
++namespace {
++
++constexpr double kPrismLoafScriptRfpStepMs = 8.0;
++constexpr double kPrismLoafScriptDefaultStepMs = 2.0;
++constexpr double kPrismLoafScriptMaxMs = 10000.0;
++
++[[nodiscard]] bool ShouldCoarsenPrismLoafScript() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] double CoarsenPrismScriptMetricMs(double aRawMs,
++                                                bool aRfpEnabled) noexcept {
++  if (!std::isfinite(aRawMs) || aRawMs <= 0.0) {
++    return 0.0;
++  }
++  const double clamped = std::min(aRawMs, kPrismLoafScriptMaxMs);
++  const double step =
++      aRfpEnabled ? kPrismLoafScriptRfpStepMs : kPrismLoafScriptDefaultStepMs;
++  return std::floor(clamped / step) * step;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -142,9 +171,23 @@ void PerformanceScriptTiming::FinalizeScriptAttribution(
+     DOMHighResTimeStamp aExecutionStart,
+     DOMHighResTimeStamp aEndTime,
+     DOMHighResTimeStamp aForcedStyleAndLayoutDuration,
+     bool aIsCrossOrigin) {
+   const double rawDuration = std::max(0.0, aEndTime - mStartTime);
++  if (ShouldCoarsenPrismLoafScript()) {
++    const bool rfp = ShouldResistFingerprinting();
++    mStartTime = CoarsenPrismScriptMetricMs(mStartTime, rfp);
++    mExecutionStart = CoarsenPrismScriptMetricMs(aExecutionStart, rfp);
++    mDuration = CoarsenPrismScriptMetricMs(rawDuration, rfp);
++    mForcedStyleAndLayoutDuration =
++        CoarsenPrismScriptMetricMs(aForcedStyleAndLayoutDuration, rfp);
++    if (rfp && aIsCrossOrigin) {
++      mSourceURL.Truncate();
++      mSourceFunctionName.Truncate();
++      mSourceCharPosition = -1;
++    }
++    return;
++  }
+   mExecutionStart = aExecutionStart;
+   mDuration = rawDuration;
+   mForcedStyleAndLayoutDuration = aForcedStyleAndLayoutDuration;
+ }

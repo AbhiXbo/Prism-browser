@@ -1,0 +1,101 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 172/175] blink/frame+common: enforce NavigatorUAData::getHighEntropyValues fullVersionList profile coherence
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/frame/navigator_ua_data.cc b/third_party/blink/renderer/core/frame/navigator_ua_data.cc
+index a00014c..b00014c 100644
+--- a/third_party/blink/renderer/core/frame/navigator_ua_data.cc
++++ b/third_party/blink/renderer/core/frame/navigator_ua_data.cc
+@@ -20,5 +20,8 @@
+ #include "third_party/blink/renderer/core/frame/navigator_ua_data.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_ua_data_values.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -112,7 +115,27 @@ void NavigatorUAData::SetFullVersionList(
+     const UserAgentBrandList& full_version_list) {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::ua::PrismProfileConfig cfg;
++    cfg.platform = profile->platform.empty() ? "Windows" : profile->platform;
++    cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                  profile->os_family_enum == prism::OsFamily::kIOS);
++    const auto prism_meta = prism::ua::BuildUserAgentMetadata(cfg);
++    const auto snapshot =
++        prism::ua::BuildNavigatorUADataSnapshot(prism_meta);
++    full_version_list_.clear();
++    full_version_list_.ReserveInitialCapacity(
++        static_cast<wtf_size_t>(snapshot.full_version_list.size()));
++    for (const auto& entry : snapshot.full_version_list) {
++      auto* brand_version = NavigatorUABrandVersion::Create();
++      brand_version->setBrand(String::FromUTF8(entry.brand));
++      brand_version->setVersion(String::FromUTF8(entry.version));
++      full_version_list_.push_back(brand_version);
++    }
++    return;
++  }
+   full_version_list_.clear();
+   for (const auto& brand_version : full_version_list) {
+     AddBrandFullVersion(String::FromUTF8(brand_version.brand),
+                         String::FromUTF8(brand_version.version));
+   }
+ }
++
+@@ -214,3 +243,24 @@ ScriptPromise<UADataValues> NavigatorUAData::getHighEntropyValues(
+       } else if (hint == "fullVersionList") {
++        if (auto profile = prism::PrismProfileLoader::GetActive()) {
++          prism::ua::PrismProfileConfig cfg;
++          cfg.platform =
++              profile->platform.empty() ? "Windows" : profile->platform;
++          cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                        profile->os_family_enum == prism::OsFamily::kIOS);
++          const auto prism_meta = prism::ua::BuildUserAgentMetadata(cfg);
++          const auto snapshot =
++              prism::ua::BuildNavigatorUADataSnapshot(prism_meta);
++          HeapVector<Member<NavigatorUABrandVersion>> coherent_full_list;
++          coherent_full_list.ReserveInitialCapacity(
++              static_cast<wtf_size_t>(snapshot.full_version_list.size()));
++          for (const auto& bv : snapshot.full_version_list) {
++            auto* item = NavigatorUABrandVersion::Create();
++            item->setBrand(String::FromUTF8(bv.brand));
++            item->setVersion(String::FromUTF8(bv.version));
++            coherent_full_list.push_back(item);
++          }
++          values->setFullVersionList(coherent_full_list);
++          continue;
++        }
+         values->setFullVersionList(full_version_list_);
+       }
+diff --git a/third_party/blink/common/user_agent/user_agent_metadata.cc b/third_party/blink/common/user_agent/user_agent_metadata.cc
+index a00014d..b00014d 100644
+--- a/third_party/blink/common/user_agent/user_agent_metadata.cc
++++ b/third_party/blink/common/user_agent/user_agent_metadata.cc
+@@ -18,5 +18,8 @@
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ #include "net/http/structured_headers.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/ua/prism_ua_metadata.h"
++#include <string>
+ 
+ namespace blink {
+ 
+@@ -136,4 +139,17 @@ std::string UserAgentMetadata::SerializeBrandFullVersionList() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    prism::ua::PrismProfileConfig cfg;
++    cfg.platform = profile->platform.empty() ? "Windows" : profile->platform;
++    cfg.mobile = (profile->os_family_enum == prism::OsFamily::kAndroid ||
++                  profile->os_family_enum == prism::OsFamily::kIOS);
++    const auto prism_meta = prism::ua::BuildUserAgentMetadata(cfg);
++    const auto ch_headers = prism::ua::BuildHttpClientHintHeaders(prism_meta);
++    for (const auto& [name, value] : ch_headers) {
++      if (name == "Sec-CH-UA-Full-Version-List" && !value.empty()) {
++        return value;
++      }
++    }
++  }
+   return SerializeBrandVersionList(brand_full_version_list);
+ }
+ 
+ }  // namespace blink

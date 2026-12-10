@@ -1,0 +1,84 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 293/295] dom/canvas: enforce Canvas2D extended text metrics and baseline profile coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/TextMetrics.cpp b/dom/canvas/TextMetrics.cpp
+index 3000293..4000293
+--- a/dom/canvas/TextMetrics.cpp
++++ b/dom/canvas/TextMetrics.cpp
+@@ -18,4 +18,18 @@
+ #include "mozilla/dom/TextMetrics.h"
+ #include "mozilla/dom/CanvasRenderingContext2DBinding.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
++
++namespace {
++
++double QuantizePrismTextMetric(double aValue, double aDpr) noexcept {
++  if (!std::isfinite(aValue)) {
++    return 0.0;
++  }
++  const double scale = (aDpr > 0.0 && std::isfinite(aDpr)) ? aDpr * 10000.0 : 10000.0;
++  return std::round(aValue * scale) / scale;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -74,2 +88,26 @@ double TextMetrics::ActualBoundingBoxLeft() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return QuantizePrismTextMetric(mActualBoundingBoxLeft, profile->dpr);
++  }
+   return mActualBoundingBoxLeft;
+ }
++
++double TextMetrics::ActualBoundingBoxRight() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return QuantizePrismTextMetric(mActualBoundingBoxRight, profile->dpr);
++  }
++  return mActualBoundingBoxRight;
++}
++
++double TextMetrics::AlphabeticBaseline() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return QuantizePrismTextMetric(mAlphabeticBaseline, profile->dpr);
++  }
++  return mAlphabeticBaseline;
++}
++
++double TextMetrics::HangingBaseline() const {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return QuantizePrismTextMetric(mHangingBaseline, profile->dpr);
++  }
++  return mHangingBaseline;
++}
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 3000393..4000393
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -70,4 +70,6 @@
+ #include "mozilla/dom/CanvasRenderingContext2D.h"
+ #include "mozilla/dom/TextMetrics.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cmath>
+ 
+ namespace mozilla::dom {
+@@ -4420,6 +4422,17 @@ void CanvasRenderingContext2D::PopulateExtendedTextMetrics(
+     TextMetrics* aMetrics) const {
+   if (!aMetrics) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const double scale =
++        (profile->dpr > 0.0 && std::isfinite(profile->dpr)) ? profile->dpr * 10000.0 : 10000.0;
++    const auto quantize = [scale](double v) noexcept -> double {
++      return std::isfinite(v) ? (std::round(v * scale) / scale) : 0.0;
++    };
++    aMetrics->SetPrismBaselineMetrics(
++        quantize(aMetrics->EmHeightAscent()),
++        quantize(aMetrics->EmHeightDescent()),
++        quantize(aMetrics->IdeographicBaseline()));
++  }
+   FinalizeTextMetrics(aMetrics);
+ }

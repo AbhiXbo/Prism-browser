@@ -1,0 +1,98 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 499/500] dom/navigation: enforce First-Party Isolation (FPI) and active Prism profile scope on Navigation API history entries
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/navigation/Navigation.cpp b/dom/navigation/Navigation.cpp
+index 3000499..4000499
+--- a/dom/navigation/Navigation.cpp
++++ b/dom/navigation/Navigation.cpp
+@@ -20,4 +20,34 @@
+ #include "mozilla/dom/Navigation.h"
+ #include "mozilla/dom/NavigationHistoryEntry.h"
++#include "mozilla/OriginAttributes.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismNavigationFpiScopeActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++nsAutoCString BuildNavigationEntryScopeToken(
++    const prism::PrismRuntimeProfile& aProfile,
++    const mozilla::OriginAttributes& aOriginAttributes) {
++  const std::string_view scopeId = !aProfile.profile_id.empty()
++                                       ? std::string_view(aProfile.profile_id)
++                                       : std::string_view(aProfile.anchor_id);
++  nsAutoCString token;
++  token.AssignLiteral("prism_nav:");
++  token.Append(scopeId.data(), static_cast<uint32_t>(scopeId.size()));
++  token.Append('|');
++  token.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mFirstPartyDomain));
++  token.Append('|');
++  token.Append(NS_ConvertUTF16toUTF8(aOriginAttributes.mPartitionKey));
++  return token;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -184,5 +214,19 @@ void Navigation::Entries(nsTArray<RefPtr<NavigationHistoryEntry>>& aResult) {
+   aResult.Clear();
++  nsAutoCString expectedScope;
++  const bool enforceScope = IsPrismNavigationFpiScopeActive();
++  if (enforceScope) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      expectedScope =
++          BuildNavigationEntryScopeToken(*profile, GetOriginAttributes());
++    }
++  }
+   for (const RefPtr<NavigationHistoryEntry>& entry : mEntries) {
++    if (!entry) {
++      continue;
++    }
++    if (enforceScope && !entry->MatchesPrismFpiScope(expectedScope)) {
++      continue;
++    }
+     aResult.AppendElement(entry);
+   }
+ }
+diff --git a/dom/navigation/NavigationHistoryEntry.cpp b/dom/navigation/NavigationHistoryEntry.cpp
+index 3000599..4000599
+--- a/dom/navigation/NavigationHistoryEntry.cpp
++++ b/dom/navigation/NavigationHistoryEntry.cpp
+@@ -18,4 +18,16 @@
+ #include "mozilla/dom/NavigationHistoryEntry.h"
+ #include "nsGlobalWindowInner.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++[[nodiscard]] bool HasActivePrismProfileForNavEntry() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -92,2 +104,12 @@ void NavigationHistoryEntry::GetUrl(nsAString& aUrl) const {
++  if (HasActivePrismProfileForNavEntry() && !IsSameOriginAndPartition()) {
++    aUrl.SetIsVoid(true);
++    return;
++  }
+   aUrl.Assign(mUrl);
+ }
++
++bool NavigationHistoryEntry::MatchesPrismFpiScope(
++    const nsACString& aExpectedScope) const {
++  return !aExpectedScope.IsEmpty() && mPrismFpiScope == aExpectedScope &&
++         IsSameOriginAndPartition();
++}

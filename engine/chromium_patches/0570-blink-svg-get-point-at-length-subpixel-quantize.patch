@@ -1,0 +1,102 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 570/570] blink/svg: quantize SVGGeometryElement getPointAtLength and getTotalLength subpixel coordinates
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/svg/svg_geometry_element.cc b/third_party/blink/renderer/core/svg/svg_geometry_element.cc
+index a000573..b000573
+--- a/third_party/blink/renderer/core/svg/svg_geometry_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_geometry_element.cc
+@@ -26,4 +26,9 @@
+ #include "third_party/blink/renderer/core/svg/svg_geometry_element.h"
+ #include "third_party/blink/renderer/core/geometry/dom_point.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/rects/prism_client_rects.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -122,5 +127,41 @@ DOMPoint* SVGGeometryElement::getPointAtLength(float length) {
+   GetDocument().UpdateStyleAndLayoutForNode(this,
+                                             DocumentUpdateReason::kJavaScript);
+   gfx::PointF point = GetPointAtLength(length);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Quantize SVGGeometryElement.getPointAtLength() onto a 1/64-px subpixel
++      // lattice with profile-seeded coherence so Skia Bezier tessellation
++      // differences cannot fingerprint host CPU/GPU floating-point pipelines.
++      constexpr double kSvgPointGrid = 64.0;
++      const double qx =
++          std::isfinite(point.x())
++              ? std::round(static_cast<double>(point.x()) * kSvgPointGrid) /
++                    kSvgPointGrid
++              : 0.0;
++      const double qy =
++          std::isfinite(point.y())
++              ? std::round(static_cast<double>(point.y()) * kSvgPointGrid) /
++                    kSvgPointGrid
++              : 0.0;
++      const std::uint64_t dist_bucket =
++          static_cast<std::uint64_t>(std::llround(
++              std::isfinite(length) ? static_cast<double>(length) * 16.0 : 0.0));
++      const std::uint64_t point_tag = 0x53564750ULL ^ (dist_bucket << 1);
++      const std::uint64_t point_seed =
++          prism::PrismProfileLoader::DeriveSubsystemSeed(
++              profile->rects_seed, prism::seed_domain::kClientRects, point_tag);
++      const prism::privacy::DomRect orig =
++          prism::privacy::DomRect::FromXYWH(qx, qy, 1.0, 1.0);
++      const prism::privacy::FarbleKey key{
++          .profile_seed = point_seed,
++          .origin = profile->profile_id,
++          .dom_path_hash = point_tag,
++      };
++      const prism::privacy::DomRect coherent =
++          prism::privacy::FarbleBoundingClientRect(key, orig);
++      point.set_x(static_cast<float>(coherent.x));
++      point.set_y(static_cast<float>(coherent.y));
++    }
++  }
+   return DOMPoint::Create(point.x(), point.y());
+ }
+
+diff --git a/third_party/blink/renderer/core/svg/svg_path_element.cc b/third_party/blink/renderer/core/svg/svg_path_element.cc
+index a000574..b000574
+--- a/third_party/blink/renderer/core/svg/svg_path_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_path_element.cc
+@@ -24,4 +24,8 @@
+ #include "third_party/blink/renderer/core/svg/svg_path_element.h"
+ #include "third_party/blink/renderer/core/svg/svg_path_utilities.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
+ 
+ namespace blink {
+@@ -106,6 +110,25 @@ gfx::PointF SVGPathElement::GetPointAtLength(float length) const {
+   const Path& path = AsPath();
+   if (path.IsEmpty()) {
+     return gfx::PointF();
+   }
+-  return path.PointAtLength(length);
++  gfx::PointF point = path.PointAtLength(length);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Snap raw SVGPathElement path sampling onto the canonical 1/64-px
++      // subpixel grid so path-length interpolation stays deterministic across
++      // Skia path-measure backends.
++      constexpr double kSvgPathGrid = 64.0;
++      if (std::isfinite(point.x())) {
++        point.set_x(static_cast<float>(
++            std::round(static_cast<double>(point.x()) * kSvgPathGrid) /
++            kSvgPathGrid));
++      }
++      if (std::isfinite(point.y())) {
++        point.set_y(static_cast<float>(
++            std::round(static_cast<double>(point.y()) * kSvgPathGrid) /
++            kSvgPathGrid));
++      }
++    }
++  }
++  return point;
+ }

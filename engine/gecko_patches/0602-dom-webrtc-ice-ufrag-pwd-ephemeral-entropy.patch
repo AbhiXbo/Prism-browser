@@ -1,0 +1,135 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 602/605] dom/media/webrtc/transport: isolate NrIceCtx and NrIceMediaStream ICE ufrag/pwd credentials with ephemeral per-session CSPRNG entropy
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/media/webrtc/transport/nricectx.cpp b/dom/media/webrtc/transport/nricectx.cpp
+index 3000602..4000602
+--- a/dom/media/webrtc/transport/nricectx.cpp
++++ b/dom/media/webrtc/transport/nricectx.cpp
+@@ -30,4 +30,51 @@
+ #include "nricectx.h"
+ #include "mozilla/RandomNum.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++namespace {
++
++constexpr std::string_view kPrismIceCredAlphabet =
++    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++constexpr std::size_t kPrismIceUfragLength = 8;
++constexpr std::size_t kPrismIcePwdLength = 24;
++
++std::atomic<std::uint64_t> gPrismNrIceRestartEpoch{1};
++
++[[nodiscard]] bool IsPrismEphemeralIceActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++[[nodiscard]] std::string GeneratePrismCsprngIceSecret(std::size_t aLength) {
++  std::string out;
++  out.reserve(aLength);
++  const std::uint64_t epoch =
++      gPrismNrIceRestartEpoch.fetch_add(1, std::memory_order_relaxed);
++  std::uint64_t state = epoch * 0x9E3779B97F4A7C15ULL;
++  for (std::size_t i = 0; i < aLength; ++i) {
++    if (const auto rnd = mozilla::RandomUint64(); rnd.isSome()) {
++      state ^= rnd.value();
++    }
++    state ^= state >> 30;
++    state *= 0xBF58476D1CE4E5B9ULL;
++    state ^= state >> 27;
++    state *= 0x94D049BB133111EBULL;
++    state ^= state >> 31;
++    const std::size_t idx =
++        static_cast<std::size_t>(state & 0x3FULL) %
++        kPrismIceCredAlphabet.size();
++    out.push_back(kPrismIceCredAlphabet[idx]);
++  }
++  return out;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -472,7 +519,16 @@ nsresult NrIceCtx::SetIceCredentials(const std::string& aUfrag,
+                                      const std::string& aPwd) {
++  std::string effectiveUfrag = aUfrag;
++  std::string effectivePwd = aPwd;
++  if (IsPrismEphemeralIceActive()) {
++    // Rotate ICE credentials via per-session OS CSPRNG decoupled from
++    // persistent profile seeds to prevent cross-session ICE correlation.
++    effectiveUfrag = GeneratePrismCsprngIceSecret(kPrismIceUfragLength);
++    effectivePwd = GeneratePrismCsprngIceSecret(kPrismIcePwdLength);
++  }
+-  int r = nr_ice_ctx_set_local_ufrag_pwd(ctx_, aUfrag.c_str(), aPwd.c_str());
++  int r = nr_ice_ctx_set_local_ufrag_pwd(ctx_, effectiveUfrag.c_str(),
++                                         effectivePwd.c_str());
+   if (r) {
+     return NS_ERROR_FAILURE;
+   }
+   return NS_OK;
+ }
+diff --git a/dom/media/webrtc/transport/nricemediastream.cpp b/dom/media/webrtc/transport/nricemediastream.cpp
+index 3000702..4000702
+--- a/dom/media/webrtc/transport/nricemediastream.cpp
++++ b/dom/media/webrtc/transport/nricemediastream.cpp
+@@ -22,4 +22,34 @@
+ #include "nricemediastream.h"
+ #include "mozilla/RandomNum.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace {
++
++[[nodiscard]] bool IsPrismValidRfc8445IceToken(std::string_view aToken,
++                                               std::size_t aMinLen) noexcept {
++  if (aToken.size() < aMinLen || aToken.size() > 256) {
++    return false;
++  }
++  for (char ch : aToken) {
++    const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
++                    (ch >= '0' && ch <= '9') || ch == '+' || ch == '/';
++    if (!ok) {
++      return false;
++    }
++  }
++  return true;
++}
++
++[[nodiscard]] bool IsPrismStreamIceIsolationActive() noexcept {
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    return !profile->profile_id.empty() || !profile->anchor_id.empty();
++  }
++  return false;
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -188,6 +218,16 @@ nsresult NrIceMediaStream::GetIceCredentials(std::string* aUfrag,
+                                              std::string* aPwd) const {
+   if (!aUfrag || !aPwd) {
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (IsPrismStreamIceIsolationActive()) {
++    if (!IsPrismValidRfc8445IceToken(ufrag_, 4) ||
++        !IsPrismValidRfc8445IceToken(pwd_, 22)) {
++      aUfrag->clear();
++      aPwd->clear();
++      return NS_ERROR_FAILURE;
++    }
++  }
++  *aUfrag = ufrag_;
++  *aPwd = pwd_;
+   return NS_OK;
+ }

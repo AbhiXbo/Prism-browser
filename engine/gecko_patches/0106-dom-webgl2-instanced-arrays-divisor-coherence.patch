@@ -1,0 +1,99 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 106/110] dom/canvas: enforce WebGL2 instanced arrays divisor limits and draw-instance coherence per active Prism GPU profile
+License: MIT OR Apache-2.0
+
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 3000106..4000106 100644
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -36,4 +36,30 @@
+ #include "ClientWebGLContext.h"
+ #include "WebGLContextUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++
++struct PrismInstancedArraysProfile {
++  GLuint maxVertexAttribDivisor;
++  GLsizei maxInstanceCount;
++};
++
++PrismInstancedArraysProfile ResolvePrismInstancedArraysProfile(
++    prism::OsFamily aOsFamily) {
++  switch (aOsFamily) {
++    case prism::OsFamily::kAndroid:
++    case prism::OsFamily::kIOS:
++      return {16u, 65536};
++    case prism::OsFamily::kMacOS:
++    case prism::OsFamily::kLinux:
++    case prism::OsFamily::kWindows:
++    default:
++      return {64u, 1048576};
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla {
+@@ -3610,6 +3636,19 @@ void ClientWebGLContext::VertexAttribDivisor(GLuint index, GLuint divisor) {
+   if (IsContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    constexpr GLuint kPrismMaxVertexAttribs = 16u;
++    if (index >= kPrismMaxVertexAttribs) {
++      ErrorInvalidValue(
++          "vertexAttribDivisor: index exceeds active Prism attribute limit.");
++      return;
++    }
++    const PrismInstancedArraysProfile instanced =
++        ResolvePrismInstancedArraysProfile(profile->os_family_enum);
++    if (divisor > instanced.maxVertexAttribDivisor) {
++      divisor = instanced.maxVertexAttribDivisor;
++    }
++  }
+   VertexAttribDivisorInternal(index, divisor);
+ }
+ 
+@@ -3648,5 +3687,14 @@ void ClientWebGLContext::DrawArraysInstanced(GLenum mode, GLint first,
+   if (IsContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const PrismInstancedArraysProfile instanced =
++        ResolvePrismInstancedArraysProfile(profile->os_family_enum);
++    if (instanceCount > instanced.maxInstanceCount) {
++      ErrorInvalidValue(
++          "drawArraysInstanced: instanceCount exceeds active Prism GPU profile limit.");
++      return;
++    }
++  }
+   DrawArraysInstancedInternal(mode, first, count, instanceCount);
+ }
+diff --git a/dom/canvas/WebGLVertexArray.cpp b/dom/canvas/WebGLVertexArray.cpp
+index 3000206..4000206 100644
+--- a/dom/canvas/WebGLVertexArray.cpp
++++ b/dom/canvas/WebGLVertexArray.cpp
+@@ -14,4 +14,7 @@
+ #include "WebGLVertexArray.h"
+ #include "WebGLContext.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <algorithm>
++#include <cstdint>
+ 
+ namespace mozilla {
+@@ -122,5 +125,12 @@ void WebGLVertexArray::SetAttribDivisor(GLuint aIndex, GLuint aDivisor) {
+   if (mContext->IsContextLost()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const bool isMobile =
++        profile->os_family_enum == prism::OsFamily::kAndroid ||
++        profile->os_family_enum == prism::OsFamily::kIOS;
++    const GLuint maxDivisor = isMobile ? 16u : 64u;
++    aDivisor = std::min(aDivisor, maxDivisor);
++  }
+   SetAttribDivisorInternal(aIndex, aDivisor);
+ }

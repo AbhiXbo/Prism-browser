@@ -1,0 +1,104 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 160/160] js/src/builtin/intl: enforce Intl.NumberFormat resolvedOptions locale and numbering coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/NumberFormat.cpp b/js/src/builtin/intl/NumberFormat.cpp
+index 3000160..4000160
+--- a/js/src/builtin/intl/NumberFormat.cpp
++++ b/js/src/builtin/intl/NumberFormat.cpp
+@@ -26,4 +26,41 @@
+ #include "builtin/intl/NumberFormat.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++std::string NormalizePrismBcp47Locale(
++    const prism::PrismRuntimeProfile& aProfile) {
++  std::string locale = aProfile.locale.empty() ? "en-US" : aProfile.locale;
++  for (char& ch : locale) {
++    if (ch == '_') {
++      ch = '-';
++    }
++  }
++  return locale;
++}
++
++const char* ResolvePrismNumberingSystem(std::string_view aLocale) noexcept {
++  if (aLocale.starts_with("ar-EG") || aLocale.starts_with("ar-SA")) {
++    return "arab";
++  }
++  if (aLocale.starts_with("fa-") || aLocale == "fa") {
++    return "arabext";
++  }
++  return "latn";
++}
++
++bool HasExplicitUnicodeExtension(std::string_view aLocale,
++                                 std::string_view aKey) noexcept {
++  const size_t extPos = aLocale.find("-u-");
++  if (extPos == std::string_view::npos) {
++    return false;
++  }
++  return aLocale.find(aKey, extPos + 3) != std::string_view::npos;
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -382,5 +419,28 @@ bool js::intl_NumberFormat_resolvedOptions(JSContext* cx, unsigned argc,
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<NumberFormatObject*> nf(
+       cx, &args[0].toObject().as<NumberFormatObject>());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view requestedLocale = nf->requestedLocaleAscii();
++    const std::string profileLocale = NormalizePrismBcp47Locale(*profile);
++    if (requestedLocale.empty()) {
++      JSString* locStr = NewStringCopyN<CanGC>(
++          cx, profileLocale.data(), profileLocale.size());
++      if (!locStr) {
++        return false;
++      }
++      nf->setResolvedLocale(locStr);
++    }
++    if (!HasExplicitUnicodeExtension(requestedLocale, "-nu-")) {
++      const std::string_view effectiveLocale =
++          requestedLocale.empty() ? std::string_view(profileLocale)
++                                  : requestedLocale;
++      const char* numSys = ResolvePrismNumberingSystem(effectiveLocale);
++      JSString* nuStr = NewStringCopyZ<CanGC>(cx, numSys);
++      if (!nuStr) {
++        return false;
++      }
++      nf->setResolvedNumberingSystem(nuStr);
++    }
++  }
+   return ResolveNumberFormatOptionsInternal(cx, nf, args.rval());
+ }
+diff --git a/js/src/builtin/intl/SharedIntlData.cpp b/js/src/builtin/intl/SharedIntlData.cpp
+index 3000260..4000260
+--- a/js/src/builtin/intl/SharedIntlData.cpp
++++ b/js/src/builtin/intl/SharedIntlData.cpp
+@@ -20,4 +20,6 @@
+ #include "builtin/intl/SharedIntlData.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string_view>
+ 
+ namespace js::intl {
+@@ -164,2 +166,12 @@ const char* SharedIntlData::DefaultNumberingSystemForLocale(
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view loc(profile->locale);
++    if (loc.starts_with("ar-EG") || loc.starts_with("ar-SA")) {
++      return "arab";
++    }
++    if (loc.starts_with("fa-") || loc == "fa") {
++      return "arabext";
++    }
++    return "latn";
++  }
+   return DefaultNumberingSystemForLocaleInternal(aLocale);
+ }

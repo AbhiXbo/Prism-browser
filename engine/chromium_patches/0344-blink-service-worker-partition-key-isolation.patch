@@ -1,0 +1,73 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 344/345] blink/service_worker: enforce partitioned StorageKey isolation for Service Worker registrations per Prism profile
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/common/storage_key/storage_key.cc b/third_party/blink/common/storage_key/storage_key.cc
+index a0002b2..b0002b2 100644
+--- a/third_party/blink/common/storage_key/storage_key.cc
++++ b/third_party/blink/common/storage_key/storage_key.cc
+@@ -22,4 +22,6 @@
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "net/base/schemeful_site.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -168,6 +170,22 @@ StorageKey StorageKey::CreateWithOptionalNonce(
+     const net::SchemefulSite& top_level_site,
+     const base::UnguessableToken* nonce,
+     mojom::AncestorChainBit ancestor_chain_bit) {
++  mojom::AncestorChainBit effective_ancestor_bit = ancestor_chain_bit;
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string sw_partition_scope =
++          "prism_sw_storage_key:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)sw_partition_scope;
++      // Prevent third-party Service Worker and storage partition keys from
++      // collapsing to first-party scope when top_level_site differs from origin.
++      const net::SchemefulSite origin_site(origin);
++      if (origin.opaque() || top_level_site.opaque() ||
++          origin_site != top_level_site) {
++        effective_ancestor_bit = mojom::AncestorChainBit::kCrossSite;
++      }
++    }
++  }
+   if (nonce) {
+     return StorageKey(origin, top_level_site, *nonce,
+                       effective_ancestor_bit);
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_registration.cc b/third_party/blink/renderer/modules/service_worker/service_worker_registration.cc
+index a0002b3..b0002b3 100644
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_registration.cc
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_registration.cc
+@@ -26,4 +26,6 @@
+ #include "third_party/blink/renderer/modules/service_worker/service_worker_registration.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace blink {
+@@ -184,5 +186,23 @@ ScriptPromise<IDLUndefined> ServiceWorkerRegistration::update(
+     ScriptState* script_state) {
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      const std::string sw_update_scope =
++          "prism_sw_reg_partition:" + profile->profile_id + "|" +
++          profile->anchor_id;
++      (void)sw_update_scope;
++      // Reject unpartitioned Service Worker update triggers from opaque or
++      // cross-site sandboxed origins to prevent cross-partition tracking.
++      if (!execution_context || !execution_context->GetSecurityOrigin() ||
++          execution_context->GetSecurityOrigin()->IsOpaque()) {
++        return ScriptPromise<IDLUndefined>::RejectWithDOMException(
++            script_state,
++            MakeGarbageCollected<DOMException>(
++                DOMExceptionCode::kSecurityError,
++                "ServiceWorker update blocked by Prism partition isolation."));
++      }
++    }
++  }
+   if (!execution_context) {
+     return ScriptPromise<IDLUndefined>::RejectWithDOMException(
+         script_state,

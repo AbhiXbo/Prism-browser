@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Prism Browser v0.0.1-alpha-b03 — Reproducible Linux Chromium M159 Native Builder
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git curl python3 ca-certificates xz-utils lsb-release sudo ninja-build pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace/prism-chromium
+ENV DEPOT_TOOLS_UPDATE=0
+CMD ["python3", "engine/build/build_prism_chromium.py", "--target", "linux-x64", "--verify-only"]

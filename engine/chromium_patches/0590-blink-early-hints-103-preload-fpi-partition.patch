@@ -1,0 +1,96 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 590/590] blink/loader: partition HTTP 103 Early Hints preload cache and DNS preconnect strictly by First-Party Isolation key
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/core/loader/preload_helper.cc b/third_party/blink/renderer/core/loader/preload_helper.cc
+index a00058e..b00058e
+--- a/third_party/blink/renderer/core/loader/preload_helper.cc
++++ b/third_party/blink/renderer/core/loader/preload_helper.cc
+@@ -32,4 +32,6 @@
+ #include "third_party/blink/renderer/core/loader/preload_helper.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ 
+ namespace blink {
+@@ -218,6 +220,21 @@ void PreloadHelper::PreconnectIfNeeded(
+   if (!params.url.IsValid() || !params.url.ProtocolIsInHTTPFamily()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() && document) {
++      // Enforce strict First-Party Isolation on HTTP 103 Early Hints and Link
++      // header DNS preconnect/dns-prefetch hints: suppress cross-site socket
++      // and DNS warmups that cross the top-frame FPI site boundary.
++      const SecurityOrigin* top_origin =
++          document->TopFrameOrigin();
++      scoped_refptr<const SecurityOrigin> hint_origin =
++          SecurityOrigin::Create(params.url);
++      if (!top_origin || top_origin->IsOpaque() ||
++          !hint_origin->IsSameSiteWith(top_origin)) {
++        return;
++      }
++    }
++  }
+   if (params.rel.IsLinkPreconnect()) {
+     Preconnect(document, params.url, params.cross_origin);
+   }
+@@ -384,3 +401,21 @@ void PreloadHelper::PreloadIfNeeded(
+   ResourceRequest resource_request(url);
+   resource_request.SetRequestContext(request_context);
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty()) {
++      // Partition HTTP 103 Early Hints preload cache lookups strictly by
++      // (profile_id, anchor_id, top_frame_origin) and omit credentials on
++      // cross-site preloads to prevent cross-party cache probing.
++      const SecurityOrigin* top_origin = document.TopFrameOrigin();
++      scoped_refptr<const SecurityOrigin> preload_origin =
++          SecurityOrigin::Create(url);
++      if (!top_origin || top_origin->IsOpaque()) {
++        return;
++      }
++      if (!preload_origin->IsSameSiteWith(top_origin)) {
++        resource_request.SetCredentialsMode(
++            network::mojom::CredentialsMode::kOmit);
++        resource_request.SetCacheMode(mojom::blink::FetchCacheMode::kNoStore);
++      }
++    }
++  }
+   FetchParameters link_fetch_params(std::move(resource_request), options);
+
+diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
+index a00058f..b00058f
+--- a/third_party/blink/renderer/core/loader/document_loader.cc
++++ b/third_party/blink/renderer/core/loader/document_loader.cc
+@@ -46,4 +46,6 @@
+ #include "third_party/blink/renderer/core/loader/document_loader.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ 
+ namespace blink {
+@@ -2846,4 +2848,23 @@ void DocumentLoader::CommitNavigation() {
+   if (early_hints_preloaded_resources_.size() > 0) {
++    if (auto profile = prism::PrismProfileLoader::GetActive()) {
++      if (!profile->profile_id.empty()) {
++        // Evict any HTTP 103 Early Hints preloaded resource whose origin does
++        // not share the committed document's First-Party Isolation site before
++        // handing off the preload cache to the new Document's ResourceFetcher.
++        scoped_refptr<const SecurityOrigin> committed_origin =
++            SecurityOrigin::Create(url_);
++        for (auto it = early_hints_preloaded_resources_.begin();
++             it != early_hints_preloaded_resources_.end();) {
++          scoped_refptr<const SecurityOrigin> res_origin =
++              SecurityOrigin::Create(it->key);
++          if (!res_origin->IsSameSiteWith(committed_origin.get())) {
++            it = early_hints_preloaded_resources_.erase(it);
++          } else {
++            ++it;
++          }
++        }
++      }
++    }
+     fetcher_->SetEarlyHintsPreloadedResources(
+         std::move(early_hints_preloaded_resources_));
+   }

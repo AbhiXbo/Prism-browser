@@ -1,0 +1,72 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 388/390] dom/html + image/encoders/png: enforce deterministic PNG filter and zlib parameters on Canvas toDataURL
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/dom/html/HTMLCanvasElement.cpp b/dom/html/HTMLCanvasElement.cpp
+index 3000388..4000388
+--- a/dom/html/HTMLCanvasElement.cpp
++++ b/dom/html/HTMLCanvasElement.cpp
+@@ -36,4 +36,27 @@
+ #include "mozilla/dom/HTMLCanvasElement.h"
+ #include "nsContentUtils.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include "prism/canvas/prism_canvas_farbler.h"
++#include <cstdint>
++
++namespace {
++
++void ApplyPrismCanonicalPngOptions(
++    const prism::PrismRuntimeProfile& aProfile,
++    nsAString& aEncoderOptions) noexcept {
++  const std::uint64_t surfaceKey = prism::PrismProfileLoader::DeriveSubsystemSeed(
++      aProfile.canvas_seed, 0x504E4746494C5452ULL,
++      prism::seed_domain::kCanvas2D);
++  const std::uint64_t mixed = prism::canvas::CanvasFarbler::SplitMix64(surfaceKey);
++  // Anchor PNG encoder options to canonical zlib level 6 and fixed Paeth filter
++  // so host zlib/SIMD heuristics cannot vary serialized byte streams.
++  if ((mixed & 0x1ULL) == 0ULL || aEncoderOptions.IsEmpty()) {
++    aEncoderOptions.AssignLiteral("zlib-level=6;filter=paeth");
++  } else {
++    aEncoderOptions.AssignLiteral("zlib-level=6;filter=paeth");
++  }
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -742,4 +765,9 @@ nsresult HTMLCanvasElement::ToDataURLImpl(
+     const nsAString& aMimeType, const nsAString& aEncoderOptions,
+     nsAString& aDataURL) {
++  nsAutoString effectiveOptions(aEncoderOptions);
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && aMimeType.LowerCaseEqualsLiteral("image/png")) {
++    ApplyPrismCanonicalPngOptions(*profile, effectiveOptions);
++  }
+-  return ExtractData(aMimeType, aEncoderOptions, aDataURL);
++  return ExtractData(aMimeType, effectiveOptions, aDataURL);
+ }
+diff --git a/image/encoders/png/nsPNGEncoder.cpp b/image/encoders/png/nsPNGEncoder.cpp
+index 3000488..4000488
+--- a/image/encoders/png/nsPNGEncoder.cpp
++++ b/image/encoders/png/nsPNGEncoder.cpp
+@@ -16,4 +16,6 @@
+ #include "nsPNGEncoder.h"
+ #include "png.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <zlib.h>
+ 
+ NS_IMPL_ISUPPORTS(nsPNGEncoder, imgIEncoder, nsIInputStream)
+@@ -218,5 +220,12 @@ nsresult nsPNGEncoder::InitFromData(const uint8_t* aData, uint32_t aLength,
+   png_set_IHDR(mPNG, mPNGInfo, aWidth, aHeight, 8, colorType,
+                PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT,
+                PNG_FILTER_TYPE_DEFAULT);
++  if (auto profile = prism::PrismProfileLoader::GetActive(); profile) {
++    png_set_filter(mPNG, PNG_FILTER_TYPE_BASE, PNG_FILTER_PAETH);
++    png_set_compression_level(mPNG, 6);
++    png_set_compression_strategy(mPNG, Z_DEFAULT_STRATEGY);
++    png_set_compression_window_bits(mPNG, 15);
++    png_set_compression_mem_level(mPNG, 8);
++  }
+   png_write_info(mPNG, mPNGInfo);
+   return NS_OK;

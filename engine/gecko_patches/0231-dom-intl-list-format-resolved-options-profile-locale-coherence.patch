@@ -1,0 +1,83 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 231/235] js/src/builtin/intl: enforce Intl.ListFormat resolvedOptions profile locale coherence
+License: MIT OR Apache-2.0
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+diff --git a/js/src/builtin/intl/ListFormat.cpp b/js/src/builtin/intl/ListFormat.cpp
+index 3000231..4000231
+--- a/js/src/builtin/intl/ListFormat.cpp
++++ b/js/src/builtin/intl/ListFormat.cpp
+@@ -24,4 +24,30 @@
+ #include "builtin/intl/ListFormat.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/intl/prism_intl_collator_locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
++#include <string_view>
++
++namespace {
++
++std::string ResolvePrismListFormatLocaleTag(
++    const prism::PrismRuntimeProfile& aProfile) {
++  if (!aProfile.locale.empty()) {
++    if (auto synth = prism::intl::SynthesizeLocaleProfile(aProfile.locale)) {
++      return synth->navigator_language;
++    }
++    if (auto canonical = prism::intl::CanonicalizeBcp47Tag(aProfile.locale)) {
++      return *canonical;
++    }
++  }
++  return "en-US";
++}
++
++}  // namespace
+ 
+ namespace js::intl {
+@@ -264,5 +290,22 @@ bool js::intl_ListFormat_resolvedOptions(JSContext* cx, unsigned argc,
+   CallArgs args = CallArgsFromVp(argc, vp);
+   Rooted<ListFormatObject*> listFormat(
+       cx, &args[0].toObject().as<ListFormatObject>());
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    const std::string_view requestedLocale =
++        listFormat->requestedLocaleAscii();
++    if (requestedLocale.empty()) {
++      const std::string resolvedLocale =
++          ResolvePrismListFormatLocaleTag(*profile);
++      JSString* locStr = NewStringCopyN<CanGC>(cx, resolvedLocale.data(),
++                                               resolvedLocale.size());
++      if (!locStr) {
++        return false;
++      }
++      listFormat->setResolvedLocale(locStr);
++    }
++  }
+   return ResolveListFormatOptionsInternal(cx, listFormat, args.rval());
+ }
+diff --git a/js/src/builtin/intl/SharedIntlData.cpp b/js/src/builtin/intl/SharedIntlData.cpp
+index 3000331..4000331
+--- a/js/src/builtin/intl/SharedIntlData.cpp
++++ b/js/src/builtin/intl/SharedIntlData.cpp
+@@ -20,4 +20,7 @@
+ #include "builtin/intl/SharedIntlData.h"
+ #include "builtin/intl/CommonFunctions.h"
++#include "prism/intl/prism_intl_collator_locale.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++#include <string>
+ 
+ namespace js::intl {
+@@ -264,3 +267,14 @@ bool SharedIntlData::DefaultListFormatLocale(
+     JSContext* cx, MutableHandle<JSString*> outLocale) {
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && !profile->locale.empty()) {
++    const std::string localeTag =
++        prism::intl::CanonicalizeBcp47Tag(profile->locale).value_or("en-US");
++    JSString* str =
++        NewStringCopyN<CanGC>(cx, localeTag.data(), localeTag.size());
++    if (!str) {
++      return false;
++    }
++    outLocale.set(str);
++    return true;
++  }
+   return DefaultListFormatLocaleInternal(cx, outLocale);
+ }

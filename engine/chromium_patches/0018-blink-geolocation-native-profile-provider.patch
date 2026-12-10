@@ -1,0 +1,64 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 18/24] blink/geolocation: synthesize deterministic profile-anchored coordinates in native Geolocation provider
+License: MIT OR Apache-2.0
+
+diff --git a/third_party/blink/renderer/modules/geolocation/geolocation.cc b/third_party/blink/renderer/modules/geolocation/geolocation.cc
+index 1000026..2000026 100644
+--- a/third_party/blink/renderer/modules/geolocation/geolocation.cc
++++ b/third_party/blink/renderer/modules/geolocation/geolocation.cc
+@@ -26,6 +26,9 @@
+ #include "third_party/blink/renderer/modules/geolocation/geolocation.h"
+ #include "third_party/blink/renderer/modules/geolocation/geoposition.h"
++#include "base/time/time.h"
++#include "prism/geolocation/prism_geolocation_coords.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace blink {
+ 
+@@ -428,6 +431,41 @@ void Geolocation::OnPositionUpdated(
+   if (!result || result->is_error()) {
+     HandleError(result ? result->get_error() : nullptr);
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && result->is_position()) {
++    auto& raw_pos = result->get_position();
++    prism::geolocation::GeolocationConfig cfg;
++    cfg.profile_seed =
++        prism::geolocation::DeriveProfileSeed(profile->profile_id);
++    cfg.device_class =
++        (profile->os_family_enum == prism::OsFamily::kAndroid ||
++         profile->os_family_enum == prism::OsFamily::kIOS)
++            ? prism::geolocation::DeviceClass::kMobile
++            : prism::geolocation::DeviceClass::kDesktop;
++    cfg.exit_geo.latitude =
++        prism::geolocation::ClampLatitude(raw_pos->latitude);
++    cfg.exit_geo.longitude =
++        prism::geolocation::NormalizeLongitude(raw_pos->longitude);
++    cfg.populate_mobile_kinematics =
++        (cfg.device_class == prism::geolocation::DeviceClass::kMobile);
++
++    const std::uint64_t now_ms = static_cast<std::uint64_t>(
++        base::Time::Now().InMillisecondsSinceUnixEpoch());
++    prism::geolocation::GeolocationSynthesizer synth(cfg);
++    const auto pos = synth.Synthesize(now_ms);
++
++    raw_pos->latitude = pos.latitude;
++    raw_pos->longitude = pos.longitude;
++    raw_pos->accuracy = pos.accuracy;
++    if (pos.altitude.has_value()) {
++      raw_pos->altitude = *pos.altitude;
++    }
++    if (pos.altitudeAccuracy.has_value()) {
++      raw_pos->altitude_accuracy = *pos.altitudeAccuracy;
++    }
++    if (pos.heading.has_value()) {
++      raw_pos->heading = *pos.heading;
++    }
++    if (pos.speed.has_value()) {
++      raw_pos->speed = *pos.speed;
++    }
++  }
+   last_position_ = CreateGeoposition(*result->get_position());
+   PositionChanged();
+ }

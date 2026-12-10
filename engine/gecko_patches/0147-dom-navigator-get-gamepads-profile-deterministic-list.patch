@@ -1,0 +1,59 @@
+From: Prism Browser Contributors <dev@prismbrowser.org>
+Subject: [PATCH 147/150] dom/base + dom/gamepad: enforce Navigator::GetGamepads profile-gated deterministic controller list
+License: MIT OR Apache-2.0
+
+diff --git a/dom/base/Navigator.cpp b/dom/base/Navigator.cpp
+index 3000147..4000147
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -44,4 +44,15 @@
+ #include "mozilla/dom/Navigator.h"
+ #include "mozilla/dom/Gamepad.h"
++#include "prism/profile_loader/prism_profile_loader.h"
++
++namespace {
++
++bool ShouldGatePrismGamepadEnumeration(
++    const prism::PrismRuntimeProfile& aProfile) noexcept {
++  return aProfile.os_family_enum != prism::OsFamily::kUnknown ||
++         !aProfile.profile_id.empty();
++}
++
++}  // namespace
+ 
+ namespace mozilla::dom {
+@@ -1690,6 +1701,11 @@ void Navigator::GetGamepads(nsTArray<RefPtr<Gamepad>>& aGamepads,
+                             ErrorResult& aRv) {
+   if (!mWindow || !mWindow->GetExtantDoc()) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive();
++      profile && ShouldGatePrismGamepadEnumeration(*profile)) {
++    aGamepads.Clear();
++    return;
++  }
+   GetGamepadsInternal(aGamepads, aRv);
+ }
+diff --git a/dom/gamepad/GamepadManager.cpp b/dom/gamepad/GamepadManager.cpp
+index 3000247..4000247
+--- a/dom/gamepad/GamepadManager.cpp
++++ b/dom/gamepad/GamepadManager.cpp
+@@ -30,4 +30,5 @@
+ #include "mozilla/dom/GamepadManager.h"
+ #include "nsGlobalWindowInner.h"
++#include "prism/profile_loader/prism_profile_loader.h"
+ 
+ namespace mozilla::dom {
+@@ -218,6 +219,12 @@ void GamepadManager::AddListener(nsGlobalWindowInner* aWindow) {
+   MOZ_ASSERT(NS_IsMainThread());
+   if (!aWindow) {
+     return;
+   }
++  if (auto profile = prism::PrismProfileLoader::GetActive()) {
++    if (!profile->profile_id.empty() ||
++        profile->os_family_enum != prism::OsFamily::kUnknown) {
++      return;
++    }
++  }
+   AddListenerInternal(aWindow);
+ }
