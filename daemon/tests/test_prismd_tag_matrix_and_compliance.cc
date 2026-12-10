@@ -83,7 +83,10 @@ prismd::ProxyRelayInfo MakeRelay(const std::string& profile_id,
   return relay;
 }
 
-const prismd::ComplianceCheckItem& FindCheck(
+// Returns by value: GCC 13/14's -Wdangling-reference heuristic flags a
+// reference return here as possibly bound to the temporary `id` argument.
+// The item is tiny (id + bool + detail), so copying is free in practice.
+prismd::ComplianceCheckItem FindCheck(
     const prismd::FleetComplianceReport& report, const std::string& id) {
   for (const auto& check : report.checks) {
     if (check.id == id) {

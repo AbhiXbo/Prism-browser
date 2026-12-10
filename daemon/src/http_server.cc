@@ -395,6 +395,14 @@ void HttpServer::RunLoop() {
 }
 
 void HttpServer::HandleClient(int fd) {
+  // RAII guard: every exit path (early rejects and the flattened route
+  // table below) closes the accepted client socket exactly once.
+  struct ClientSocketGuard {
+    int fd;
+    ~ClientSocketGuard() { prismd::platform::CloseSocket(fd); }
+  };
+  [[maybe_unused]] ClientSocketGuard client_guard{fd};
+
   std::string raw;
   char buf[4096];
   std::size_t header_end = std::string::npos;
@@ -430,7 +438,6 @@ void HttpServer::HandleClient(int fd) {
   }
 
   if (header_end == std::string::npos) {
-    prismd::platform::CloseSocket(fd);
     return;
   }
 
@@ -463,21 +470,18 @@ void HttpServer::HandleClient(int fd) {
   // 1. Strict Loopback Anti-DNS-Rebinding Perimeter
   if (headers.count("host") && !IsAllowedLoopbackHost(headers["host"])) {
     SendHttpJson(fd, 403, "Forbidden", "{\"error\":\"DNS-rebinding Host header blocked\"}");
-    prismd::platform::CloseSocket(fd);
     return;
   }
 
   // 2. Strict Anti-CSRF Perimeter
   if (headers.count("sec-fetch-site") && ToLower(headers["sec-fetch-site"]) == "cross-site") {
     SendHttpJson(fd, 403, "Forbidden", "{\"error\":\"Cross-site CSRF request blocked\"}");
-    prismd::platform::CloseSocket(fd);
     return;
   }
 
   // 2b. Loopback runaway-loop rate limiter (500 req/sec)
   if (!rate_limiter_.Allow(method + ":" + path)) {
     SendHttpJson(fd, 429, "Too Many Requests", "{\"error\":\"Loopback rate limit exceeded\"}");
-    prismd::platform::CloseSocket(fd);
     return;
   }
 
@@ -498,7 +502,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/audit-logs/verify") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/audit-logs/verify") {
     auto rep = BuildAuditVerifyReport(ledger_);
     std::string j = AuditVerifyReportToJson(rep);
     if (!j.empty() && j.back() == '}') {
@@ -507,7 +513,9 @@ void HttpServer::HandleClient(int fd) {
     }
     SendHttpJson(fd, rep.chain_valid ? 200 : 409,
                  rep.chain_valid ? "OK" : "Conflict", j);
-  } else if (method == "GET" && path == "/api/v1/audit-logs/summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/audit-logs/summary") {
     auto sum = SummarizeAuditLedger(ledger_);
     std::ostringstream out;
     out << "{\"total_entries\":" << sum.total_entries
@@ -522,7 +530,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "}}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/health") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/health") {
     std::ostringstream out;
     out << "{"
         << "\"status\":\"ok\","
@@ -538,7 +548,9 @@ void HttpServer::HandleClient(int fd) {
         << "\"stored_captures\":" << captures_.ListCaptures().size()
         << "}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/fleet/quota") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/quota") {
     auto q = CheckFleetQuota(store_, snapshots_);
     std::ostringstream out;
     out << "{\"within_quota\":" << (q.within_quota ? "true" : "false")
@@ -549,133 +561,219 @@ void HttpServer::HandleClient(int fd) {
         << ",\"profile_utilization_pct\":" << q.profile_utilization_pct
         << ",\"snapshot_utilization_pct\":" << q.snapshot_utilization_pct << "}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/privacy/audio-webauthn-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/audio-webauthn-guard") {
     auto awg = BuildAudioWebAuthnGuardReport(store_);
     SendHttpJson(fd, 200, "OK", AudioWebAuthnGuardReportToJson(awg));
-  } else if (method == "GET" && path == "/api/v1/privacy/cookiestore-sync-isolation") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/cookiestore-sync-isolation") {
     auto csi = BuildCookieStoreSyncIsolationReport(store_);
     SendHttpJson(fd, 200, "OK", CookieStoreSyncIsolationReportToJson(csi));
-  } else if (method == "GET" && path == "/api/v1/privacy/webgpu-pipeline-isolation") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webgpu-pipeline-isolation") {
     auto wpi = BuildWebgpuPipelineIsolation(store_);
     SendHttpJson(fd, 200, "OK", WebgpuPipelineIsolationToJson(wpi));
-  } else if (method == "GET" && path == "/api/v1/privacy/letterbox-sctp-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/letterbox-sctp-audit") {
     auto lsa = BuildLetterboxSctpAudit(store_);
     SendHttpJson(fd, 200, "OK", LetterboxSctpAuditToJson(lsa));
-  } else if (method == "GET" && path == "/api/v1/privacy/qpack-ticket-partition") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/qpack-ticket-partition") {
     auto qtp = BuildQpackTicketPartition(store_);
     SendHttpJson(fd, 200, "OK", QpackTicketPartitionToJson(qtp));
-  } else if (method == "GET" && path == "/api/v1/privacy/bfcache-ime-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/bfcache-ime-guard") {
     auto big = BuildBfcacheImeGuard(store_);
     SendHttpJson(fd, 200, "OK", BfcacheImeGuardToJson(big));
-  } else if (method == "GET" && path == "/api/v1/privacy/svcb-grease-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/svcb-grease-guard") {
     auto sgg = BuildSvcbGreaseGuard(store_);
     SendHttpJson(fd, 200, "OK", SvcbGreaseGuardToJson(sgg));
-  } else if (method == "GET" && path == "/api/v1/privacy/broadcast-clipboard-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/broadcast-clipboard-guard") {
     auto bcg = BuildBroadcastClipboardGuard(store_);
     SendHttpJson(fd, 200, "OK", BroadcastClipboardGuardToJson(bcg));
-  } else if (method == "GET" && path == "/api/v1/privacy/http2-alpn-coherence") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/http2-alpn-coherence") {
     auto hac = BuildHttp2AlpnCoherence(store_);
     SendHttpJson(fd, 200, "OK", Http2AlpnCoherenceToJson(hac));
-  } else if (method == "GET" && path == "/api/v1/privacy/pointer-viewport-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/pointer-viewport-guard") {
     auto pvg = BuildPointerViewportGuard(store_);
     SendHttpJson(fd, 200, "OK", PointerViewportGuardToJson(pvg));
-  } else if (method == "GET" && path == "/api/v1/privacy/quic-grease-coherence") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/quic-grease-coherence") {
     auto qgc = BuildQuicGreaseCoherence(store_);
     SendHttpJson(fd, 200, "OK", QuicGreaseCoherenceToJson(qgc));
-  } else if (method == "GET" && path == "/api/v1/privacy/wasm-font-visibility-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/wasm-font-visibility-guard") {
     auto wfg = BuildWasmFontVisibilityGuard(store_);
     SendHttpJson(fd, 200, "OK", WasmFontVisibilityGuardToJson(wfg));
-  } else if (method == "GET" && path == "/api/v1/privacy/quic-spinbit-settings-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/quic-spinbit-settings-guard") {
     auto qsg = BuildQuicSpinbitSettingsGuard(store_);
     SendHttpJson(fd, 200, "OK", QuicSpinbitSettingsGuardToJson(qsg));
-  } else if (method == "GET" && path == "/api/v1/privacy/dtls-relaxed-simd-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/dtls-relaxed-simd-audit") {
     auto dra = BuildDtlsRelaxedSimdAudit(store_);
     SendHttpJson(fd, 200, "OK", DtlsRelaxedSimdAuditToJson(dra));
-  } else if (method == "GET" && path == "/api/v1/privacy/vault-key-rotation-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/vault-key-rotation-audit") {
     auto vkr = BuildVaultKeyRotationAudit(store_);
     SendHttpJson(fd, 200, "OK", VaultKeyRotationAuditToJson(vkr));
-  } else if (method == "GET" && path == "/api/v1/privacy/relay-dns-leak-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/relay-dns-leak-guard") {
     auto rdl = BuildRelayDnsLeakGuard(store_);
     SendHttpJson(fd, 200, "OK", RelayDnsLeakGuardToJson(rdl));
-  } else if (method == "GET" && path == "/api/v1/privacy/tls-keyshare-weblocks-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/tls-keyshare-weblocks-guard") {
     auto tkw = BuildTlsKeyshareWeblocksGuard(store_);
     SendHttpJson(fd, 200, "OK", TlsKeyshareWeblocksGuardToJson(tkw));
-  } else if (method == "GET" && path == "/api/v1/privacy/resize-observer-text-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/resize-observer-text-audit") {
     auto rot = BuildResizeObserverTextAudit(store_);
     SendHttpJson(fd, 200, "OK", ResizeObserverTextAuditToJson(rot));
-  } else if (method == "GET" && path == "/api/v1/privacy/privacy-sandbox-fpi-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/privacy-sandbox-fpi-guard") {
     auto psf = BuildPrivacySandboxFpiGuard(store_);
     SendHttpJson(fd, 200, "OK", PrivacySandboxFpiGuardToJson(psf));
-  } else if (method == "GET" && path == "/api/v1/privacy/loaf-quic-datagram-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/loaf-quic-datagram-audit") {
     auto lqd = BuildLoafQuicDatagramAudit(store_);
     SendHttpJson(fd, 200, "OK", LoafQuicDatagramAuditToJson(lqd));
-  } else if (method == "GET" && path == "/api/v1/privacy/css-media-font-synthesis-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/css-media-font-synthesis-guard") {
     auto cmf = BuildCssMediaFontSynthesisGuard(store_);
     SendHttpJson(fd, 200, "OK", CssMediaFontSynthesisGuardToJson(cmf));
-  } else if (method == "GET" && path == "/api/v1/privacy/webrtc-wasm-gc-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webrtc-wasm-gc-audit") {
     auto wwg = BuildWebRtcWasmGcAudit(store_);
     SendHttpJson(fd, 200, "OK", WebRtcWasmGcAuditToJson(wwg));
-  } else if (method == "GET" && path == "/api/v1/privacy/svg-tls-record-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/svg-tls-record-guard") {
     auto stg = BuildSvgTlsRecordGuard(store_);
     SendHttpJson(fd, 200, "OK", SvgTlsRecordGuardToJson(stg));
-  } else if (method == "GET" && path == "/api/v1/privacy/webgpu-subgrid-fpi-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webgpu-subgrid-fpi-audit") {
     auto wsf = BuildWebGpuSubgridFpiAudit(store_);
     SendHttpJson(fd, 200, "OK", WebGpuSubgridFpiAuditToJson(wsf));
-  } else if (method == "GET" && path == "/api/v1/privacy/vault-passphrase-hygiene") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/vault-passphrase-hygiene") {
     auto vph = BuildVaultPassphraseHygiene(store_);
     SendHttpJson(fd, 200, "OK", VaultPassphraseHygieneToJson(vph));
-  } else if (method == "GET" && path == "/api/v1/privacy/relay-circuit-entropy-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/relay-circuit-entropy-audit") {
     auto rce = BuildRelayCircuitEntropyAudit(store_);
     SendHttpJson(fd, 200, "OK", RelayCircuitEntropyAuditToJson(rce));
-  } else if (method == "GET" && path == "/api/v1/privacy/canvas-text-metrics-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/canvas-text-metrics-guard") {
     auto ctm = BuildCanvasTextMetricsGuard(store_);
     SendHttpJson(fd, 200, "OK", CanvasTextMetricsGuardToJson(ctm));
-  } else if (method == "GET" && path == "/api/v1/privacy/http3-qpack-entropy-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/http3-qpack-entropy-audit") {
     auto h3q = BuildHttp3QpackEntropyAudit(store_);
     SendHttpJson(fd, 200, "OK", Http3QpackEntropyAuditToJson(h3q));
-  } else if (method == "GET" && path == "/api/v1/privacy/webaudio-fft-entropy-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webaudio-fft-entropy-guard") {
     auto wfg = BuildWebAudioFftEntropyGuard(store_);
     SendHttpJson(fd, 200, "OK", WebAudioFftEntropyGuardToJson(wfg));
-  } else if (method == "GET" && path == "/api/v1/privacy/quic-transport-order-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/quic-transport-order-audit") {
     auto qto = BuildQuicTransportOrderAudit(store_);
     SendHttpJson(fd, 200, "OK", QuicTransportOrderAuditToJson(qto));
-  } else if (method == "GET" && path == "/api/v1/privacy/webgpu-workgroup-isolation-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webgpu-workgroup-isolation-guard") {
     auto wwi = BuildWebGpuWorkgroupIsolationGuard(store_);
     SendHttpJson(fd, 200, "OK", WebGpuWorkgroupIsolationGuardToJson(wwi));
-  } else if (method == "GET" && path == "/api/v1/privacy/fpi-tokens-locks-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/fpi-tokens-locks-audit") {
     auto ftl = BuildFpiTokensLocksAudit(store_);
     SendHttpJson(fd, 200, "OK", FpiTokensLocksAuditToJson(ftl));
-  } else if (method == "GET" && path == "/api/v1/privacy/webgpu-storage-alignment-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webgpu-storage-alignment-guard") {
     auto wsa = BuildWebGpuStorageAlignmentGuard(store_);
     SendHttpJson(fd, 200, "OK", WebGpuStorageAlignmentGuardToJson(wsa));
-  } else if (method == "GET" && path == "/api/v1/privacy/fonts-colr-palette-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/fonts-colr-palette-audit") {
     auto fcp = BuildFontsColrPaletteAudit(store_);
     SendHttpJson(fd, 200, "OK", FontsColrPaletteAuditToJson(fcp));
-  } else if (method == "GET" && path == "/api/v1/privacy/scroll-timeline-privacy-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/scroll-timeline-privacy-guard") {
     auto stp = BuildScrollTimelinePrivacyGuard(store_);
     SendHttpJson(fd, 200, "OK", ScrollTimelinePrivacyGuardToJson(stp));
-  } else if (method == "GET" && path == "/api/v1/privacy/quic-udp-payload-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/quic-udp-payload-audit") {
     auto qup = BuildQuicUdpPayloadAudit(store_);
     SendHttpJson(fd, 200, "OK", QuicUdpPayloadAuditToJson(qup));
-  } else if (method == "GET" && path == "/api/v1/privacy/webgl2-canvas-blur-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webgl2-canvas-blur-guard") {
     auto wcb = BuildWebGl2CanvasBlurGuard(store_);
     SendHttpJson(fd, 200, "OK", WebGl2CanvasBlurGuardToJson(wcb));
-  } else if (method == "GET" && path == "/api/v1/privacy/quic-ack-fpi-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/quic-ack-fpi-audit") {
     auto qaf = BuildQuicAckFpiAudit(store_);
     SendHttpJson(fd, 200, "OK", QuicAckFpiAuditToJson(qaf));
-  } else if (method == "GET" && path == "/api/v1/privacy/webgpu-ice-jitter-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webgpu-ice-jitter-guard") {
     auto wig = BuildWebGpuIceJitterGuard(store_);
     SendHttpJson(fd, 200, "OK", WebGpuIceJitterGuardToJson(wig));
-  } else if (method == "GET" && path == "/api/v1/privacy/quic-stream-fpi-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/quic-stream-fpi-audit") {
     auto qsf = BuildQuicStreamFpiAudit(store_);
     SendHttpJson(fd, 200, "OK", QuicStreamFpiAuditToJson(qsf));
-  } else if (method == "GET" && path == "/api/v1/privacy/webgpu-sampler-anisotropy-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webgpu-sampler-anisotropy-guard") {
     auto wsa = BuildWebGpuSamplerAnisotropyGuard(store_.ListProfiles());
     SendHttpJson(fd, 200, "OK", WebGpuSamplerAnisotropyGuardToJson(wsa));
-  } else if (method == "GET" && path == "/api/v1/privacy/tls-key-update-fpi-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/tls-key-update-fpi-audit") {
     auto tku = BuildTlsKeyUpdateFpiAudit(store_.ListProfiles());
     SendHttpJson(fd, 200, "OK", TlsKeyUpdateFpiAuditToJson(tku));
-  } else if (path == "/api/v1/privacy/canvas-shadow-blur-guard") {
+    return;
+  }
+  if (path == "/api/v1/privacy/canvas-shadow-blur-guard") {
     if (method != "GET") {
       SendHttpJson(fd, 405, "Method Not Allowed",
                    "{\"error\":\"Method not allowed; use GET\"}");
@@ -683,7 +781,9 @@ void HttpServer::HandleClient(int fd) {
       auto csb = BuildCanvasShadowBlurGuard(store_.ListProfiles());
       SendHttpJson(fd, 200, "OK", CanvasShadowBlurGuardToJson(csb));
     }
-  } else if (path == "/api/v1/privacy/quic-idle-fpi-locks-audit") {
+    return;
+  }
+  if (path == "/api/v1/privacy/quic-idle-fpi-locks-audit") {
     if (method != "GET") {
       SendHttpJson(fd, 405, "Method Not Allowed",
                    "{\"error\":\"Method not allowed; use GET\"}");
@@ -691,7 +791,9 @@ void HttpServer::HandleClient(int fd) {
       auto qil = BuildQuicIdleFpiLocksAudit(store_.ListProfiles());
       SendHttpJson(fd, 200, "OK", QuicIdleFpiLocksAuditToJson(qil));
     }
-  } else if (path == "/api/v1/privacy/element-render-timing-guard") {
+    return;
+  }
+  if (path == "/api/v1/privacy/element-render-timing-guard") {
     if (method != "GET") {
       SendHttpJson(fd, 405, "Method Not Allowed",
                    "{\"error\":\"Method not allowed; use GET\"}");
@@ -699,7 +801,9 @@ void HttpServer::HandleClient(int fd) {
       auto ert = BuildElementRenderTimingGuard(store_.ListProfiles());
       SendHttpJson(fd, 200, "OK", ElementRenderTimingGuardToJson(ert));
     }
-  } else if (path == "/api/v1/privacy/http3-priority-fpi-audit") {
+    return;
+  }
+  if (path == "/api/v1/privacy/http3-priority-fpi-audit") {
     if (method != "GET") {
       SendHttpJson(fd, 405, "Method Not Allowed",
                    "{\"error\":\"Method not allowed; use GET\"}");
@@ -707,7 +811,9 @@ void HttpServer::HandleClient(int fd) {
       auto h3p = BuildHttp3PriorityFpiAudit(store_.ListProfiles());
       SendHttpJson(fd, 200, "OK", Http3PriorityFpiAuditToJson(h3p));
     }
-  } else if (path == "/api/v1/privacy/webgl2-uniform-block-guard") {
+    return;
+  }
+  if (path == "/api/v1/privacy/webgl2-uniform-block-guard") {
     if (method != "GET") {
       SendHttpJson(fd, 405, "Method Not Allowed",
                    "{\"error\":\"Method not allowed; use GET\"}");
@@ -715,7 +821,9 @@ void HttpServer::HandleClient(int fd) {
       auto wub = BuildWebGl2UniformBlockGuard(store_.ListProfiles());
       SendHttpJson(fd, 200, "OK", WebGl2UniformBlockGuardToJson(wub));
     }
-  } else if (path == "/api/v1/privacy/wasm-multi-memory-fpi-audit") {
+    return;
+  }
+  if (path == "/api/v1/privacy/wasm-multi-memory-fpi-audit") {
     if (method != "GET") {
       SendHttpJson(fd, 405, "Method Not Allowed",
                    "{\"error\":\"Method not allowed; use GET\"}");
@@ -723,201 +831,321 @@ void HttpServer::HandleClient(int fd) {
       auto wmm = BuildWasmMultiMemoryFpiAudit(store_.ListProfiles());
       SendHttpJson(fd, 200, "OK", WasmMultiMemoryFpiAuditToJson(wmm));
     }
-  } else if (method == "GET" && path == "/api/v1/privacy/font-subframe-coherence") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/font-subframe-coherence") {
     auto fsc = BuildFontSubframeCoherenceReport(store_);
     SendHttpJson(fd, 200, "OK", FontSubframeCoherenceReportToJson(fsc));
-  } else if (method == "GET" && path == "/api/v1/privacy/network-ech-alps-status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/network-ech-alps-status") {
     auto eas = BuildNetworkEchAlpsStatus(store_);
     SendHttpJson(fd, 200, "OK", NetworkEchAlpsStatusToJson(eas));
-  } else if (method == "GET" && path == "/api/v1/privacy/chips-bounce-isolation") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/chips-bounce-isolation") {
     auto cbi = BuildChipsBounceIsolationReport(store_);
     SendHttpJson(fd, 200, "OK", ChipsBounceIsolationReportToJson(cbi));
-  } else if (method == "GET" && path == "/api/v1/vault/kdf-integrity") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/vault/kdf-integrity") {
     auto vki = BuildVaultKdfIntegrityReport(store_);
     SendHttpJson(fd, 200, "OK", VaultKdfIntegrityReportToJson(vki));
-  } else if (method == "GET" && path == "/api/v1/privacy/timing-precision-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/timing-precision-audit") {
     auto tpa = BuildTimingPrecisionAudit(store_);
     SendHttpJson(fd, 200, "OK", TimingPrecisionAuditToJson(tpa));
-  } else if (method == "GET" && path == "/api/v1/relays/circuit-isolation") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/relays/circuit-isolation") {
     auto rci = BuildRelayCircuitIsolationReport(store_);
     SendHttpJson(fd, 200, "OK", RelayCircuitIsolationReportToJson(rci));
-  } else if (method == "GET" && path == "/api/v1/privacy/webcodecs-peripheral-guard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webcodecs-peripheral-guard") {
     auto wpg = BuildWebCodecsPeripheralGuard(store_);
     SendHttpJson(fd, 200, "OK", WebCodecsPeripheralGuardToJson(wpg));
-  } else if (method == "GET" && path == "/api/v1/privacy/fpi-network-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/fpi-network-summary") {
     auto fns = BuildFpiNetworkSummary(store_, relays_);
     SendHttpJson(fd, 200, "OK", FpiNetworkSummaryToJson(fns));
-  } else if (method == "GET" && path == "/api/v1/privacy/webrtc-leak-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/webrtc-leak-audit") {
     auto wla = BuildWebRtcLeakAudit(store_, relays_);
     SendHttpJson(fd, 200, "OK", WebRtcLeakAuditToJson(wla));
-  } else if (method == "GET" && path == "/api/v1/privacy/locale-sensor-coherence") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/locale-sensor-coherence") {
     auto lsc = BuildLocaleSensorCoherence(store_);
     SendHttpJson(fd, 200, "OK", LocaleSensorCoherenceToJson(lsc));
-  } else if (method == "GET" && path == "/api/v1/engine/canvas-webgpu-coherence") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/engine/canvas-webgpu-coherence") {
     auto cwc = BuildCanvasWebGpuCoherence(store_);
     SendHttpJson(fd, 200, "OK", CanvasWebGpuCoherenceToJson(cwc));
-  } else if (method == "GET" && path == "/api/v1/vault/zero-knowledge-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/vault/zero-knowledge-audit") {
     auto zka = BuildVaultZeroKnowledgeAudit(store_, snapshots_);
     SendHttpJson(fd, 200, "OK", VaultZeroKnowledgeAuditToJson(zka));
-  } else if (method == "GET" && path == "/api/v1/privacy/network-header-coherence") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/network-header-coherence") {
     auto nhc = BuildNetworkHeaderCoherence(store_);
     SendHttpJson(fd, 200, "OK", NetworkHeaderCoherenceToJson(nhc));
-  } else if (method == "GET" && path == "/api/v1/privacy/media-surface-isolation") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/media-surface-isolation") {
     auto msi = BuildMediaSurfaceIsolation(store_);
     SendHttpJson(fd, 200, "OK", MediaSurfaceIsolationToJson(msi));
-  } else if (method == "GET" && path == "/api/v1/privacy/storage-partition-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/storage-partition-audit") {
     auto spa = BuildStoragePartitionAudit(store_);
     SendHttpJson(fd, 200, "OK", StoragePartitionAuditToJson(spa));
-  } else if (method == "GET" && path == "/api/v1/privacy/tls-partition-status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/tls-partition-status") {
     auto tps = BuildTlsPartitionStatus(store_, relays_);
     SendHttpJson(fd, 200, "OK", TlsPartitionStatusToJson(tps));
-  } else if (method == "GET" && path == "/api/v1/privacy/dns-partition-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/dns-partition-audit") {
     auto dpa = BuildDnsPartitionAudit(store_, relays_);
     SendHttpJson(fd, 200, "OK", DnsPartitionAuditToJson(dpa));
-  } else if (method == "GET" && path == "/api/v1/engine/shader-coherence-status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/engine/shader-coherence-status") {
     auto scs = BuildShaderCoherenceStatus(
         store_, LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", ShaderCoherenceStatusToJson(scs));
-  } else if (method == "GET" && path == "/api/v1/privacy/cookie-isolation-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/cookie-isolation-audit") {
     auto cia = BuildCookieIsolationAudit(store_);
     SendHttpJson(fd, 200, "OK", CookieIsolationAuditToJson(cia));
-  } else if (method == "GET" && path == "/api/v1/vault/rotation-plan") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/vault/rotation-plan") {
     auto vrp = BuildVaultRotationPlan(store_, snapshots_);
     SendHttpJson(fd, 200, "OK", VaultRotationPlanToJson(vrp));
-  } else if (method == "GET" && path == "/api/v1/privacy/rfp-isolation-status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/privacy/rfp-isolation-status") {
     auto rfp = BuildRfpIsolationStatus(store_);
     SendHttpJson(fd, 200, "OK", RfpIsolationStatusToJson(rfp));
-  } else if (method == "GET" && path == "/api/v1/relays/pool-diagnostics") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/relays/pool-diagnostics") {
     auto rpd = BuildRelayPoolDiagnostics(store_, relays_);
     SendHttpJson(fd, 200, "OK", RelayPoolDiagnosticsToJson(rpd));
-  } else if (method == "GET" && path == "/api/v1/fonts/registry-status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fonts/registry-status") {
     auto fs = BuildBundledFontRegistryStatus("assets/fonts");
     SendHttpJson(fd, 200, "OK", BundledFontRegistryStatusToJson(fs));
-  } else if (method == "GET" && path == "/api/v1/vault/portable-key-status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/vault/portable-key-status") {
     auto pk = BuildPortableKeyStatus(store_, snapshots_);
     SendHttpJson(fd, 200, "OK", PortableKeyStatusToJson(pk));
-  } else if (method == "GET" && path == "/api/v1/fleet/audit-digest") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/audit-digest") {
     auto ad = BuildFleetAuditDigest(ledger_, store_);
     SendHttpJson(fd, 200, "OK", FleetAuditDigestToJson(ad));
-  } else if (method == "GET" && path == "/api/v1/anchors/platform-matrix") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/platform-matrix") {
     auto pm = BuildAnchorPlatformMatrix(
         LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", AnchorPlatformMatrixToJson(pm));
-  } else if (method == "GET" && path == "/api/v1/fleet/snapshot-coverage") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/snapshot-coverage") {
     auto sc = BuildFleetSnapshotCoverage(store_, snapshots_);
     SendHttpJson(fd, 200, "OK", FleetSnapshotCoverageToJson(sc));
-  } else if (method == "GET" && path == "/api/v1/engines/patch-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/engines/patch-summary") {
     auto ps = BuildEnginePatchSummary("engine");
     SendHttpJson(fd, 200, "OK", EnginePatchSummaryToJson(ps));
-  } else if (method == "GET" && path == "/api/v1/fleet/policy-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/policy-audit") {
     auto pa = BuildFleetPolicyAudit(
         store_, LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", FleetPolicyAuditToJson(pa));
-  } else if (method == "GET" && path == "/api/v1/proxies/latency-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/proxies/latency-summary") {
     auto rl = BuildRelayLatencySummary(store_, relays_);
     SendHttpJson(fd, 200, "OK", RelayLatencySummaryToJson(rl));
-  } else if (method == "GET" && path == "/api/v1/fleet/health-summary") {
-    auto hs = BuildFleetHealthSummary(
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/health-summary") {
+    auto fhs = BuildFleetHealthSummary(
         store_, snapshots_, relays_, LoadBuiltinAnchors("tools/capture/samples"));
-    SendHttpJson(fd, 200, "OK", FleetHealthSummaryToJson(hs));
-  } else if (method == "GET" && path == "/api/v1/vault/key-status") {
+    SendHttpJson(fd, 200, "OK", FleetHealthSummaryToJson(fhs));
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/vault/key-status") {
     auto vk = BuildVaultKeyStatus(store_, snapshots_, store_.data_dir().string());
     SendHttpJson(fd, 200, "OK", VaultKeyStatusToJson(vk));
-  } else if (method == "GET" && path == "/api/v1/fleet/os-distribution") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/os-distribution") {
     auto osd = BuildFleetOsDistribution(
         store_, LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", FleetOsDistributionToJson(osd));
-  } else if (method == "GET" && path == "/api/v1/captures/os-breakdown") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/captures/os-breakdown") {
     auto cap = BuildCaptureOsBreakdown(
         LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", CaptureOsBreakdownToJson(cap));
-  } else if (method == "GET" && path == "/api/v1/fleet/proxy-health") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/proxy-health") {
     auto ph = BuildFleetProxyHealth(store_, relays_);
     SendHttpJson(fd, 200, "OK", FleetProxyHealthToJson(ph));
-  } else if (method == "GET" && path == "/api/v1/anchors/cpu-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/cpu-summary") {
     auto cpu = BuildAnchorCpuSummary(
         LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", AnchorCpuSummaryToJson(cpu));
-  } else if (method == "GET" && path == "/api/v1/fleet/anchor-coverage") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/anchor-coverage") {
     auto cov = BuildFleetAnchorCoverage(
         store_, LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", FleetAnchorCoverageToJson(cov));
-  } else if (method == "GET" && path == "/api/v1/audit-logs/actors") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/audit-logs/actors") {
     auto act = BuildAuditActorSummary(ledger_);
     SendHttpJson(fd, 200, "OK", AuditActorSummaryToJson(act));
-  } else if (method == "GET" && path == "/api/v1/fleet/tag-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/tag-summary") {
     auto ts = BuildFleetTagSummary(store_, meta_store_);
     SendHttpJson(fd, 200, "OK", FleetTagSummaryToJson(ts));
-  } else if (method == "GET" && path == "/api/v1/anchors/screen-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/screen-summary") {
     auto sc = BuildAnchorScreenSummary(
         LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", AnchorScreenSummaryToJson(sc));
-  } else if (method == "GET" && path == "/api/v1/fleet/engine-distribution") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/engine-distribution") {
     auto dist = BuildFleetEngineDistribution(store_);
     SendHttpJson(fd, 200, "OK", FleetEngineDistributionToJson(dist));
-  } else if (method == "GET" && path == "/api/v1/anchors/locale-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/locale-summary") {
     auto loc = BuildAnchorLocaleSummary(
         LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", AnchorLocaleSummaryToJson(loc));
-  } else if (method == "GET" && path == "/api/v1/proxies/protocol-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/proxies/protocol-summary") {
     auto ps = BuildProxyProtocolSummary(store_, relays_);
     SendHttpJson(fd, 200, "OK", ProxyProtocolSummaryToJson(ps));
-  } else if (method == "GET" && path == "/api/v1/snapshots/age-report") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/snapshots/age-report") {
     auto rep = BuildSnapshotAgeReport(store_, snapshots_);
     SendHttpJson(fd, 200, "OK", SnapshotAgeReportToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/fleet/sync-status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/sync-status") {
     auto st = BuildFleetSyncStatus(store_, snapshots_, ledger_);
     SendHttpJson(fd, 200, "OK", FleetSyncStatusToJson(st));
-  } else if (method == "GET" && path == "/api/v1/anchors/gpu-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/gpu-summary") {
     auto gpu = prism::daemon::BuildAnchorGpuSummary(
         LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", prism::daemon::AnchorGpuSummaryToJson(gpu));
-  } else if (method == "GET" && path == "/api/v1/fleet/readiness-matrix") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/readiness-matrix") {
     auto mat = BuildFleetReadinessMatrix(store_, relays_,
                                          LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", FleetReadinessMatrixToJson(mat));
-  } else if (method == "GET" && path == "/api/v1/audit-logs/stats") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/audit-logs/stats") {
     auto stats = ComputeAuditTimelineStats(ledger_);
     SendHttpJson(fd, 200, "OK", AuditTimelineStatsToJson(stats));
-  } else if (method == "GET" && path == "/api/v1/fleet/scorecard") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/scorecard") {
     auto card = BuildFleetScorecard(store_, snapshots_, relays_,
                                     LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", FleetScorecardToJson(card));
-  } else if (method == "GET" && path == "/api/v1/anchors/os-summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/os-summary") {
     auto sum = BuildAnchorOsSummary(LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", AnchorOsSummaryToJson(sum));
-  } else if (method == "GET" && path == "/api/v1/system/manifest") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/system/manifest") {
     auto man = BuildDaemonReleaseManifest("0.1.0-alpha.88", store_, snapshots_, relays_,
                                           ledger_, LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", DaemonReleaseManifestToJson(man));
-  } else if (method == "GET" && path == "/api/v1/proxies/audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/proxies/audit") {
     auto aud = AuditProxyCoverage(store_, relays_);
     SendHttpJson(fd, 200, "OK", ProxyCoverageAuditToJson(aud));
-  } else if (method == "GET" && path == "/api/v1/security/posture") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/security/posture") {
     auto rep = EvaluateSecurityPosture(store_, relays_, ledger_, store_.data_dir());
     SendHttpJson(fd, 200, "OK", SecurityPostureToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/diagnostics/safety") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/diagnostics/safety") {
     auto rep = BuildMemorySafetyAudit(store_, snapshots_, relays_);
     SendHttpJson(fd, 200, "OK", MemorySafetyAuditToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/fleet/inventory") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/inventory") {
     auto rep = BuildFleetInventory(store_, snapshots_, relays_, meta_store_,
                                    LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", FleetInventoryToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/anchors/diversity") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/diversity") {
     auto rep = ComputeAnchorDiversity(store_.ListProfiles(),
                                       LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", AnchorDiversityToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/fleet/alerts") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/alerts") {
     auto rep = EvaluateFleetAlerts(store_, snapshots_, relays_, ledger_,
                                    LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", FleetAlertsToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/snapshots/summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/snapshots/summary") {
     auto sum = SummarizeFleetSnapshots(store_, snapshots_);
     SendHttpJson(fd, 200, "OK", SnapshotSummaryToJson(sum));
-  } else if (method == "GET" && path == "/api/v1/vault/status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/vault/status") {
     auto rep = InspectVaultStatus(store_.data_dir());
     SendHttpJson(fd, 200, "OK", VaultStatusToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/fleet/capacity") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/capacity") {
     std::size_t max_p = 250;
     std::size_t max_r = 100;
     std::string mp_str = ExtractQueryParam(query_str, "max_profiles");
@@ -940,26 +1168,38 @@ void HttpServer::HandleClient(int fd) {
                                     LoadBuiltinAnchors("tools/capture/samples"),
                                     max_p, max_r);
     SendHttpJson(fd, 200, "OK", FleetCapacityToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/engines/matrix") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/engines/matrix") {
     auto mat = BuildEngineProfileMatrix(store_);
     SendHttpJson(fd, 200, "OK", EngineProfileMatrixToJson(mat));
-  } else if (method == "GET" && path == "/api/v1/tags/matrix") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/tags/matrix") {
     auto mat = BuildTagUsageMatrix(store_.ListProfiles(), meta_store_);
     SendHttpJson(fd, 200, "OK", TagUsageMatrixToJson(mat));
-  } else if (method == "GET" && path == "/api/v1/fleet/compliance") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/compliance") {
     auto rep = EvaluateFleetCompliance(store_.ListProfiles(),
                                        LoadBuiltinAnchors("tools/capture/samples"),
                                        relays_.ListRelays(),
                                        ledger_.VerifyChain());
     SendHttpJson(fd, 200, "OK", FleetComplianceToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/captures/matrix") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/captures/matrix") {
     auto mat = BuildCaptureMatrix(LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", CaptureMatrixToJson(mat));
-  } else if (method == "GET" && path == "/api/v1/anchors/matrix") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/matrix") {
     auto mat = BuildAnchorCoverageMatrix(LoadBuiltinAnchors("tools/capture/samples"),
                                          store_.ListProfiles());
     SendHttpJson(fd, 200, "OK", AnchorCoverageMatrixToJson(mat));
-  } else if (method == "GET" && path == "/api/v1/fleet/timeline") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/timeline") {
     std::size_t lim = 50;
     std::string l_str = ExtractQueryParam(query_str, "limit");
     if (!l_str.empty()) {
@@ -971,13 +1211,17 @@ void HttpServer::HandleClient(int fd) {
     }
     auto rep = BuildFleetTimeline(ledger_, lim);
     SendHttpJson(fd, 200, "OK", FleetTimelineToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/fleet/hygiene") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/hygiene") {
     auto rep = ComputeFleetHygieneScore(store_.ListProfiles(),
                                         LoadBuiltinAnchors("tools/capture/samples"),
                                         relays_.ListRelays(),
                                         ledger_.VerifyChain());
     SendHttpJson(fd, 200, "OK", FleetHygieneToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/storage/budget") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/storage/budget") {
     std::uint64_t budget = 536870912ULL;
     std::string b_str = ExtractQueryParam(query_str, "budget_bytes");
     if (!b_str.empty()) {
@@ -988,7 +1232,9 @@ void HttpServer::HandleClient(int fd) {
     }
     auto rep = ComputeStorageBudget(store_.data_dir(), store_, snapshots_, budget);
     SendHttpJson(fd, 200, "OK", StorageBudgetToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/audit-logs/export") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/audit-logs/export") {
     auto ex = ExportAuditNdjson(ledger_, 500);
     std::ostringstream out;
     out << "{\"entry_count\":" << ex.entry_count
@@ -996,7 +1242,9 @@ void HttpServer::HandleClient(int fd) {
         << ",\"sha256\":\"" << JsonEscape(ex.sha256)
         << "\",\"ndjson\":\"" << JsonEscape(ex.ndjson) << "\"}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path == "/api/v1/proxies/validate") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/proxies/validate") {
     std::string raw_url = ExtractJsonString(body, "url");
     auto res = ValidateProxyUrl(raw_url);
     std::ostringstream out;
@@ -1007,7 +1255,9 @@ void HttpServer::HandleClient(int fd) {
         << ",\"has_auth\":" << (res.has_auth ? "true" : "false")
         << ",\"error\":\"" << JsonEscape(res.error) << "\"}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/anchors/stats") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/stats") {
     auto st = SummarizeAnchors(LoadBuiltinAnchors("tools/capture/samples"));
     std::ostringstream out;
     out << "{\"total_anchors\":" << st.total_anchors
@@ -1021,7 +1271,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "}}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/readiness") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/readiness") {
     auto rep = BuildReadinessReport(store_, ledger_, captures_, LoadBuiltinAnchors("tools/capture/samples"));
     std::ostringstream out;
     out << "{\"ready\":" << (rep.ready ? "true" : "false")
@@ -1038,7 +1290,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path == "/api/v1/bundles/verify") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/bundles/verify") {
     std::string bjson = ExtractJsonString(body, "bundle_json");
     std::string expected = ExtractJsonString(body, "expected_sha256");
     auto res = VerifyProfileBundleDigest(bjson, expected);
@@ -1048,7 +1302,9 @@ void HttpServer::HandleClient(int fd) {
         << "\",\"expected_sha256\":\"" << JsonEscape(res.expected_sha256)
         << "\",\"byte_length\":" << res.byte_length << "}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/anchors/recommend") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/recommend") {
     std::string osf = ExtractQueryParam(query_str, "os");
     std::string gpu = ExtractQueryParam(query_str, "gpu");
     std::string lim_str = ExtractQueryParam(query_str, "limit");
@@ -1069,7 +1325,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/tags/catalog") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/tags/catalog") {
     auto cat = BuildTagCatalog(store_, meta_store_);
     std::ostringstream out;
     out << "{\"total_profiles_with_meta\":" << cat.total_profiles_with_meta
@@ -1089,7 +1347,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "}}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/profiles/check-name") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/profiles/check-name") {
     std::string proposed = ExtractQueryParam(query_str, "name");
     auto res = CheckProfileName(store_, proposed);
     std::ostringstream out;
@@ -1099,7 +1359,9 @@ void HttpServer::HandleClient(int fd) {
         << "\",\"slug\":\"" << JsonEscape(res.slug)
         << "\",\"reason\":\"" << JsonEscape(res.reason) << "\"}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + std::strlen("/snapshots/diff") &&
              path.substr(path.size() - std::strlen("/snapshots/diff")) == "/snapshots/diff") {
     std::string pid = path.substr(
@@ -1126,7 +1388,9 @@ void HttpServer::HandleClient(int fd) {
         SendHttpJson(fd, 200, "OK", SnapshotDiffToJson(diff));
       }
     }
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + std::strlen("/snapshots/retention-plan") &&
              path.substr(path.size() - std::strlen("/snapshots/retention-plan")) == "/snapshots/retention-plan") {
     std::string pid = path.substr(
@@ -1155,7 +1419,9 @@ void HttpServer::HandleClient(int fd) {
       out << "]}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "GET" && path == "/api/v1/export/manifest") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/export/manifest") {
     auto mf = BuildExportManifest(store_, snapshots_, captures_);
     std::ostringstream out;
     out << "{\"schema_version\":\"" << JsonEscape(mf.schema_version)
@@ -1164,7 +1430,9 @@ void HttpServer::HandleClient(int fd) {
         << ",\"capture_count\":" << mf.capture_count
         << ",\"manifest_sha256\":\"" << JsonEscape(mf.manifest_sha256) << "\"}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/anchors/compat") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors/compat") {
     std::string aid = ExtractQueryParam(query_str, "anchor_id");
     std::string eng = ExtractQueryParam(query_str, "engine");
     auto res = CheckAnchorCompatibility(LoadBuiltinAnchors("tools/capture/samples"), aid, eng);
@@ -1176,7 +1444,9 @@ void HttpServer::HandleClient(int fd) {
         << "\",\"os_family\":\"" << JsonEscape(res.os_family)
         << "\",\"notes\":\"" << JsonEscape(res.notes) << "\"}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/audit-logs/search") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/audit-logs/search") {
     std::string ev = ExtractQueryParam(query_str, "event");
     auto entries = FilterAuditByEvent(ledger_, ev, 100);
     std::ostringstream out;
@@ -1191,7 +1461,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/profiles/batch-status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/profiles/batch-status") {
     auto rows = BuildBatchStatus(store_, launcher_, relays_, meta_store_);
     std::ostringstream out;
     out << "{\"count\":" << rows.size() << ",\"profiles\":[";
@@ -1207,7 +1479,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/captures/summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/captures/summary") {
     auto sum = SummarizeCaptures(captures_);
     std::ostringstream out;
     out << "{\"total_captures\":" << sum.total_captures
@@ -1221,7 +1495,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "}}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/profiles/by-tag") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/profiles/by-tag") {
     std::string tag = ExtractQueryParam(query_str, "tag");
     auto list = FilterProfilesByTag(store_, meta_store_, tag);
     std::ostringstream out;
@@ -1235,7 +1511,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/profiles/by-group") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/profiles/by-group") {
     std::string group = ExtractQueryParam(query_str, "group");
     auto list = FilterProfilesByGroup(store_, meta_store_, group);
     std::ostringstream out;
@@ -1249,10 +1527,14 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/profiles/drift") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/profiles/drift") {
     auto report = AnalyzeProfileDrift(store_.ListProfiles(), LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", ProfileDriftReportToJson(report));
-  } else if (method == "GET" && path == "/api/v1/profiles/diff") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/profiles/diff") {
     std::string id_a = ExtractQueryParam(query_str, "a");
     std::string id_b = ExtractQueryParam(query_str, "b");
     if (id_a.empty() || id_b.empty()) {
@@ -1277,7 +1559,9 @@ void HttpServer::HandleClient(int fd) {
         SendHttpJson(fd, 200, "OK", out.str());
       }
     }
-  } else if (method == "GET" && path == "/api/v1/engines/summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/engines/summary") {
     auto sum = SummarizeEngines(store_);
     std::ostringstream out;
     out << "{\"total_registered\":" << sum.total_registered
@@ -1292,7 +1576,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "}}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/profiles/collision-audit") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/profiles/collision-audit") {
     auto rep = AuditProfileCollisions(store_);
     std::ostringstream out;
     out << "{\"total_profiles\":" << rep.total_profiles
@@ -1306,7 +1592,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 13 &&
              path.substr(path.size() - 13) == "/policy-check") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1333,7 +1621,9 @@ void HttpServer::HandleClient(int fd) {
       out << "]}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "GET" && path == "/api/v1/profiles") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/profiles") {
     auto list = FilterProfiles(store_.ListProfiles(), ExtractQueryParam(query_str, "search"), ExtractQueryParam(query_str, "engine"));
     std::ostringstream out;
     out << "{\"count\":" << list.size() << ",\"profiles\":[";
@@ -1347,7 +1637,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path == "/api/v1/profiles/export-encrypted") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/profiles/export-encrypted") {
     std::string pw = ExtractJsonString(body, "passphrase");
     auto res = ExportEncryptedProfiles(store_, pw);
     if (!res.ok) {
@@ -1362,7 +1654,9 @@ void HttpServer::HandleClient(int fd) {
           << "\"ciphertext_hex\":\"" << res.envelope.ciphertext_hex << "\"}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "POST" && path == "/api/v1/profiles/import-encrypted") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/profiles/import-encrypted") {
     EncryptedEnvelope env;
     env.salt_hex = ExtractJsonString(body, "salt_hex");
     env.iv_hex = ExtractJsonString(body, "iv_hex");
@@ -1377,7 +1671,9 @@ void HttpServer::HandleClient(int fd) {
       out << "{\"imported\":true,\"imported_count\":" << res.imported_count << "}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "POST" && path == "/api/v1/profiles") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/profiles") {
     std::string name = ExtractJsonString(body, "name");
     std::string anchor = ExtractJsonString(body, "anchor_id");
     std::string flavor = ExtractJsonString(body, "engine_flavor");
@@ -1390,7 +1686,9 @@ void HttpServer::HandleClient(int fd) {
         << "\",\"engine_flavor\":\"" << JsonEscape(rec.engine_flavor)
         << "\",\"created_at\":\"" << JsonEscape(rec.created_at) << "\"}";
     SendHttpJson(fd, 201, "Created", out.str());
-  } else if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 10 &&
              path.substr(path.size() - 10) == "/snapshots") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1414,7 +1712,9 @@ void HttpServer::HandleClient(int fd) {
         SendHttpJson(fd, 201, "Created", out.str());
       }
     }
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 10 &&
              path.substr(path.size() - 10) == "/snapshots") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1431,7 +1731,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.find("/snapshots/") != std::string::npos) {
     auto pos = path.find("/snapshots/");
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1449,7 +1751,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"verified\":" << (snapshots_.VerifySnapshot(pid, found->snapshot_id) ? "true" : "false") << "}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 7 &&
              path.substr(path.size() - 7) == "/launch") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1477,7 +1781,9 @@ void HttpServer::HandleClient(int fd) {
         SendHttpJson(fd, 200, "OK", out.str());
       }
     }
-  } else if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 5 &&
              path.substr(path.size() - 5) == "/stop") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1488,7 +1794,9 @@ void HttpServer::HandleClient(int fd) {
     } else {
       SendHttpJson(fd, 200, "OK", "{\"stopped\":true,\"profile_id\":\"" + JsonEscape(pid) + "\"}");
     }
-  } else if (method == "DELETE" && path.rfind("/api/v1/profiles/", 0) == 0) {
+    return;
+  }
+  if (method == "DELETE" && path.rfind("/api/v1/profiles/", 0) == 0) {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"));
     launcher_.StopProfile(pid);
     relays_.StopRelay(pid);
@@ -1497,7 +1805,9 @@ void HttpServer::HandleClient(int fd) {
     } else {
       SendHttpJson(fd, 404, "Not Found", "{\"error\":\"Profile not found\"}");
     }
-  } else if (method == "GET" && path == "/api/v1/processes") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/processes") {
     auto procs = launcher_.ListRunning();
     std::ostringstream out;
     out << "{\"count\":" << procs.size() << ",\"processes\":[";
@@ -1509,7 +1819,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path == "/api/v1/proxies/bulk-parse") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/proxies/bulk-parse") {
     std::string raw_txt = ExtractJsonString(body, "raw");
     auto res = ParseBulkProxyList(raw_txt);
     std::ostringstream out;
@@ -1525,7 +1837,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/engines/verify-all") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/engines/verify-all") {
     auto sum = VerifyAllRegisteredEngines(store_);
     std::ostringstream out;
     out << "{\"total\":" << sum.total
@@ -1538,7 +1852,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path == "/api/v1/proxies/probe") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/proxies/probe") {
     std::string phost = ExtractJsonString(body, "host");
     uint16_t pport = ExtractJsonUint16(body, "port");
     auto res = ProbeTcpEndpoint(phost, pport, 2000);
@@ -1547,7 +1863,9 @@ void HttpServer::HandleClient(int fd) {
         << ",\"latency_ms\":" << res.latency_ms
         << ",\"error\":\"" << JsonEscape(res.error) << "\"}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path == "/api/v1/proxies/start") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/proxies/start") {
     ProxyRelayConfig cfg;
     cfg.profile_id = ExtractJsonString(body, "profile_id");
     cfg.upstream_scheme = ToLower(ExtractJsonString(body, "upstream_scheme"));
@@ -1567,17 +1885,23 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"authenticated\":" << (info->authenticated ? "true" : "false") << "}";
       SendHttpJson(fd, 201, "Created", out.str());
     }
-  } else if (method == "POST" && path == "/api/v1/proxies/stop") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/proxies/stop") {
     std::string pid = ExtractJsonString(body, "profile_id");
     if (relays_.StopRelay(pid)) {
       SendHttpJson(fd, 200, "OK", "{\"stopped\":true,\"profile_id\":\"" + JsonEscape(pid) + "\"}");
     } else {
       SendHttpJson(fd, 404, "Not Found", "{\"error\":\"Proxy relay not found\"}");
     }
-  } else if (method == "GET" && path == "/api/v1/proxies/health") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/proxies/health") {
     auto rep = EvaluateRelayHealth(relays_.ListRelays(), store_.ListProfiles());
     SendHttpJson(fd, 200, "OK", RelayHealthToJson(rep));
-  } else if (method == "GET" && path == "/api/v1/proxies/rotation-plan") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/proxies/rotation-plan") {
     std::size_t threshold = 2;
     std::string th_str = ExtractQueryParam(query_str, "threshold");
     if (!th_str.empty()) {
@@ -1589,7 +1913,9 @@ void HttpServer::HandleClient(int fd) {
     }
     auto plan = BuildProxyRotationPlan(store_.ListProfiles(), relays_.ListRelays(), threshold);
     SendHttpJson(fd, 200, "OK", ProxyRotationPlanToJson(plan));
-  } else if (method == "GET" && path == "/api/v1/proxies/summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/proxies/summary") {
     auto sum = SummarizeRelays(relays_);
     std::ostringstream out;
     out << "{\"total_active\":" << sum.total_active
@@ -1602,7 +1928,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path == "/api/v1/proxies") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/proxies") {
     auto list = relays_.ListRelays();
     std::ostringstream out;
     out << "{\"count\":" << list.size() << ",\"relays\":[";
@@ -1616,7 +1944,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path == "/api/v1/captures/import") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/captures/import") {
     std::string cid = ExtractJsonString(body, "capture_id");
     std::string osf = ExtractJsonString(body, "os_family");
     std::string gpu = ExtractJsonString(body, "gpu_renderer");
@@ -1633,7 +1963,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"sha256\":\"" << JsonEscape(res.record.sha256) << "\"}";
       SendHttpJson(fd, 201, "Created", out.str());
     }
-  } else if (method == "GET" && path == "/api/v1/captures") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/captures") {
     std::string os_filter = ExtractQueryParam(query_str, "os");
     auto list = os_filter.empty() ? captures_.ListCaptures()
                                   : FilterCapturesByOs(captures_, os_filter);
@@ -1648,7 +1980,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path.rfind("/api/v1/captures/", 0) == 0) {
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/captures/", 0) == 0) {
     std::string cid = path.substr(std::strlen("/api/v1/captures/"));
     auto found = FindCaptureById(captures_, cid);
     if (!found) {
@@ -1664,7 +1998,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"sha256\":\"" << JsonEscape(found->sha256) << "\"}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "POST" && path == "/api/v1/engines/register") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/engines/register") {
     std::string eng = ExtractJsonString(body, "engine");
     std::string ver = ExtractJsonString(body, "version");
     std::string bin = ExtractJsonString(body, "binary_path");
@@ -1683,7 +2019,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"integrity_valid\":" << (valid ? "true" : "false") << "}";
       SendHttpJson(fd, 201, "Created", out.str());
     }
-  } else if (method == "GET" && path == "/api/v1/engines/status") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/engines/status") {
     auto engs = store_.ListEngines();
     std::ostringstream out;
     out << "{\"stock_chrome_faking\":false,\"installed_count\":" << engs.size() << ",\"engines\":[";
@@ -1698,7 +2036,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 6 &&
              path.substr(path.size() - 6) == "/clone") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1717,7 +2057,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"created_at\":\"" << JsonEscape(cloned->created_at) << "\"}";
       SendHttpJson(fd, 201, "Created", out.str());
     }
-  } else if (method == "GET" && path == "/api/v1/anchors") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/anchors") {
     auto anchors = FilterAnchorsByOs(LoadBuiltinAnchors("tools/capture/samples"), ExtractQueryParam(query_str, "os"));
     std::ostringstream out;
     out << "{\"count\":" << anchors.size() << ",\"anchors\":[";
@@ -1730,7 +2072,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path.rfind("/api/v1/anchors/", 0) == 0) {
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/anchors/", 0) == 0) {
     std::string aid = path.substr(std::strlen("/api/v1/anchors/"));
     auto found = FindAnchorById(LoadBuiltinAnchors("tools/capture/samples"), aid);
     if (!found) {
@@ -1743,7 +2087,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"timezone\":\"" << JsonEscape(found->timezone) << "\"}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "GET" && path == "/api/v1/fleet/summary") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/fleet/summary") {
     auto sum = SummarizeFleet(store_, snapshots_, relays_, launcher_);
     std::ostringstream out;
     out << "{\"total_profiles\":" << sum.total_profiles
@@ -1766,7 +2112,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "}}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + std::strlen("/activity") &&
              path.substr(path.size() - std::strlen("/activity")) == "/activity") {
     std::string pid = path.substr(
@@ -1788,7 +2136,9 @@ void HttpServer::HandleClient(int fd) {
       auto rep = BuildProfileActivityReport(*prof, ledger_, lim);
       SendHttpJson(fd, 200, "OK", ProfileActivityToJson(rep));
     }
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + std::strlen("/health-score") &&
              path.substr(path.size() - std::strlen("/health-score")) == "/health-score") {
     std::string pid = path.substr(
@@ -1812,7 +2162,9 @@ void HttpServer::HandleClient(int fd) {
                                            eng_reg);
       SendHttpJson(fd, 200, "OK", ProfileHealthScoreToJson(rep));
     }
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + std::strlen("/export-plan") &&
              path.substr(path.size() - std::strlen("/export-plan")) == "/export-plan") {
     std::string pid = path.substr(
@@ -1844,7 +2196,9 @@ void HttpServer::HandleClient(int fd) {
                                          tags, has_relay, inc_snaps);
       SendHttpJson(fd, 200, "OK", ProfileExportPlanToJson(plan));
     }
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + std::strlen("/clone-plan") &&
              path.substr(path.size() - std::strlen("/clone-plan")) == "/clone-plan") {
     std::string pid = path.substr(
@@ -1867,7 +2221,9 @@ void HttpServer::HandleClient(int fd) {
                                         LoadBuiltinAnchors("tools/capture/samples"), cnt);
       SendHttpJson(fd, 200, "OK", ProfileClonePlanToJson(plan));
     }
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 10 &&
              path.substr(path.size() - 10) == "/preflight") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1889,7 +2245,9 @@ void HttpServer::HandleClient(int fd) {
                                     eng_reg);
       SendHttpJson(fd, 200, "OK", LaunchPreflightToJson(rep));
     }
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 9 &&
              path.substr(path.size() - 9) == "/validate") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1915,7 +2273,9 @@ void HttpServer::HandleClient(int fd) {
       out << "]}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 7 &&
              path.substr(path.size() - 7) == "/bundle") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1931,7 +2291,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"bundle\":" << b.json_payload << "}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "GET" && path == "/api/v1/diagnostics") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/diagnostics") {
     auto rep = RunDaemonDiagnostics(store_, ledger_, prism_engine_module_count());
     std::ostringstream out;
     out << "{\"overall_ok\":" << (rep.overall_ok ? "true" : "false")
@@ -1941,7 +2303,9 @@ void HttpServer::HandleClient(int fd) {
         << ",\"audit_chain_valid\":" << (rep.audit_chain_valid ? "true" : "false")
         << ",\"platform\":\"" << JsonEscape(rep.platform) << "\"}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "POST" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 5 &&
              path.substr(path.size() - 5) == "/meta") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1959,7 +2323,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"notes\":\"" << JsonEscape(m.notes) << "\"}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
+    return;
+  }
+  if (method == "GET" && path.rfind("/api/v1/profiles/", 0) == 0 &&
              path.size() > std::strlen("/api/v1/profiles/") + 5 &&
              path.substr(path.size() - 5) == "/meta") {
     std::string pid = path.substr(std::strlen("/api/v1/profiles/"),
@@ -1975,7 +2341,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"notes\":\"" << JsonEscape(m->notes) << "\"}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "GET" && path == "/api/v1/stats") {
+    return;
+  }
+  if (method == "GET" && path == "/api/v1/stats") {
     auto st = ComputeDaemonStats(store_, relays_, launcher_, captures_, ledger_);
     std::ostringstream out;
     out << "{\"profiles_total\":" << st.profiles_total
@@ -1987,7 +2355,9 @@ void HttpServer::HandleClient(int fd) {
         << ",\"stored_captures\":" << st.stored_captures
         << ",\"audit_chain_valid\":" << (st.audit_chain_valid ? "true" : "false") << "}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path == "/api/v1/vault/parse-cookies") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/vault/parse-cookies") {
     std::string raw_txt = ExtractJsonString(body, "netscape_text");
     auto res = ParseNetscapeCookies(raw_txt);
     std::ostringstream out;
@@ -2005,7 +2375,9 @@ void HttpServer::HandleClient(int fd) {
     }
     out << "]}";
     SendHttpJson(fd, 200, "OK", out.str());
-  } else if (method == "POST" && path == "/api/v1/vault/totp") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/vault/totp") {
     std::string secret = ExtractJsonString(body, "secret");
     auto res = GenerateTotpRfc6238(secret);
     if (!res.ok) {
@@ -2016,7 +2388,9 @@ void HttpServer::HandleClient(int fd) {
           << "\",\"remaining_seconds\":" << res.remaining_seconds << "}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "POST" && path == "/api/v1/vault/encrypt") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/vault/encrypt") {
     std::string pt = ExtractJsonString(body, "plaintext");
     std::string pw = ExtractJsonString(body, "passphrase");
     auto env = EncryptAes256Gcm(pt, pw);
@@ -2031,7 +2405,9 @@ void HttpServer::HandleClient(int fd) {
           << "\"ciphertext_hex\":\"" << env->ciphertext_hex << "\"}";
       SendHttpJson(fd, 200, "OK", out.str());
     }
-  } else if (method == "POST" && path == "/api/v1/vault/decrypt") {
+    return;
+  }
+  if (method == "POST" && path == "/api/v1/vault/decrypt") {
     EncryptedEnvelope env;
     env.salt_hex = ExtractJsonString(body, "salt_hex");
     env.iv_hex = ExtractJsonString(body, "iv_hex");
@@ -2045,11 +2421,10 @@ void HttpServer::HandleClient(int fd) {
     } else {
       SendHttpJson(fd, 200, "OK", "{\"plaintext\":\"" + JsonEscape(*pt) + "\"}");
     }
-  } else {
-    SendHttpJson(fd, 404, "Not Found", "{\"error\":\"Endpoint not found\"}");
+    return;
   }
+  SendHttpJson(fd, 404, "Not Found", "{\"error\":\"Endpoint not found\"}");
 
-  prismd::platform::CloseSocket(fd);
 }
 
 }  // namespace prismd

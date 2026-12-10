@@ -104,7 +104,6 @@ struct DoubleDouble {
 }
 
 constexpr double kPi = FromBits(0x400921fb54442d18ULL);
-constexpr double kPiLo = FromBits(0x3ca1a62633145c07ULL);
 constexpr double kPiOver2 = FromBits(0x3ff921fb54442d18ULL);
 constexpr double kPiOver2Lo = FromBits(0x3c91a62633145c07ULL);
 constexpr double kPiOver4 = FromBits(0x3fe921fb54442d18ULL);
