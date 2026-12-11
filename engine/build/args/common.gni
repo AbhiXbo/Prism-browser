@@ -1,5 +1,5 @@
 # Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
-# Common GN build args for Prism Chromium M144-M159 (Zero JS Injection, 35 C++20 Modules)
+# Common GN build args for Prism Chromium M159 (Zero JS Injection, 35 C++20 Modules)
 
 is_debug = false
 is_official_build = true

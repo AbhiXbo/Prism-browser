@@ -301,7 +301,11 @@ jobs:
           cd "${WORK_ROOT}/src"
           git fetch --depth=1 origin "${{ needs.preflight-policy-check.outputs.chromium_ref }}"
           git checkout --detach FETCH_HEAD
-          gclient sync --no-history --with_branch_heads --with_tags --force
+          # Pin the gclient solution to the same tag; without this, gclient can
+          # move the checkout back to the branch tip and the 5-patch series
+          # (generated against 159.0.8131.1) would no longer apply.
+          gclient sync --no-history --with_branch_heads --with_tags --force \
+            --revision "src@${{ needs.preflight-policy-check.outputs.chromium_ref }}"
 
       - name: Run build_prism_chromium.py (${{ matrix.target }}, ${{ needs.preflight-policy-check.outputs.build_mode }})
         if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target

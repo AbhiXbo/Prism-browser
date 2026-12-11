@@ -2,6 +2,16 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Prism Browser v0.1.0-alpha.88 — Standalone 35-Module C++20 Engine Overlay (Chromium M159)
 
+# Declared here so `gn gen` accepts the Prism args inlined from
+# engine/build/args/common.gni into out/<dir>/args.gn.
+declare_args() {
+  prism_enable_native_profile_loader = true
+  prism_cpp20_module_count = 35
+}
+
+assert(prism_cpp20_module_count == 35,
+       "The Prism overlay requires exactly 35 C++20 modules")
+
 # Chromium already enables C++20 and its own strict warning set. The overlay
 # must not inject -Werror here: warnings-as-errors is controlled by the
 # `treat_warnings_as_errors` build arg, and the module sources are verified
