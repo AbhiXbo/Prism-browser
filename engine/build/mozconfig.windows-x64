@@ -10,7 +10,6 @@ ac_add_options --disable-tests
 ac_add_options --disable-crashreporter
 ac_add_options --disable-updater
 ac_add_options --disable-maintenance-service
-ac_add_options --disable-telemetry
 ac_add_options --disable-eme
 ac_add_options --without-wasm-sandboxed-libraries
 ac_add_options --with-branding=browser/branding/unofficial
