@@ -17,7 +17,14 @@ permissions:
 
 env:
   PRISM_VERSION: '0.1.0-alpha.88'
-  FLUTTER_VERSION: '3.27.0'
+  # Must match the SDK that generated the tracked app/ platform scaffolds:
+  # Flutter 3.27 emits Groovy android/{settings,build}.gradle and a flat
+  # linux/ runner, while this repo tracks the Kotlin-DSL android project and
+  # modern linux/runner + macos-26-era iOS projects. A mismatched `flutter
+  # create .` makes Gradle ignore settings.gradle.kts ("Both settings.gradle
+  # and settings.gradle.kts exist"), which drops the androidx.webkit dependency
+  # and breaks the Kotlin build. Keep this aligned with the generated scaffolds.
+  FLUTTER_VERSION: '3.44.0'
 
 jobs:
   cpp20-engine-and-e2e:

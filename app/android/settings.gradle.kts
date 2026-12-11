@@ -1,9 +1,9 @@
-import java.io.File
-import java.util.Properties
-
 pluginManagement {
     val flutterSdkPath = run {
-        val properties = Properties()
+        // Fully qualified on purpose: the Gradle Kotlin DSL settings script
+        // compiler resolves `Properties` from its implicit import scope, so a
+        // bare `Properties()` fails with "Unresolved reference 'Properties'".
+        val properties = java.util.Properties()
         val localPropertiesFile = file("local.properties")
         require(localPropertiesFile.exists()) {
             "local.properties not found at ${localPropertiesFile.absolutePath}"
