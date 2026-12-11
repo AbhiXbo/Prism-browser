@@ -73,6 +73,61 @@ bool IsValidProfilePath(std::string_view path) noexcept {
   return has_non_space;
 }
 
+bool HasBalancedJsonObject(std::string_view json) noexcept {
+  std::size_t first = 0;
+  while (first < json.size() &&
+         std::isspace(static_cast<unsigned char>(json[first])) != 0) {
+    ++first;
+  }
+  if (first >= json.size() || json[first] != '{') {
+    return false;
+  }
+  std::size_t last = json.size();
+  while (last > first &&
+         std::isspace(static_cast<unsigned char>(json[last - 1U])) != 0) {
+    --last;
+  }
+  if (last <= first || json[last - 1U] != '}') {
+    return false;
+  }
+
+  int brace_depth = 0;
+  int bracket_depth = 0;
+  bool in_string = false;
+  bool escaped = false;
+  for (std::size_t i = first; i < last; ++i) {
+    const char ch = json[i];
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    if (ch == '"') {
+      in_string = true;
+    } else if (ch == '{') {
+      ++brace_depth;
+    } else if (ch == '}') {
+      --brace_depth;
+      if (brace_depth < 0) {
+        return false;
+      }
+    } else if (ch == '[') {
+      ++bracket_depth;
+    } else if (ch == ']') {
+      --bracket_depth;
+      if (bracket_depth < 0) {
+        return false;
+      }
+    }
+  }
+  return !in_string && !escaped && brace_depth == 0 && bracket_depth == 0;
+}
+
 std::optional<std::size_t> FindJsonKeyValueStart(std::string_view json,
                                                  std::string_view key) {
   const std::string needle = "\"" + std::string(key) + "\"";
@@ -175,6 +230,61 @@ std::optional<std::uint64_t> ExtractJsonUint64(std::string_view json,
   return val;
 }
 
+std::optional<bool> ExtractJsonBool(std::string_view json,
+                                    std::string_view key) {
+  auto start_opt = FindJsonKeyValueStart(json, key);
+  if (!start_opt) {
+    return std::nullopt;
+  }
+  const std::string_view rest = json.substr(*start_opt);
+  if (rest.starts_with("true")) {
+    return true;
+  }
+  if (rest.starts_with("false")) {
+    return false;
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string_view> ExtractJsonObjectSlice(std::string_view json,
+                                                       std::string_view key) {
+  auto start_opt = FindJsonKeyValueStart(json, key);
+  if (!start_opt) {
+    return std::nullopt;
+  }
+  const std::size_t start = *start_opt;
+  if (start >= json.size() || json[start] != '{') {
+    return std::nullopt;
+  }
+  int depth = 0;
+  bool in_string = false;
+  bool escaped = false;
+  for (std::size_t i = start; i < json.size(); ++i) {
+    const char ch = json[i];
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    if (ch == '"') {
+      in_string = true;
+    } else if (ch == '{') {
+      ++depth;
+    } else if (ch == '}') {
+      --depth;
+      if (depth == 0) {
+        return json.substr(start, i - start + 1U);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 std::optional<std::string> PrismProfileLoader::ResolveProfilePath(
@@ -272,8 +382,8 @@ ProfileLoadResult PrismProfileLoader::ParseJson(std::string_view json_text,
     res.error_message = "profile JSON empty or exceeds size limit";
     return res;
   }
-  if (json_text.find('{') == std::string_view::npos) {
-    res.error_message = "invalid JSON object";
+  if (!HasBalancedJsonObject(json_text)) {
+    res.error_message = "invalid or truncated JSON object";
     return res;
   }
 
@@ -361,6 +471,29 @@ ProfileLoadResult PrismProfileLoader::ParseJson(std::string_view json_text,
     prof->rects_seed = *v;
   } else if (auto v2 = ExtractJsonUint64(json_text, "client_rects_seed")) {
     prof->rects_seed = *v2;
+  }
+
+  if (auto socks_obj = ExtractJsonObjectSlice(json_text, "socks5_auth")) {
+    if (auto enabled = ExtractJsonBool(*socks_obj, "enabled")) {
+      prof->socks5_auth.enabled = *enabled;
+    }
+    if (auto host = ExtractJsonString(*socks_obj, "host")) {
+      prof->socks5_auth.host = *host;
+    }
+    if (auto port = ExtractJsonUint64(*socks_obj, "port")) {
+      if (*port >= 1ULL && *port <= 65535ULL) {
+        prof->socks5_auth.port = static_cast<std::uint16_t>(*port);
+      }
+    }
+    if (auto user = ExtractJsonString(*socks_obj, "username")) {
+      prof->socks5_auth.username = *user;
+    }
+    if (auto pass = ExtractJsonString(*socks_obj, "password")) {
+      prof->socks5_auth.password = *pass;
+    }
+    if (auto remote_dns = ExtractJsonBool(*socks_obj, "remote_dns")) {
+      prof->socks5_auth.remote_dns = *remote_dns;
+    }
   }
 
   res.ok = true;

@@ -1,27 +1,27 @@
 # Prism Browser (`v0.1.0-alpha.90`)
 
-**Official Repository:** [https://github.com/riseofjambudvipa/Prism-browser](https://github.com/riseofjambudvipa/Prism-browser)
+**Repository:** [https://github.com/AbhiXbo/Prism-browser](https://github.com/AbhiXbo/Prism-browser)
 
 Clean-room, open-source (**MIT OR Apache-2.0**) Anti-Detect Browser built on a permanently locked **2-Layer Native C++20 + Flutter Architecture**, with **zero JavaScript fingerprint injection**, **zero Python end-user runtime**, and **zero `app/web/` target**.
 
-> **Agent & Contributor Contract:** See [`AGENTS.md`](./AGENTS.md) (and [`GEMINI.md`](./GEMINI.md) for Gemini agents) and [`CHANGELOG.md`](./CHANGELOG.md) for `v0.1.0-alpha.90` release history and verified metrics.
+> **Agent & Contributor Contract:** See [`AGENTS.md`](./AGENTS.md), [`docs/ROADMAP.md`](./docs/ROADMAP.md), [`docs/INDEX.md`](./docs/INDEX.md), and [`CHANGELOG.md`](./CHANGELOG.md).
 
 ## Architecture
 
 1. **Layer 1 — Native Anti-Detect Browser Engine (`engine/`) — C++20**
-   - **35 Standalone C++20 Modules** (`engine/src_overlay/prism/`, **23,785 lines**), compiled with `-std=c++20 -Wall -Wextra -Wpedantic -Werror -O2`, verified with expanded adversarial stress and memory/latency tests.
-   - **8 Applyable Native C++ Unified-Diff Patches (Verified)**: **5 Chromium M159** (`engine/chromium_patches/`) + **3 Gecko 159** (`engine/gecko_patches/`), generated from exact upstream anchors and applied in CI to the pinned revisions (`Chromium 159.0.8131.1`, `Firefox FIREFOX_159_0_RELEASE`) by `tools/verify_engine_patch_apply.py`. The historical **1,665** patch files (`835` Chromium + `830` Gecko, `0001`-`0835` / `0001`-`0830`) are preserved as non-applyable design specifications under each `design/` directory; they never matched upstream line numbers and are not part of the build.
-   - **Compiled C-ABI Shared Library** (`engine/ffi/libprism_engine.so` / `.dylib` / `.dll`) exporting **64 `prism_*` C-ABI symbols** (including Waves 33–34 `prism_webgpu_clamp_vertex_buffer_array_stride`, `prism_quic_bucket_path_challenge_padding_bytes`, `prism_webgl2_clamp_max_uniform_block_size_bytes`, and `prism_wasm_clamp_multi_memory_count`) consumed directly by Flutter (`dart:ffi`) and `prismd`.
+   - **35 Standalone C++20 Modules** (`engine/src_overlay/prism/`, **25,021 lines**), compiled with `-std=c++20 -Wall -Wextra -Wpedantic -Werror -O2`, verified with adversarial stress, memory/latency, profile-launch zero-leak, and extended C-ABI test suites (`engine/tests/`).
+   - **8 Verified Upstream Native C++ Unified-Diff Patches**: **5 Chromium M159** (`engine/chromium_patches/`, pinned to `159.0.8131.1`) + **3 Gecko 159** (`engine/gecko_patches/`, pinned to `FIREFOX_159_0_RELEASE`), applied and verified in CI by `tools/verify_engine_patch_apply.py`.
+   - **Compiled C-ABI Shared Library** (`engine/ffi/libprism_engine.so` / `.dylib` / `.dll`) exporting **64 `prism_*` C-ABI symbols** consumed directly by Flutter (`dart:ffi`) and `prismd`.
    - **Real Engine Targets**: Desktop (Windows x64, Linux x64, macOS arm64) and Android (custom Chromium/GeckoView).
 
 2. **Layer 2A — Standalone Native Local Daemon (`daemon/prismd`) — C++20**
-   - Single compiled C++20 binary (**177** native C++20 components across **352** source files / **40,170** lines, **136** standalone C++20 daemon unit test suites `test_prismd_*.cc`) linking directly against `engine/src_overlay/prism/` and OpenSSL `libcrypto` (PBKDF2-HMAC-SHA256 + AES-256-GCM), with **zero Python runtime dependency** for end users.
+   - Single compiled C++20 binary (**177** native C++20 components across **352** source files / **41,101** lines, organized into **8 subsystems**: `core/`, `vault/`, `profiles/`, `snapshots/`, `network/`, `anchors/`, `audit/`, `privacy/`) linking directly against `engine/src_overlay/prism/` and OpenSSL `libcrypto` (PBKDF2-HMAC-SHA256 + AES-256-GCM), with **zero Python runtime dependency** for end users.
    - Strict `127.0.0.1` loopback HTTP/1.1 Control Plane (`/api/v1/*`) with anti-DNS-rebinding `Host` validation and anti-CSRF `Sec-Fetch-Site` enforcement.
-   - Includes crash-safe atomic `fsync` + `rename` profile storage, hardened `proxy_relay`, `process_launcher`, `audit_ledger`, and `rate_limiter`, local HTTP/SOCKS5 auth proxy relay, SHA-256 `EngineRegistry` (refuses to fake anti-detect on stock browsers), E2EE vault/sync, signed snapshots, launch policy engine, fleet collision auditor, RFC 6238 TOTP, isolated profile cloning, Netscape cookie parser, live runtime stats, and **63** loopback privacy endpoints including `GET /api/v1/privacy/webgl2-uniform-block-guard` and `GET /api/v1/privacy/wasm-multi-memory-fpi-audit`.
+   - Includes crash-safe atomic `fsync` + `rename` profile storage, hardened `proxy_relay`, `process_launcher`, `audit_ledger`, and `rate_limiter`, local HTTP/SOCKS5 auth proxy relay, SHA-256 `EngineRegistry` (refuses to fake anti-detect on stock browsers), E2EE vault/sync, signed snapshots, launch policy engine, fleet collision auditor, RFC 6238 TOTP, isolated profile cloning, Netscape cookie parser, live runtime stats, and **63** loopback privacy audit endpoints.
 
 3. **Layer 2B — Cross-Platform Profile Manager (`app/`) — Flutter (Dart)**
-   - **Desktop**: Windows, Linux, and macOS (`dart:ffi` → `libprism_engine` with all **64** C-ABI symbols synced in `prism_engine_ffi.dart`, `prism_native_bridge.dart`, and `NativeEngineScreen` + loopback HTTP → `prismd`, **25** Dart files across **14** screens).
-   - **Mobile**: Android Kotlin (`PrismVpnBridge` + custom container launcher) and **iOS Swift Companion** (`PrismDaemonCompanionClient` profile and vault companion; strictly respects Apple WebKit platform rules and never claims patched Chromium/Gecko on iOS), synced to `v0.1.0-alpha.90` with full companion contract parity across Desktop, Android, and iOS.
+   - **Desktop**: Windows, Linux, and macOS (`dart:ffi` → `libprism_engine` with all **64** C-ABI symbols synced in `prism_engine_ffi.dart`, `prism_native_bridge.dart`, and `NativeEngineScreen` + loopback HTTP → `prismd`, **25** Dart files across **14** screens), verified with automated `1440×900` desktop & `420×860` mobile golden UI screenshot tests (`app/test/golden_screenshots_test.dart`).
+   - **Mobile**: Android Kotlin (`PrismVpnBridge` + custom container launcher) and **iOS Swift Companion** (`PrismDaemonCompanionClient` profile and vault companion; strictly respects Apple WebKit platform rules and never claims patched Chromium/Gecko on iOS), verified live against all **149** companion endpoints.
    - **Zero `app/web/`**: No browser-in-a-tab web target.
 
 4. **Real-Device Corpus & Dev/CI Tooling (`corpus/` + `tools/`)**
@@ -42,13 +42,13 @@ Prerequisites for building from source: a C++20 compiler (`g++` or `clang++`), O
 
 ```bash
 # 1. Build the native C++20 C-ABI shared library (35 modules, 64 exported prism_* symbols)
-make -C engine/ffi all
+make -j2 engine
 
 # 2. Build the standalone C++20 daemon (`daemon/prismd`) and run its native self-test
-make -C daemon test
+make -j2 daemon && ./daemon/prismd --self-test
 
-# 3. Run the Dev/CI verification and live E2E test suite
-python3 -m unittest discover -s tools/tests
+# 3. Run C++20 engine tests and Dev/CI verification gates
+make -C engine/tests test && make -C engine/tests test-extended && make check
 ```
 
 To run the local Control Plane daemon manually:
@@ -88,19 +88,23 @@ prism-browser/
 ├── CHANGELOG.md        # Honest SemVer changelog
 ├── SECURITY.md         # Security disclosure policy
 ├── CONTRIBUTING.md     # Contribution guidelines
-├── engine/             # 35 C++20 modules (23,785 lines), 8 verified applyable patches (835+830 design specs archived), 64-symbol C-ABI library
-├── daemon/             # Standalone C++20 `prismd` (177 components, 136 C++20 unit suites), Proxy Relay, Vault & Sync
-├── app/                # Flutter Desktop (25 Dart files, 14 screens, 0 app/web/) + Mobile (Android Kotlin / iOS Swift Companion)
+├── engine/             # 35 C++20 modules, 8 verified upstream patches, 64-symbol C-ABI library & tests
+├── daemon/             # Standalone C++20 `prismd` organized into 8 subsystems (core, vault, profiles,
+│                       # snapshots, network, anchors, audit, privacy) + native unit tests
+├── app/                # Flutter Desktop (25 Dart files, 14 screens, golden tests, 0 app/web/)
+│                       # + Mobile (Android Kotlin / iOS Swift Companion)
 ├── corpus/             # 44 OS-coherent hardware anchors + corpus validator
-├── tools/              # Dev/CI scripts, 410 real-device captures, audits & unittest suite
+├── tools/              # Dev/CI scripts, 410 real-device captures, audits & E2E test suites
 ├── .github/workflows/  # CI workflows for C++20 engine, prismd, Flutter & engine builds
-└── docs/               # Architecture, build guides, API reference, release notes, mobile & security docs
+└── docs/               # Architecture, roadmap, API reference, build guides, research/ & releases/
 ```
 
 ## Documentation
 
+- [`docs/INDEX.md`](./docs/INDEX.md) — Complete documentation index
+- [`docs/ROADMAP.md`](./docs/ROADMAP.md) — Engineering milestones (M1–M4), honest testing gap matrix & release policy
 - [`CHANGELOG.md`](./CHANGELOG.md) — Verified `v0.1.0-alpha.90` release history and metrics
-- [`docs/ENGINE_DEEP_RESEARCH_WAVE33.md`](./docs/ENGINE_DEEP_RESEARCH_WAVE33.md) & [`docs/ENGINE_DEEP_RESEARCH_WAVE34.md`](./docs/ENGINE_DEEP_RESEARCH_WAVE34.md) — Waves 33–34 dual-engine deep research notes
+- [`docs/research/README.md`](./docs/research/README.md) — Dual-engine deep research notes (`engine-research-01.md`–`34.md`)
 - [`docs/BUILD_GUIDE.md`](./docs/BUILD_GUIDE.md) & [`docs/CROSS_PLATFORM_BUILD.md`](./docs/CROSS_PLATFORM_BUILD.md) — Engine, `prismd`, and Flutter build instructions
 - [`docs/PRISMD_API_REFERENCE.md`](./docs/PRISMD_API_REFERENCE.md) — Loopback HTTP/1.1 Control Plane API (`/api/v1/*`)
 - [`docs/MOBILE_ARCHITECTURE.md`](./docs/MOBILE_ARCHITECTURE.md) — Android container & iOS Companion architecture

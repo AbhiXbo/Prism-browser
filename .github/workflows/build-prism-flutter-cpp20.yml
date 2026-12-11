@@ -55,6 +55,7 @@ jobs:
           python3 -m unittest tools/tests/test_prismd_native_cpp20_e2e.py -v
           python3 -m unittest tools/tests/test_prismd_security_fuzz.py -v
           python3 -m unittest tools/tests/test_mobile_companion_contracts.py -v
+          python3 -m unittest tools/tests/test_prismd_m3_workflow_qa.py -v
 
   flutter-profile-manager:
     name: Build Flutter App (${{ matrix.platform }})
@@ -149,6 +150,19 @@ jobs:
           flutter pub get
           flutter analyze --no-fatal-infos
           ${{ matrix.cmd }}
+      - name: Run Flutter widget tests & capture Milestone M1 UI screenshots (Linux)
+        if: matrix.platform == 'linux'
+        working-directory: app
+        run: |
+          flutter test test/prism_studio_widget_test.dart
+          flutter test --update-goldens test/golden_screenshots_test.dart
+      - name: Upload Flutter UI golden screenshots (Linux)
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-flutter-ui-screenshots
+          path: app/test/goldens/*.png
+          if-no-files-found: error
       - name: Upload Flutter build artifact (${{ matrix.platform }})
         uses: actions/upload-artifact@v4
         with:

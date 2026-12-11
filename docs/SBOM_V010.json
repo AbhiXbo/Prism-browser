@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:98ed9294-3558-5193-92b6-50b12f3601af",
+  "serialNumber": "urn:uuid:cdae3f50-9344-5518-bfaa-55c624fe63d6",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-11T13:48:00Z",
+    "timestamp": "2026-12-11T16:03:31Z",
     "tools": {
       "components": [
         {
@@ -60,11 +60,11 @@
         },
         {
           "name": "prism:total_scanned_files",
-          "value": "3009"
+          "value": "1343"
         },
         {
           "name": "prism:total_scanned_bytes",
-          "value": "26791119"
+          "value": "19189745"
         },
         {
           "name": "prism:key_binaries_present",
@@ -103,21 +103,21 @@
         },
         {
           "name": "prism:file_count",
-          "value": "1781"
+          "value": "113"
         },
         {
           "name": "prism:total_bytes",
-          "value": "9147900"
+          "value": "2499644"
         },
         {
           "name": "prism:extensions",
-          "value": "{\".build\":1,\".cc\":50,\".chromium-builder\":1,\".gn\":4,\".gni\":1,\".h\":36,\".linux-x64\":1,\".macos-arm64\":1,\".md\":2,\".patch\":1673,\".py\":3,\".so\":1,\".txt\":2,\".windows-x64\":1,\"<no_ext>\":4}"
+          "value": "{\".build\":1,\".cc\":51,\".chromium-builder\":1,\".gn\":4,\".gni\":1,\".h\":36,\".linux-x64\":1,\".macos-arm64\":1,\".patch\":8,\".py\":3,\".so\":1,\".txt\":1,\".windows-x64\":1,\"<no_ext>\":3}"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "11aee6fd3ab11ce2ab822ef0a6efaac61c2efe0457d37faa1b8a64ccd32d0134"
+          "content": "a116a7483757c5b914387335d814ede95e845114196d263d336f771c891ddd9b"
         }
       ]
     },
@@ -145,21 +145,21 @@
         },
         {
           "name": "prism:file_count",
-          "value": "496"
+          "value": "493"
         },
         {
           "name": "prism:total_bytes",
-          "value": "9051032"
+          "value": "8080578"
         },
         {
           "name": "prism:extensions",
-          "value": "{\".cc\":312,\".h\":176,\".txt\":1,\"<no_ext>\":7}"
+          "value": "{\".cc\":313,\".h\":176,\".txt\":1,\"<no_ext>\":3}"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "6f1112ff8a6976ff702fdaf99646870dbd80d62a91ae18729b7162295d82f60f"
+          "content": "db821e0445472fc811a46768748289b0eb2a535b431fee44005522d06af26eaf"
         }
       ]
     },
@@ -187,21 +187,21 @@
         },
         {
           "name": "prism:file_count",
-          "value": "166"
+          "value": "167"
         },
         {
           "name": "prism:total_bytes",
-          "value": "2168783"
+          "value": "2173513"
         },
         {
           "name": "prism:extensions",
-          "value": "{\".bat\":1,\".cc\":4,\".cmake\":2,\".cpp\":4,\".dart\":27,\".entitlements\":2,\".h\":9,\".ico\":1,\".jar\":1,\".java\":1,\".json\":3,\".kt\":8,\".kts\":3,\".lock\":1,\".m\":1,\".manifest\":1,\".md\":2,\".pbxproj\":2,\".plist\":7,\".png\":30,\".pro\":1,\".properties\":2,\".rc\":1,\".storyboard\":2,\".swift\":10,\".txt\":5,\".xcconfig\":8,\".xcscheme\":2,\".xcsettings\":2,\".xcworkspacedata\":3,\".xib\":1,\".xml\":8,\".yaml\":2,\".yml\":1,\"<no_ext>\":8}"
+          "value": "{\".bat\":1,\".cc\":4,\".cmake\":2,\".cpp\":4,\".dart\":28,\".entitlements\":2,\".h\":9,\".ico\":1,\".jar\":1,\".java\":1,\".json\":3,\".kt\":8,\".kts\":3,\".lock\":1,\".m\":1,\".manifest\":1,\".md\":2,\".pbxproj\":2,\".plist\":7,\".png\":30,\".pro\":1,\".properties\":2,\".rc\":1,\".storyboard\":2,\".swift\":10,\".txt\":5,\".xcconfig\":8,\".xcscheme\":2,\".xcsettings\":2,\".xcworkspacedata\":3,\".xib\":1,\".xml\":8,\".yaml\":2,\".yml\":1,\"<no_ext>\":8}"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "3759b79f39ac0e712332420d75b3e5a36c516600cba56d4eb25bf01f6acd7e9d"
+          "content": "912f4b471059ea461b4f8dd238887776069cdbec8f88d1bf0698b6f57ccf79a2"
         }
       ]
     },
@@ -229,21 +229,21 @@
         },
         {
           "name": "prism:file_count",
-          "value": "509"
+          "value": "510"
         },
         {
           "name": "prism:total_bytes",
-          "value": "4585213"
+          "value": "4588328"
         },
         {
           "name": "prism:extensions",
-          "value": "{\".json\":411,\".ps1\":1,\".py\":97}"
+          "value": "{\".json\":411,\".ps1\":1,\".py\":98}"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "173b108fd8eff6d08fab36b1192c04d82dc7b771fe198ab7116ddbcaaac985d7"
+          "content": "87431aa26164d184df800b5887bc5fdeeaee096c37f3591ddd34af842e02409f"
         }
       ]
     },
@@ -271,21 +271,21 @@
         },
         {
           "name": "prism:file_count",
-          "value": "57"
+          "value": "60"
         },
         {
           "name": "prism:total_bytes",
-          "value": "1838191"
+          "value": "1847682"
         },
         {
           "name": "prism:extensions",
-          "value": "{\".json\":1,\".md\":56}"
+          "value": "{\".json\":1,\".md\":59}"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "e35bc621e6b76e5cf5533eb848bb64a0db89846efbcf5105634fca2579b4b6ec"
+          "content": "a341b68dc17d114cbef10fb8b4670343d550eb097f5d73f6aca777267a734d5d"
         }
       ]
     },
@@ -312,7 +312,7 @@
         },
         {
           "name": "prism:size_bytes",
-          "value": "3713424"
+          "value": "3709288"
         },
         {
           "name": "prism:executable",
@@ -322,7 +322,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "ab7b2bf62811690865e2383562c0a6e5999ccb7e58067c7cc0330e5edba1b2c2"
+          "content": "54757e1a901f80b32cc448d798770358a76e487f091d41461e1d6201663de6b8"
         }
       ]
     },
@@ -349,7 +349,7 @@
         },
         {
           "name": "prism:size_bytes",
-          "value": "1157416"
+          "value": "1157528"
         },
         {
           "name": "prism:executable",
@@ -359,7 +359,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "dac7fc2671a36940f9fb51e22642e332c899f4e8d656fab0cc68d6d554bc6d78"
+          "content": "fbcd022938ae2c0998bcc16421e60e58e19c8d87a2c2dd746d69af820c5055f3"
         }
       ]
     },

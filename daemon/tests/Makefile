@@ -4,7 +4,7 @@
 
 CXX ?= g++
 CXXFLAGS := -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2 -pthread
-INCLUDES := -I../src
+INCLUDES := -I../src -I../src/core -I../src/vault -I../src/profiles -I../src/snapshots -I../src/network -I../src/anchors -I../src/audit -I../src/privacy
 LDFLAGS := -pthread -lcrypto
 
 UNITS_BIN := test_prismd_units
@@ -113,1057 +113,1057 @@ PROXY_CPU_HARDEN_BIN := test_prismd_proxy_health_and_cpu_summary_hardening
 OS_CAP_HARDEN_BIN := test_prismd_os_dist_and_capture_breakdown_hardening
 HEALTH_VAULT_HARDEN_BIN := test_prismd_health_summary_and_vault_key_hardening
 POLICY_RELAY_HARDEN_BIN := test_prismd_policy_audit_and_relay_latency_hardening
-WAVE20_21_PRIV_BIN := test_prismd_wave20_21_privacy_guards
+TLS_WEBLOCKS_PRIV_BIN := test_prismd_tls_weblocks_privacy_guards
 SNAP_COV_PATCH_HARDEN_BIN := test_prismd_snapshot_cov_and_patch_summary_hardening
 AUDIT_DIGEST_PLAT_HARDEN_BIN := test_prismd_audit_digest_and_platform_matrix_hardening
 FONT_REG_PORT_KEY_HARDEN_BIN := test_prismd_font_registry_and_portable_key_hardening
-WAVE22_23_PRIV_BIN := test_prismd_wave22_23_privacy_guards
+CSS_WEBRTC_PRIV_BIN := test_prismd_css_webrtc_privacy_guards
 RELAY_LAUNCH_LEDGER_LIM_EDGE_BIN := test_prismd_relay_launcher_ledger_limiter_edge_cases
 SVG_TLS_WEBGPU_SUBGRID_BIN := test_prismd_svg_tls_and_webgpu_subgrid_guards
 VAULT_SYNC_CAP_EDGE_BIN := test_prismd_vault_sync_and_capture_edge_cases
-TEST_BINS := $(UNITS_BIN) $(SNAPSHOTS_TOTP_BIN) $(SEARCH_PROBE_BIN) $(BULK_MANIFEST_BIN) $(META_DIAG_BIN) $(ANCHORS_RATELIMIT_BIN) $(BUNDLE_LOOKUP_BIN) $(CAPTURES_AUDIT_BIN) $(SNAPSHOTS_RELAYS_BIN) $(FLEET_VALIDATOR_BIN) $(DIFF_ENGINES_BIN) $(CAPTURES_TAGS_BIN) $(AUDIT_BATCH_BIN) $(MANIFEST_COMPAT_BIN) $(NAMING_RETENTION_BIN) $(RECOMMENDER_CATALOG_BIN) $(READINESS_VERIFY_BIN) $(PROXY_ANCHOR_STATS_BIN) $(QUOTA_AUDIT_EXPORT_BIN) $(DRIFT_ROTATION_BIN) $(STORAGE_PREFLIGHT_BIN) $(HYGIENE_SNAP_DIFF_BIN) $(MATRIX_AUDIT_VERIFY_BIN) $(CLONE_RELAY_HEALTH_BIN) $(EXPORT_TIMELINE_BIN) $(HEALTH_CAP_MATRIX_BIN) $(TAG_MATRIX_COMPLIANCE_BIN) $(CAP_ENG_MATRIX_BIN) $(SNAP_SUM_VAULT_BIN) $(ACTIVITY_ALERTS_BIN) $(INVENTORY_DIVERSITY_BIN) $(SEC_POSTURE_SAFETY_BIN) $(SYS_MAN_PROXY_AUDIT_BIN) $(SCORECARD_OS_SUM_BIN) $(READINESS_AUDIT_STATS_BIN) $(SYNC_STATUS_GPU_SUM_BIN) $(PROXY_PROTO_SNAP_AGE_BIN) $(ENG_DIST_LOCALE_SUM_BIN) $(TAG_SCREEN_SUM_BIN) $(ANCHOR_COV_ACTORS_BIN) $(PROXY_HEALTH_CPU_SUM_BIN) $(OS_DIST_CAP_BRK_BIN) $(HEALTH_SUM_VAULT_KEY_BIN) $(POLICY_AUDIT_RELAY_LAT_BIN) $(SNAP_COV_PATCH_SUM_BIN) $(AUDIT_DIGEST_PLAT_MAT_BIN) $(FONT_REG_PORTABLE_KEY_BIN) $(PARSERS_TOTP_EDGE_BIN) $(RFP_RELAY_DIAG_BIN) $(VAULT_SYNC_EDGE_BIN) $(COOKIE_ISO_VAULT_ROT_BIN) $(RELAY_LAUNCHER_HARDEN_BIN) $(RATE_LEDGER_HARDEN_BIN) $(DNS_SHADER_COH_BIN) $(STORE_SNAP_HARDEN_BIN) $(POLICY_COLLISION_EDGE_BIN) $(STORAGE_TLS_PART_BIN) $(SYNC_TAGS_HARDEN_BIN) $(QUOTA_BUDGET_EDGE_BIN) $(NET_HDR_MEDIA_ISO_BIN) $(BUNDLE_PROXY_HARDEN_BIN) $(CANVAS_ZK_VAULT_BIN) $(BACKUP_COOKIE_HARDEN_BIN) $(PROF_OPS_DIFF_EDGE_BIN) $(AUDIT_Q_SUM_EDGE_BIN) $(WEBRTC_LOCALE_AUDIT_BIN) $(PROBE_SEARCH_HARDEN_BIN) $(ANCHOR_REC_COMPAT_EDGE_BIN) $(WEBCODECS_FPI_NET_BIN) $(TOTP_VAULT_HARDEN_BIN) $(TIMING_CIRCUIT_ISO_BIN) $(ROT_RELAY_HARDEN_BIN) $(AUDIT_EXP_MAN_HARDEN_BIN) $(VAL_QUOTA_HARDEN_BIN) $(CHIPS_KDF_BIN) $(PREFLIGHT_RET_HARDEN_BIN) $(FONT_ECH_ALPS_BIN) $(DRIFT_HYGIENE_HARDEN_BIN) $(SNAP_DIFF_VERIFY_HARDEN_BIN) $(AUDIO_WEBAUTHN_COOKIESTORE_BIN) $(CLONE_EXPORT_HARDEN_BIN) $(RELAY_TIMELINE_HARDEN_BIN) $(WEBGPU_LETTERBOX_SCTP_BIN) $(HEALTH_CAPTURE_HARDEN_BIN) $(TAG_COMPLIANCE_HARDEN_BIN) $(QPACK_BFCACHE_BIN) $(FLEET_CAP_ENG_HARDEN_BIN) $(SNAP_VAULT_HARDEN_BIN) $(ACT_ALERTS_HARDEN_BIN) $(INV_DIV_HARDEN_BIN) $(SEC_MEM_HARDEN_BIN) $(SVCB_HTTP2_GUARDS_BIN) $(REL_MAN_PROXY_HARDEN_BIN) $(SCORECARD_OS_HARDEN_BIN) $(READINESS_TL_HARDEN_BIN) $(SYNC_GPU_HARDEN_BIN) $(PROXY_SNAP_AGE_HARDEN_BIN) $(QUIC_DTLS_GUARDS_BIN) $(ENG_LOC_HARDEN_BIN) $(TAG_SCR_HARDEN_BIN) $(VAULT_ROT_DNS_BIN) $(ANCHOR_COV_ACTORS_HARDEN_BIN) $(PROXY_CPU_HARDEN_BIN) $(OS_CAP_HARDEN_BIN) $(HEALTH_VAULT_HARDEN_BIN) $(POLICY_RELAY_HARDEN_BIN) $(WAVE20_21_PRIV_BIN) $(SNAP_COV_PATCH_HARDEN_BIN) $(AUDIT_DIGEST_PLAT_HARDEN_BIN) $(FONT_REG_PORT_KEY_HARDEN_BIN) $(WAVE22_23_PRIV_BIN) $(RELAY_LAUNCH_LEDGER_LIM_EDGE_BIN) $(SVG_TLS_WEBGPU_SUBGRID_BIN) $(VAULT_SYNC_CAP_EDGE_BIN) $(VAULT_HYGIENE_CIRCUIT_ENTROPY_BIN) $(PROBE_VAL_QUERY_QUOTA_EDGE_BIN) $(CANVAS_TEXT_HTTP3_QPACK_BIN) $(BULK_ROT_PREFLIGHT_VER_EDGE_BIN)
+TEST_BINS := $(UNITS_BIN) $(SNAPSHOTS_TOTP_BIN) $(SEARCH_PROBE_BIN) $(BULK_MANIFEST_BIN) $(META_DIAG_BIN) $(ANCHORS_RATELIMIT_BIN) $(BUNDLE_LOOKUP_BIN) $(CAPTURES_AUDIT_BIN) $(SNAPSHOTS_RELAYS_BIN) $(FLEET_VALIDATOR_BIN) $(DIFF_ENGINES_BIN) $(CAPTURES_TAGS_BIN) $(AUDIT_BATCH_BIN) $(MANIFEST_COMPAT_BIN) $(NAMING_RETENTION_BIN) $(RECOMMENDER_CATALOG_BIN) $(READINESS_VERIFY_BIN) $(PROXY_ANCHOR_STATS_BIN) $(QUOTA_AUDIT_EXPORT_BIN) $(DRIFT_ROTATION_BIN) $(STORAGE_PREFLIGHT_BIN) $(HYGIENE_SNAP_DIFF_BIN) $(MATRIX_AUDIT_VERIFY_BIN) $(CLONE_RELAY_HEALTH_BIN) $(EXPORT_TIMELINE_BIN) $(HEALTH_CAP_MATRIX_BIN) $(TAG_MATRIX_COMPLIANCE_BIN) $(CAP_ENG_MATRIX_BIN) $(SNAP_SUM_VAULT_BIN) $(ACTIVITY_ALERTS_BIN) $(INVENTORY_DIVERSITY_BIN) $(SEC_POSTURE_SAFETY_BIN) $(SYS_MAN_PROXY_AUDIT_BIN) $(SCORECARD_OS_SUM_BIN) $(READINESS_AUDIT_STATS_BIN) $(SYNC_STATUS_GPU_SUM_BIN) $(PROXY_PROTO_SNAP_AGE_BIN) $(ENG_DIST_LOCALE_SUM_BIN) $(TAG_SCREEN_SUM_BIN) $(ANCHOR_COV_ACTORS_BIN) $(PROXY_HEALTH_CPU_SUM_BIN) $(OS_DIST_CAP_BRK_BIN) $(HEALTH_SUM_VAULT_KEY_BIN) $(POLICY_AUDIT_RELAY_LAT_BIN) $(SNAP_COV_PATCH_SUM_BIN) $(AUDIT_DIGEST_PLAT_MAT_BIN) $(FONT_REG_PORTABLE_KEY_BIN) $(PARSERS_TOTP_EDGE_BIN) $(RFP_RELAY_DIAG_BIN) $(VAULT_SYNC_EDGE_BIN) $(COOKIE_ISO_VAULT_ROT_BIN) $(RELAY_LAUNCHER_HARDEN_BIN) $(RATE_LEDGER_HARDEN_BIN) $(DNS_SHADER_COH_BIN) $(STORE_SNAP_HARDEN_BIN) $(POLICY_COLLISION_EDGE_BIN) $(STORAGE_TLS_PART_BIN) $(SYNC_TAGS_HARDEN_BIN) $(QUOTA_BUDGET_EDGE_BIN) $(NET_HDR_MEDIA_ISO_BIN) $(BUNDLE_PROXY_HARDEN_BIN) $(CANVAS_ZK_VAULT_BIN) $(BACKUP_COOKIE_HARDEN_BIN) $(PROF_OPS_DIFF_EDGE_BIN) $(AUDIT_Q_SUM_EDGE_BIN) $(WEBRTC_LOCALE_AUDIT_BIN) $(PROBE_SEARCH_HARDEN_BIN) $(ANCHOR_REC_COMPAT_EDGE_BIN) $(WEBCODECS_FPI_NET_BIN) $(TOTP_VAULT_HARDEN_BIN) $(TIMING_CIRCUIT_ISO_BIN) $(ROT_RELAY_HARDEN_BIN) $(AUDIT_EXP_MAN_HARDEN_BIN) $(VAL_QUOTA_HARDEN_BIN) $(CHIPS_KDF_BIN) $(PREFLIGHT_RET_HARDEN_BIN) $(FONT_ECH_ALPS_BIN) $(DRIFT_HYGIENE_HARDEN_BIN) $(SNAP_DIFF_VERIFY_HARDEN_BIN) $(AUDIO_WEBAUTHN_COOKIESTORE_BIN) $(CLONE_EXPORT_HARDEN_BIN) $(RELAY_TIMELINE_HARDEN_BIN) $(WEBGPU_LETTERBOX_SCTP_BIN) $(HEALTH_CAPTURE_HARDEN_BIN) $(TAG_COMPLIANCE_HARDEN_BIN) $(QPACK_BFCACHE_BIN) $(FLEET_CAP_ENG_HARDEN_BIN) $(SNAP_VAULT_HARDEN_BIN) $(ACT_ALERTS_HARDEN_BIN) $(INV_DIV_HARDEN_BIN) $(SEC_MEM_HARDEN_BIN) $(SVCB_HTTP2_GUARDS_BIN) $(REL_MAN_PROXY_HARDEN_BIN) $(SCORECARD_OS_HARDEN_BIN) $(READINESS_TL_HARDEN_BIN) $(SYNC_GPU_HARDEN_BIN) $(PROXY_SNAP_AGE_HARDEN_BIN) $(QUIC_DTLS_GUARDS_BIN) $(ENG_LOC_HARDEN_BIN) $(TAG_SCR_HARDEN_BIN) $(VAULT_ROT_DNS_BIN) $(ANCHOR_COV_ACTORS_HARDEN_BIN) $(PROXY_CPU_HARDEN_BIN) $(OS_CAP_HARDEN_BIN) $(HEALTH_VAULT_HARDEN_BIN) $(POLICY_RELAY_HARDEN_BIN) $(TLS_WEBLOCKS_PRIV_BIN) $(SNAP_COV_PATCH_HARDEN_BIN) $(AUDIT_DIGEST_PLAT_HARDEN_BIN) $(FONT_REG_PORT_KEY_HARDEN_BIN) $(CSS_WEBRTC_PRIV_BIN) $(RELAY_LAUNCH_LEDGER_LIM_EDGE_BIN) $(SVG_TLS_WEBGPU_SUBGRID_BIN) $(VAULT_SYNC_CAP_EDGE_BIN) $(VAULT_HYGIENE_CIRCUIT_ENTROPY_BIN) $(PROBE_VAL_QUERY_QUOTA_EDGE_BIN) $(CANVAS_TEXT_HTTP3_QPACK_BIN) $(BULK_ROT_PREFLIGHT_VER_EDGE_BIN)
 
 UNITS_SRCS := \
 	test_prismd_units.cc \
-	../src/audit_ledger.cc \
-	../src/collision_audit.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc
+	../src/audit/audit_ledger.cc \
+	../src/profiles/collision_audit.cc \
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc
 
 SNAPSHOTS_TOTP_SRCS := \
 	test_prismd_snapshots_and_totp.cc \
-	../src/profile_ops.cc \
-	../src/profile_snapshot.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc \
-	../src/totp_rfc6238.cc
+	../src/profiles/profile_ops.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc \
+	../src/vault/totp_rfc6238.cc
 
 SEARCH_PROBE_SRCS := \
 	test_prismd_search_and_probe.cc \
-	../src/profile_search.cc \
-	../src/proxy_probe.cc
+	../src/profiles/profile_search.cc \
+	../src/network/proxy_probe.cc
 
 BULK_MANIFEST_SRCS := \
 	test_prismd_bulk_and_manifest.cc \
-	../src/engine_manifest.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc \
-	../src/proxy_bulk_parser.cc
+	../src/anchors/engine_manifest.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc \
+	../src/network/proxy_bulk_parser.cc
 
 META_DIAG_SRCS := \
 	test_prismd_meta_and_diag.cc \
-	../src/profile_tags.cc \
-	../src/health_diagnostics.cc \
-	../src/engine_manifest.cc \
-	../src/audit_ledger.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc
+	../src/profiles/profile_tags.cc \
+	../src/core/health_diagnostics.cc \
+	../src/anchors/engine_manifest.cc \
+	../src/audit/audit_ledger.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc
 
 ANCHORS_RATELIMIT_SRCS := \
 	test_prismd_anchors_and_ratelimit.cc \
-	../src/anchor_catalog.cc \
-	../src/rate_limiter.cc
+	../src/anchors/anchor_catalog.cc \
+	../src/core/rate_limiter.cc
 
 BUNDLE_LOOKUP_SRCS := \
 	test_prismd_bundle_and_lookup.cc \
-	../src/crypto_vault.cc \
-	../src/profile_bundle.cc \
-	../src/anchor_catalog.cc \
-	../src/anchor_lookup.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_bundle.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/anchors/anchor_lookup.cc
 
 CAPTURES_AUDIT_SRCS := \
 	test_prismd_captures_and_audit.cc \
-	../src/crypto_vault.cc \
-	../src/device_capture.cc \
-	../src/capture_ops.cc \
-	../src/audit_ledger.cc \
-	../src/audit_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/anchors/device_capture.cc \
+	../src/anchors/capture_ops.cc \
+	../src/audit/audit_ledger.cc \
+	../src/audit/audit_summary.cc
 
 SNAPSHOTS_RELAYS_SRCS := \
 	test_prismd_snapshots_and_relays.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/proxy_relay.cc \
-	../src/relay_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/network/proxy_relay.cc \
+	../src/network/relay_summary.cc
 
 FLEET_VALIDATOR_SRCS := \
 	test_prismd_fleet_and_validator.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/proxy_relay.cc \
-	../src/process_launcher.cc \
-	../src/anchor_catalog.cc \
-	../src/profile_validator.cc \
-	../src/fleet_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/network/proxy_relay.cc \
+	../src/core/process_launcher.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/profiles/profile_validator.cc \
+	../src/audit/fleet_summary.cc
 
 DIFF_ENGINES_SRCS := \
 	test_prismd_diff_and_engines.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_diff.cc \
-	../src/engine_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_diff.cc \
+	../src/anchors/engine_summary.cc
 
 CAPTURES_TAGS_SRCS := \
 	test_prismd_captures_and_tags.cc \
-	../src/crypto_vault.cc \
-	../src/device_capture.cc \
-	../src/capture_summary.cc \
-	../src/profile_store.cc \
-	../src/profile_tags.cc \
-	../src/tag_query.cc
+	../src/vault/crypto_vault.cc \
+	../src/anchors/device_capture.cc \
+	../src/anchors/capture_summary.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_tags.cc \
+	../src/profiles/tag_query.cc
 
 AUDIT_BATCH_SRCS := \
 	test_prismd_audit_and_batch.cc \
-	../src/crypto_vault.cc \
-	../src/audit_ledger.cc \
-	../src/audit_query.cc \
-	../src/profile_store.cc \
-	../src/process_launcher.cc \
-	../src/proxy_relay.cc \
-	../src/profile_tags.cc \
-	../src/batch_status.cc
+	../src/vault/crypto_vault.cc \
+	../src/audit/audit_ledger.cc \
+	../src/audit/audit_query.cc \
+	../src/profiles/profile_store.cc \
+	../src/core/process_launcher.cc \
+	../src/network/proxy_relay.cc \
+	../src/profiles/profile_tags.cc \
+	../src/profiles/batch_status.cc
 
 MANIFEST_COMPAT_SRCS := \
 	test_prismd_manifest_and_compat.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/device_capture.cc \
-	../src/export_manifest.cc \
-	../src/anchor_catalog.cc \
-	../src/anchor_lookup.cc \
-	../src/anchor_compat.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/anchors/device_capture.cc \
+	../src/core/export_manifest.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/anchors/anchor_lookup.cc \
+	../src/anchors/anchor_compat.cc
 
 NAMING_RETENTION_SRCS := \
 	test_prismd_naming_and_retention.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_naming.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_retention.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_naming.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_retention.cc
 
 RECOMMENDER_CATALOG_SRCS := \
 	test_prismd_recommender_and_catalog.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_tags.cc \
-	../src/anchor_catalog.cc \
-	../src/anchor_recommender.cc \
-	../src/tag_catalog.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_tags.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/anchors/anchor_recommender.cc \
+	../src/profiles/tag_catalog.cc
 
 READINESS_VERIFY_SRCS := \
 	test_prismd_readiness_and_verify.cc \
-	../src/crypto_vault.cc \
-	../src/backup_verifier.cc \
-	../src/profile_store.cc \
-	../src/engine_summary.cc \
-	../src/audit_ledger.cc \
-	../src/device_capture.cc \
-	../src/anchor_catalog.cc \
-	../src/readiness_report.cc
+	../src/vault/crypto_vault.cc \
+	../src/core/backup_verifier.cc \
+	../src/profiles/profile_store.cc \
+	../src/anchors/engine_summary.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/device_capture.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/core/readiness_report.cc
 
 PROXY_ANCHOR_STATS_SRCS := \
 	test_prismd_proxy_and_anchor_stats.cc \
-	../src/proxy_validator.cc \
-	../src/anchor_catalog.cc \
-	../src/anchor_stats.cc
+	../src/network/proxy_validator.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/anchors/anchor_stats.cc
 
 QUOTA_AUDIT_EXPORT_SRCS := \
 	test_prismd_quota_and_audit_export.cc \
-	../src/crypto_vault.cc \
-	../src/audit_ledger.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/quota_guard.cc \
-	../src/audit_export.cc
+	../src/vault/crypto_vault.cc \
+	../src/audit/audit_ledger.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/core/quota_guard.cc \
+	../src/audit/audit_export.cc
 
 DRIFT_ROTATION_SRCS := \
 	test_prismd_drift_and_rotation.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/anchor_catalog.cc \
-	../src/proxy_relay.cc \
-	../src/proxy_validator.cc \
-	../src/profile_drift.cc \
-	../src/proxy_rotation.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/network/proxy_relay.cc \
+	../src/network/proxy_validator.cc \
+	../src/profiles/profile_drift.cc \
+	../src/network/proxy_rotation.cc
 
 STORAGE_PREFLIGHT_SRCS := \
 	test_prismd_storage_and_preflight.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/anchor_catalog.cc \
-	../src/proxy_relay.cc \
-	../src/storage_budget.cc \
-	../src/launch_preflight.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/network/proxy_relay.cc \
+	../src/core/storage_budget.cc \
+	../src/core/launch_preflight.cc
 
 HYGIENE_SNAP_DIFF_SRCS := \
 	test_prismd_hygiene_and_snapshot_diff.cc \
-	../src/fleet_hygiene.cc \
-	../src/snapshot_diff.cc
+	../src/audit/fleet_hygiene.cc \
+	../src/snapshots/snapshot_diff.cc
 
 MATRIX_AUDIT_VERIFY_SRCS := \
 	test_prismd_matrix_and_audit_verify.cc \
-	../src/crypto_vault.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/anchor_matrix.cc \
-	../src/audit_verify_report.cc
+	../src/vault/crypto_vault.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/anchors/anchor_matrix.cc \
+	../src/audit/audit_verify_report.cc
 
 CLONE_RELAY_HEALTH_SRCS := \
 	test_prismd_clone_plan_and_relay_health.cc \
-	../src/profile_clone_plan.cc \
-	../src/relay_health.cc
+	../src/profiles/profile_clone_plan.cc \
+	../src/network/relay_health.cc
 
 EXPORT_TIMELINE_SRCS := \
 	test_prismd_export_plan_and_timeline.cc \
-	../src/crypto_vault.cc \
-	../src/audit_ledger.cc \
-	../src/profile_export_plan.cc \
-	../src/fleet_timeline.cc
+	../src/vault/crypto_vault.cc \
+	../src/audit/audit_ledger.cc \
+	../src/profiles/profile_export_plan.cc \
+	../src/audit/fleet_timeline.cc
 
 HEALTH_CAP_MATRIX_SRCS := \
 	test_prismd_health_score_and_capture_matrix.cc \
-	../src/profile_health_score.cc \
-	../src/capture_matrix.cc
+	../src/profiles/profile_health_score.cc \
+	../src/anchors/capture_matrix.cc
 
 TAG_MATRIX_COMPLIANCE_SRCS := \
 	test_prismd_tag_matrix_and_compliance.cc \
-	../src/crypto_vault.cc \
-	../src/profile_tags.cc \
-	../src/tag_matrix.cc \
-	../src/fleet_compliance.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_tags.cc \
+	../src/profiles/tag_matrix.cc \
+	../src/audit/fleet_compliance.cc
 
 CAP_ENG_MATRIX_SRCS := \
 	test_prismd_capacity_and_engine_matrix.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_capacity.cc \
-	../src/engine_matrix.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_capacity.cc \
+	../src/anchors/engine_matrix.cc
 
 SNAP_SUM_VAULT_SRCS := \
 	test_prismd_snapshots_summary_and_vault_status.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_summary.cc \
-	../src/vault_status.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_summary.cc \
+	../src/vault/vault_status.cc
 
 ACTIVITY_ALERTS_SRCS := \
 	test_prismd_activity_and_alerts.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/profile_activity.cc \
-	../src/fleet_alerts.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/profiles/profile_activity.cc \
+	../src/audit/fleet_alerts.cc
 
 INVENTORY_DIVERSITY_SRCS := \
 	test_prismd_inventory_and_diversity.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/profile_tags.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_inventory.cc \
-	../src/anchor_diversity.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/profiles/profile_tags.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_inventory.cc \
+	../src/anchors/anchor_diversity.cc
 
 SEC_POSTURE_SAFETY_SRCS := \
 	test_prismd_security_posture_and_safety.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/proxy_relay.cc \
-	../src/audit_ledger.cc \
-	../src/security_posture.cc \
-	../src/memory_safety_audit.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/network/proxy_relay.cc \
+	../src/audit/audit_ledger.cc \
+	../src/core/security_posture.cc \
+	../src/core/memory_safety_audit.cc
 
 SYS_MAN_PROXY_AUDIT_SRCS := \
 	test_prismd_system_manifest_and_proxy_audit.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/proxy_relay.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/release_manifest.cc \
-	../src/proxy_audit.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/network/proxy_relay.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/core/release_manifest.cc \
+	../src/network/proxy_audit.cc
 
 SCORECARD_OS_SUM_SRCS := \
 	test_prismd_scorecard_and_os_summary.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/profile_health_score.cc \
-	../src/profile_scorecard.cc \
-	../src/anchor_os_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/profiles/profile_health_score.cc \
+	../src/profiles/profile_scorecard.cc \
+	../src/anchors/anchor_os_summary.cc
 
 READINESS_AUDIT_STATS_SRCS := \
 	test_prismd_readiness_matrix_and_audit_stats.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/audit_ledger.cc \
-	../src/launch_preflight.cc \
-	../src/fleet_readiness_matrix.cc \
-	../src/audit_timeline_stats.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/audit_ledger.cc \
+	../src/core/launch_preflight.cc \
+	../src/audit/fleet_readiness_matrix.cc \
+	../src/audit/audit_timeline_stats.cc
 
 SYNC_STATUS_GPU_SUM_SRCS := \
 	test_prismd_sync_status_and_gpu_summary.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/profile_sync_status.cc \
-	../src/anchor_gpu_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/profiles/profile_sync_status.cc \
+	../src/anchors/anchor_gpu_summary.cc
 
 PROXY_PROTO_SNAP_AGE_SRCS := \
 	test_prismd_proxy_protocol_and_snapshot_age.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/proxy_protocol_summary.cc \
-	../src/snapshot_age_report.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/network/proxy_protocol_summary.cc \
+	../src/snapshots/snapshot_age_report.cc
 
 ENG_DIST_LOCALE_SUM_SRCS := \
 	test_prismd_engine_distribution_and_locale_summary.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_engine_distribution.cc \
-	../src/anchor_locale_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_engine_distribution.cc \
+	../src/anchors/anchor_locale_summary.cc
 
 TAG_SCREEN_SUM_SRCS := \
 	test_prismd_tag_summary_and_screen_summary.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_tags.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_tag_summary.cc \
-	../src/anchor_screen_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_tags.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_tag_summary.cc \
+	../src/anchors/anchor_screen_summary.cc
 
 ANCHOR_COV_ACTORS_SRCS := \
 	test_prismd_anchor_coverage_and_audit_actors.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_anchor_coverage.cc \
-	../src/audit_actor_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_anchor_coverage.cc \
+	../src/audit/audit_actor_summary.cc
 
 PROXY_HEALTH_CPU_SUM_SRCS := \
 	test_prismd_proxy_health_and_cpu_summary.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_proxy_health.cc \
-	../src/anchor_cpu_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_proxy_health.cc \
+	../src/anchors/anchor_cpu_summary.cc
 
 OS_DIST_CAP_BRK_SRCS := \
 	test_prismd_os_distribution_and_capture_breakdown.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_os_distribution.cc \
-	../src/capture_os_breakdown.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_os_distribution.cc \
+	../src/anchors/capture_os_breakdown.cc
 
 HEALTH_SUM_VAULT_KEY_SRCS := \
 	test_prismd_health_summary_and_vault_key_status.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/profile_health_score.cc \
-	../src/fleet_health_summary.cc \
-	../src/vault_key_status.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/profiles/profile_health_score.cc \
+	../src/audit/fleet_health_summary.cc \
+	../src/vault/vault_key_status.cc
 
 POLICY_AUDIT_RELAY_LAT_SRCS := \
 	test_prismd_policy_audit_and_relay_latency.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_policy_audit.cc \
-	../src/relay_latency_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_policy_audit.cc \
+	../src/network/relay_latency_summary.cc
 
 SNAP_COV_PATCH_SUM_SRCS := \
 	test_prismd_snapshot_coverage_and_patch_summary.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/fleet_snapshot_coverage.cc \
-	../src/engine_patch_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/audit/fleet_snapshot_coverage.cc \
+	../src/anchors/engine_patch_summary.cc
 
 AUDIT_DIGEST_PLAT_MAT_SRCS := \
 	test_prismd_audit_digest_and_platform_matrix.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_audit_digest.cc \
-	../src/anchor_platform_matrix.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_audit_digest.cc \
+	../src/anchors/anchor_platform_matrix.cc
 
 FONT_REG_PORTABLE_KEY_SRCS := \
 	test_prismd_font_registry_and_portable_key.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/bundled_font_registry.cc \
-	../src/portable_key_status.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/anchors/bundled_font_registry.cc \
+	../src/vault/portable_key_status.cc
 
 PARSERS_TOTP_EDGE_SRCS := \
 	test_prismd_parsers_and_totp_edge_cases.cc \
-	../src/cookie_parser.cc \
-	../src/totp_rfc6238.cc \
-	../src/proxy_bulk_parser.cc
+	../src/profiles/cookie_parser.cc \
+	../src/vault/totp_rfc6238.cc \
+	../src/network/proxy_bulk_parser.cc
 
 RFP_RELAY_DIAG_SRCS := \
 	test_prismd_rfp_and_relay_diagnostics.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/rfp_isolation_status.cc \
-	../src/relay_pool_diagnostics.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/privacy/rfp_isolation_status.cc \
+	../src/network/relay_pool_diagnostics.cc
 
 VAULT_SYNC_EDGE_SRCS := \
 	test_prismd_vault_and_sync_bundle_edge_cases.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/sync_bundle.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/sync_bundle.cc
 
 COOKIE_ISO_VAULT_ROT_SRCS := \
 	test_prismd_cookie_isolation_and_vault_rotation.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/cookie_isolation_audit.cc \
-	../src/vault_rotation_plan.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/privacy/cookie_isolation_audit.cc \
+	../src/vault/vault_rotation_plan.cc
 
 RELAY_LAUNCHER_HARDEN_SRCS := \
 	test_prismd_relay_and_launcher_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/process_launcher.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/core/process_launcher.cc
 
 RATE_LEDGER_HARDEN_SRCS := \
 	test_prismd_rate_limiter_and_ledger_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/rate_limiter.cc \
-	../src/audit_ledger.cc
+	../src/vault/crypto_vault.cc \
+	../src/core/rate_limiter.cc \
+	../src/audit/audit_ledger.cc
 
 DNS_SHADER_COH_SRCS := \
 	test_prismd_dns_partition_and_shader_coherence.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/dns_partition_audit.cc \
-	../src/shader_coherence_status.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/network/dns_partition_audit.cc \
+	../src/privacy/shader_coherence_status.cc
 
 STORE_SNAP_HARDEN_SRCS := \
 	test_prismd_store_and_snapshot_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc
 
 POLICY_COLLISION_EDGE_SRCS := \
 	test_prismd_policy_and_collision_edge_cases.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/policy_engine.cc \
-	../src/collision_audit.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/profiles/policy_engine.cc \
+	../src/profiles/collision_audit.cc
 
 STORAGE_TLS_PART_SRCS := \
 	test_prismd_storage_and_tls_partition.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/storage_partition_audit.cc \
-	../src/tls_partition_status.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/privacy/storage_partition_audit.cc \
+	../src/network/tls_partition_status.cc
 
 SYNC_TAGS_HARDEN_SRCS := \
 	test_prismd_sync_and_tags_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/sync_bundle.cc \
-	../src/profile_tags.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/sync_bundle.cc \
+	../src/profiles/profile_tags.cc
 
 QUOTA_BUDGET_EDGE_SRCS := \
 	test_prismd_quota_and_storage_budget_edge_cases.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/quota_guard.cc \
-	../src/storage_budget.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/core/quota_guard.cc \
+	../src/core/storage_budget.cc
 
 NET_HDR_MEDIA_ISO_SRCS := \
 	test_prismd_network_header_and_media_isolation.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/network_header_coherence.cc \
-	../src/media_surface_isolation.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/network_header_coherence.cc \
+	../src/privacy/media_surface_isolation.cc
 
 BUNDLE_PROXY_HARDEN_SRCS := \
 	test_prismd_bundle_and_proxy_validator_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_bundle.cc \
-	../src/proxy_validator.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_bundle.cc \
+	../src/network/proxy_validator.cc
 
 CANVAS_ZK_VAULT_SRCS := \
 	test_prismd_canvas_webgpu_and_zk_vault.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/canvas_webgpu_coherence.cc \
-	../src/vault_zero_knowledge_audit.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/privacy/canvas_webgpu_coherence.cc \
+	../src/vault/vault_zero_knowledge_audit.cc
 
 BACKUP_COOKIE_HARDEN_SRCS := \
 	test_prismd_backup_and_cookie_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/backup_verifier.cc \
-	../src/cookie_parser.cc
+	../src/vault/crypto_vault.cc \
+	../src/core/backup_verifier.cc \
+	../src/profiles/cookie_parser.cc
 
 PROF_OPS_DIFF_EDGE_SRCS := \
 	test_prismd_profile_ops_and_diff_edge_cases.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_ops.cc \
-	../src/profile_diff.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_ops.cc \
+	../src/profiles/profile_diff.cc
 
 AUDIT_Q_SUM_EDGE_SRCS := \
 	test_prismd_audit_query_and_summary_edge_cases.cc \
-	../src/crypto_vault.cc \
-	../src/audit_ledger.cc \
-	../src/audit_query.cc \
-	../src/audit_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/audit/audit_ledger.cc \
+	../src/audit/audit_query.cc \
+	../src/audit/audit_summary.cc
 
 WEBRTC_LOCALE_AUDIT_SRCS := \
 	test_prismd_webrtc_and_locale_sensor_audit.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/webrtc_leak_audit.cc \
-	../src/locale_sensor_coherence.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/privacy/webrtc_leak_audit.cc \
+	../src/privacy/locale_sensor_coherence.cc
 
 PROBE_SEARCH_HARDEN_SRCS := \
 	test_prismd_probe_and_search_hardening.cc \
-	../src/proxy_probe.cc \
-	../src/profile_search.cc
+	../src/network/proxy_probe.cc \
+	../src/profiles/profile_search.cc
 
 ANCHOR_REC_COMPAT_EDGE_SRCS := \
 	test_prismd_anchor_recommender_and_compat_edge_cases.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_tags.cc \
-	../src/anchor_catalog.cc \
-	../src/anchor_lookup.cc \
-	../src/anchor_recommender.cc \
-	../src/anchor_compat.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_tags.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/anchors/anchor_lookup.cc \
+	../src/anchors/anchor_recommender.cc \
+	../src/anchors/anchor_compat.cc
 
 WEBCODECS_FPI_NET_SRCS := \
 	test_prismd_webcodecs_and_fpi_network.cc \
-	../src/webcodecs_peripheral_guard.cc \
-	../src/fpi_network_summary.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/crypto_vault.cc
+	../src/privacy/webcodecs_peripheral_guard.cc \
+	../src/network/fpi_network_summary.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/vault/crypto_vault.cc
 
 TOTP_VAULT_HARDEN_SRCS := \
 	test_prismd_totp_and_vault_hardening.cc \
-	../src/totp_rfc6238.cc \
-	../src/crypto_vault.cc
+	../src/vault/totp_rfc6238.cc \
+	../src/vault/crypto_vault.cc
 
 TIMING_CIRCUIT_ISO_SRCS := \
 	test_prismd_timing_and_circuit_isolation.cc \
-	../src/timing_precision_audit.cc \
-	../src/relay_circuit_isolation.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc
+	../src/privacy/timing_precision_audit.cc \
+	../src/network/relay_circuit_isolation.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc
 
 ROT_RELAY_HARDEN_SRCS := \
 	test_prismd_rotation_and_relay_health_hardening.cc \
-	../src/proxy_rotation.cc \
-	../src/relay_health.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/proxy_validator.cc \
-	../src/anchor_catalog.cc \
-	../src/crypto_vault.cc
+	../src/network/proxy_rotation.cc \
+	../src/network/relay_health.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/network/proxy_validator.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/vault/crypto_vault.cc
 
 AUDIT_EXP_MAN_HARDEN_SRCS := \
 	test_prismd_audit_export_and_manifest_hardening.cc \
-	../src/audit_export.cc \
-	../src/audit_ledger.cc \
-	../src/export_manifest.cc \
-	../src/snapshot_ops.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/device_capture.cc \
-	../src/crypto_vault.cc
+	../src/audit/audit_export.cc \
+	../src/audit/audit_ledger.cc \
+	../src/core/export_manifest.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/anchors/device_capture.cc \
+	../src/vault/crypto_vault.cc
 
 VAL_QUOTA_HARDEN_SRCS := \
 	test_prismd_validator_and_quota_hardening.cc \
-	../src/profile_validator.cc \
-	../src/quota_guard.cc \
-	../src/snapshot_ops.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/anchor_catalog.cc \
-	../src/crypto_vault.cc
+	../src/profiles/profile_validator.cc \
+	../src/core/quota_guard.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/vault/crypto_vault.cc
 
 CHIPS_KDF_SRCS := \
 	test_prismd_chips_bounce_and_vault_kdf.cc \
-	../src/chips_bounce_isolation.cc \
-	../src/vault_kdf_integrity.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc
+	../src/network/chips_bounce_isolation.cc \
+	../src/vault/vault_kdf_integrity.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc
 
 PREFLIGHT_RET_HARDEN_SRCS := \
 	test_prismd_preflight_budget_and_retention_hardening.cc \
-	../src/launch_preflight.cc \
-	../src/storage_budget.cc \
-	../src/snapshot_retention.cc \
-	../src/collision_audit.cc \
-	../src/snapshot_ops.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/proxy_validator.cc \
-	../src/anchor_catalog.cc \
-	../src/crypto_vault.cc
+	../src/core/launch_preflight.cc \
+	../src/core/storage_budget.cc \
+	../src/snapshots/snapshot_retention.cc \
+	../src/profiles/collision_audit.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/network/proxy_validator.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/vault/crypto_vault.cc
 
 FONT_ECH_ALPS_SRCS := \
 	test_prismd_font_subframe_and_ech_alps.cc \
-	../src/font_subframe_coherence.cc \
-	../src/network_ech_alps_status.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc
+	../src/privacy/font_subframe_coherence.cc \
+	../src/network/network_ech_alps_status.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc
 
 DRIFT_HYGIENE_HARDEN_SRCS := \
 	test_prismd_drift_and_hygiene_hardening.cc \
-	../src/profile_drift.cc \
-	../src/fleet_hygiene.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/anchor_catalog.cc \
-	../src/proxy_relay.cc \
-	../src/proxy_validator.cc \
-	../src/crypto_vault.cc
+	../src/profiles/profile_drift.cc \
+	../src/audit/fleet_hygiene.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/network/proxy_relay.cc \
+	../src/network/proxy_validator.cc \
+	../src/vault/crypto_vault.cc
 
 SNAP_DIFF_VERIFY_HARDEN_SRCS := \
 	test_prismd_snapshot_diff_and_verify_hardening.cc \
-	../src/snapshot_diff.cc \
-	../src/audit_verify_report.cc \
-	../src/audit_ledger.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/crypto_vault.cc
+	../src/snapshots/snapshot_diff.cc \
+	../src/audit/audit_verify_report.cc \
+	../src/audit/audit_ledger.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/vault/crypto_vault.cc
 
 AUDIO_WEBAUTHN_COOKIESTORE_SRCS := \
 	test_prismd_audio_webauthn_and_cookiestore_sync.cc \
-	../src/audio_webauthn_guard.cc \
-	../src/cookiestore_sync_isolation.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc
+	../src/privacy/audio_webauthn_guard.cc \
+	../src/privacy/cookiestore_sync_isolation.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc
 
 CLONE_EXPORT_HARDEN_SRCS := \
 	test_prismd_clone_and_export_plan_hardening.cc \
-	../src/profile_clone_plan.cc \
-	../src/profile_export_plan.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/crypto_vault.cc
+	../src/profiles/profile_clone_plan.cc \
+	../src/profiles/profile_export_plan.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/vault/crypto_vault.cc
 
 RELAY_TIMELINE_HARDEN_SRCS := \
 	test_prismd_relay_health_and_timeline_hardening.cc \
-	../src/relay_health.cc \
-	../src/fleet_timeline.cc \
-	../src/proxy_relay.cc \
-	../src/audit_ledger.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc
+	../src/network/relay_health.cc \
+	../src/audit/fleet_timeline.cc \
+	../src/network/proxy_relay.cc \
+	../src/audit/audit_ledger.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc
 
 WEBGPU_LETTERBOX_SCTP_SRCS := \
 	test_prismd_webgpu_pipeline_and_letterbox_sctp.cc \
-	../src/webgpu_pipeline_isolation.cc \
-	../src/letterbox_sctp_audit.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc
+	../src/privacy/webgpu_pipeline_isolation.cc \
+	../src/privacy/letterbox_sctp_audit.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc
 
 HEALTH_CAPTURE_HARDEN_SRCS := \
 	test_prismd_health_score_and_capture_matrix_hardening.cc \
-	../src/profile_health_score.cc \
-	../src/capture_matrix.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/crypto_vault.cc
+	../src/profiles/profile_health_score.cc \
+	../src/anchors/capture_matrix.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/vault/crypto_vault.cc
 
 TAG_COMPLIANCE_HARDEN_SRCS := \
 	test_prismd_tag_matrix_and_compliance_hardening.cc \
-	../src/profile_tags.cc \
-	../src/tag_matrix.cc \
-	../src/fleet_compliance.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc
+	../src/profiles/profile_tags.cc \
+	../src/profiles/tag_matrix.cc \
+	../src/audit/fleet_compliance.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc
 
 QPACK_BFCACHE_SRCS := \
 	test_prismd_qpack_ticket_and_bfcache_ime.cc \
-	../src/qpack_ticket_partition.cc \
-	../src/bfcache_ime_guard.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc
+	../src/privacy/qpack_ticket_partition.cc \
+	../src/privacy/bfcache_ime_guard.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc
 
 FLEET_CAP_ENG_HARDEN_SRCS := \
 	test_prismd_fleet_capacity_and_engine_matrix_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_capacity.cc \
-	../src/engine_matrix.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_capacity.cc \
+	../src/anchors/engine_matrix.cc
 
 SNAP_VAULT_HARDEN_SRCS := \
 	test_prismd_snapshot_summary_and_vault_status_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_summary.cc \
-	../src/vault_status.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_summary.cc \
+	../src/vault/vault_status.cc
 
 ACT_ALERTS_HARDEN_SRCS := \
 	test_prismd_activity_and_alerts_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/profile_activity.cc \
-	../src/fleet_alerts.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/profiles/profile_activity.cc \
+	../src/audit/fleet_alerts.cc
 
 INV_DIV_HARDEN_SRCS := \
 	test_prismd_inventory_and_diversity_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/profile_tags.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_inventory.cc \
-	../src/anchor_diversity.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/profiles/profile_tags.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_inventory.cc \
+	../src/anchors/anchor_diversity.cc
 
 SEC_MEM_HARDEN_SRCS := \
 	test_prismd_security_posture_and_memory_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/proxy_relay.cc \
-	../src/audit_ledger.cc \
-	../src/security_posture.cc \
-	../src/memory_safety_audit.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/network/proxy_relay.cc \
+	../src/audit/audit_ledger.cc \
+	../src/core/security_posture.cc \
+	../src/core/memory_safety_audit.cc
 
 SVCB_HTTP2_GUARDS_SRCS := \
 	test_prismd_svcb_and_http2_guards.cc \
-	../src/svcb_grease_guard.cc \
-	../src/broadcast_clipboard_guard.cc \
-	../src/http2_alpn_coherence.cc \
-	../src/pointer_viewport_guard.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc \
-	../src/anchor_catalog.cc
+	../src/network/svcb_grease_guard.cc \
+	../src/privacy/broadcast_clipboard_guard.cc \
+	../src/network/http2_alpn_coherence.cc \
+	../src/privacy/pointer_viewport_guard.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc \
+	../src/anchors/anchor_catalog.cc
 
 REL_MAN_PROXY_HARDEN_SRCS := \
 	test_prismd_release_manifest_and_proxy_audit_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/snapshot_ops.cc \
-	../src/proxy_relay.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/release_manifest.cc \
-	../src/proxy_audit.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/snapshots/snapshot_ops.cc \
+	../src/network/proxy_relay.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/core/release_manifest.cc \
+	../src/network/proxy_audit.cc
 
 SCORECARD_OS_HARDEN_SRCS := \
 	test_prismd_scorecard_and_os_summary_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/profile_health_score.cc \
-	../src/profile_scorecard.cc \
-	../src/anchor_os_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/profiles/profile_health_score.cc \
+	../src/profiles/profile_scorecard.cc \
+	../src/anchors/anchor_os_summary.cc
 
 READINESS_TL_HARDEN_SRCS := \
 	test_prismd_readiness_matrix_and_audit_stats.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/audit_ledger.cc \
-	../src/launch_preflight.cc \
-	../src/fleet_readiness_matrix.cc \
-	../src/audit_timeline_stats.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/audit_ledger.cc \
+	../src/core/launch_preflight.cc \
+	../src/audit/fleet_readiness_matrix.cc \
+	../src/audit/audit_timeline_stats.cc
 
 SYNC_GPU_HARDEN_SRCS := \
 	test_prismd_sync_status_and_gpu_summary_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/profile_sync_status.cc \
-	../src/anchor_gpu_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/profiles/profile_sync_status.cc \
+	../src/anchors/anchor_gpu_summary.cc
 
 PROXY_SNAP_AGE_HARDEN_SRCS := \
 	test_prismd_proxy_protocol_and_snapshot_age_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/proxy_protocol_summary.cc \
-	../src/snapshot_age_report.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/network/proxy_protocol_summary.cc \
+	../src/snapshots/snapshot_age_report.cc
 
 QUIC_DTLS_GUARDS_SRCS := \
 	test_prismd_quic_and_dtls_guards.cc \
-	../src/quic_grease_coherence.cc \
-	../src/wasm_font_visibility_guard.cc \
-	../src/quic_spinbit_settings_guard.cc \
-	../src/dtls_relaxed_simd_audit.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc \
-	../src/anchor_catalog.cc
+	../src/network/quic_grease_coherence.cc \
+	../src/privacy/wasm_font_visibility_guard.cc \
+	../src/network/quic_spinbit_settings_guard.cc \
+	../src/network/dtls_relaxed_simd_audit.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc \
+	../src/anchors/anchor_catalog.cc
 
 ENG_LOC_HARDEN_SRCS := \
 	test_prismd_engine_distribution_and_locale_summary.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_engine_distribution.cc \
-	../src/anchor_locale_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_engine_distribution.cc \
+	../src/anchors/anchor_locale_summary.cc
 
 TAG_SCR_HARDEN_SRCS := \
 	test_prismd_tag_summary_and_screen_summary.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_tags.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_tag_summary.cc \
-	../src/anchor_screen_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_tags.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_tag_summary.cc \
+	../src/anchors/anchor_screen_summary.cc
 
 VAULT_ROT_DNS_SRCS := \
 	test_prismd_vault_rotation_and_relay_dns.cc \
-	../src/vault_key_rotation_audit.cc \
-	../src/relay_dns_leak_guard.cc \
-	../src/profile_store.cc \
-	../src/crypto_vault.cc \
-	../src/anchor_catalog.cc
+	../src/vault/vault_key_rotation_audit.cc \
+	../src/network/relay_dns_leak_guard.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/crypto_vault.cc \
+	../src/anchors/anchor_catalog.cc
 
 ANCHOR_COV_ACTORS_HARDEN_SRCS := \
 	test_prismd_anchor_coverage_and_audit_actors.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_anchor_coverage.cc \
-	../src/audit_actor_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_anchor_coverage.cc \
+	../src/audit/audit_actor_summary.cc
 
 PROXY_CPU_HARDEN_SRCS := \
 	test_prismd_proxy_health_and_cpu_summary_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_proxy_health.cc \
-	../src/anchor_cpu_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_proxy_health.cc \
+	../src/anchors/anchor_cpu_summary.cc
 
 OS_CAP_HARDEN_SRCS := \
 	test_prismd_os_dist_and_capture_breakdown_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_os_distribution.cc \
-	../src/capture_os_breakdown.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_os_distribution.cc \
+	../src/anchors/capture_os_breakdown.cc
 
 HEALTH_VAULT_HARDEN_SRCS := \
 	test_prismd_health_summary_and_vault_key_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/profile_health_score.cc \
-	../src/fleet_health_summary.cc \
-	../src/vault_key_status.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/profiles/profile_health_score.cc \
+	../src/audit/fleet_health_summary.cc \
+	../src/vault/vault_key_status.cc
 
 POLICY_RELAY_HARDEN_SRCS := \
 	test_prismd_policy_audit_and_relay_latency_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_policy_audit.cc \
-	../src/relay_latency_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_policy_audit.cc \
+	../src/network/relay_latency_summary.cc
 
-WAVE20_21_PRIV_SRCS := \
-	test_prismd_wave20_21_privacy_guards.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/tls_keyshare_weblocks_guard.cc \
-	../src/resize_observer_text_audit.cc \
-	../src/privacy_sandbox_fpi_guard.cc \
-	../src/loaf_quic_datagram_audit.cc
+TLS_WEBLOCKS_PRIV_SRCS := \
+	test_prismd_tls_weblocks_privacy_guards.cc \
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/tls_keyshare_weblocks_guard.cc \
+	../src/privacy/resize_observer_text_audit.cc \
+	../src/privacy/privacy_sandbox_fpi_guard.cc \
+	../src/privacy/loaf_quic_datagram_audit.cc
 
 SNAP_COV_PATCH_HARDEN_SRCS := \
 	test_prismd_snapshot_cov_and_patch_summary_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/fleet_snapshot_coverage.cc \
-	../src/engine_patch_summary.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/audit/fleet_snapshot_coverage.cc \
+	../src/anchors/engine_patch_summary.cc
 
 AUDIT_DIGEST_PLAT_HARDEN_SRCS := \
 	test_prismd_audit_digest_and_platform_matrix_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/audit_ledger.cc \
-	../src/anchor_catalog.cc \
-	../src/fleet_audit_digest.cc \
-	../src/anchor_platform_matrix.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/audit/audit_ledger.cc \
+	../src/anchors/anchor_catalog.cc \
+	../src/audit/fleet_audit_digest.cc \
+	../src/anchors/anchor_platform_matrix.cc
 
 FONT_REG_PORT_KEY_HARDEN_SRCS := \
 	test_prismd_font_registry_and_portable_key_hardening.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/profile_snapshot.cc \
-	../src/bundled_font_registry.cc \
-	../src/portable_key_status.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/profiles/profile_snapshot.cc \
+	../src/anchors/bundled_font_registry.cc \
+	../src/vault/portable_key_status.cc
 
-WAVE22_23_PRIV_SRCS := \
-	test_prismd_wave22_23_privacy_guards.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/css_media_font_synthesis_guard.cc \
-	../src/webrtc_wasm_gc_audit.cc
+CSS_WEBRTC_PRIV_SRCS := \
+	test_prismd_css_webrtc_privacy_guards.cc \
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/privacy/css_media_font_synthesis_guard.cc \
+	../src/privacy/webrtc_wasm_gc_audit.cc
 
 RELAY_LAUNCH_LEDGER_LIM_EDGE_SRCS := \
 	test_prismd_relay_launcher_ledger_limiter_edge_cases.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/proxy_relay.cc \
-	../src/process_launcher.cc \
-	../src/audit_ledger.cc \
-	../src/rate_limiter.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/network/proxy_relay.cc \
+	../src/core/process_launcher.cc \
+	../src/audit/audit_ledger.cc \
+	../src/core/rate_limiter.cc
 
 SVG_TLS_WEBGPU_SUBGRID_SRCS := \
 	test_prismd_svg_tls_and_webgpu_subgrid_guards.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/svg_tls_record_guard.cc \
-	../src/webgpu_subgrid_fpi_audit.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/privacy/svg_tls_record_guard.cc \
+	../src/privacy/webgpu_subgrid_fpi_audit.cc
 
 VAULT_SYNC_CAP_EDGE_SRCS := \
 	test_prismd_vault_sync_and_capture_edge_cases.cc \
-	../src/crypto_vault.cc \
-	../src/profile_store.cc \
-	../src/sync_bundle.cc \
-	../src/device_capture.cc
+	../src/vault/crypto_vault.cc \
+	../src/profiles/profile_store.cc \
+	../src/vault/sync_bundle.cc \
+	../src/anchors/device_capture.cc
 
 VAULT_HYGIENE_CIRCUIT_ENTROPY_BIN := test_prismd_vault_hygiene_and_circuit_entropy_guards
-VAULT_HYGIENE_CIRCUIT_ENTROPY_SRCS := test_prismd_vault_hygiene_and_circuit_entropy_guards.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/vault_passphrase_hygiene.cc ../src/relay_circuit_entropy_audit.cc
+VAULT_HYGIENE_CIRCUIT_ENTROPY_SRCS := test_prismd_vault_hygiene_and_circuit_entropy_guards.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/vault/vault_passphrase_hygiene.cc ../src/network/relay_circuit_entropy_audit.cc
 
 PROBE_VAL_QUERY_QUOTA_EDGE_BIN := test_prismd_probe_validator_query_quota_edge_cases
-PROBE_VAL_QUERY_QUOTA_EDGE_SRCS := test_prismd_probe_validator_query_quota_edge_cases.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/profile_snapshot.cc ../src/audit_ledger.cc ../src/proxy_probe.cc ../src/proxy_validator.cc ../src/audit_query.cc ../src/quota_guard.cc
+PROBE_VAL_QUERY_QUOTA_EDGE_SRCS := test_prismd_probe_validator_query_quota_edge_cases.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/profiles/profile_snapshot.cc ../src/audit/audit_ledger.cc ../src/network/proxy_probe.cc ../src/network/proxy_validator.cc ../src/audit/audit_query.cc ../src/core/quota_guard.cc
 
 CANVAS_TEXT_HTTP3_QPACK_BIN := test_prismd_canvas_text_and_http3_qpack_guards
-CANVAS_TEXT_HTTP3_QPACK_SRCS := test_prismd_canvas_text_and_http3_qpack_guards.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/canvas_text_metrics_guard.cc ../src/http3_qpack_entropy_audit.cc
+CANVAS_TEXT_HTTP3_QPACK_SRCS := test_prismd_canvas_text_and_http3_qpack_guards.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/canvas_text_metrics_guard.cc ../src/network/http3_qpack_entropy_audit.cc
 
 BULK_ROT_PREFLIGHT_VER_EDGE_BIN := test_prismd_bulk_rotation_preflight_verify_edge_cases
-BULK_ROT_PREFLIGHT_VER_EDGE_SRCS := test_prismd_bulk_rotation_preflight_verify_edge_cases.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/audit_ledger.cc ../src/proxy_bulk_parser.cc ../src/proxy_validator.cc ../src/proxy_rotation.cc ../src/launch_preflight.cc ../src/audit_verify_report.cc
+BULK_ROT_PREFLIGHT_VER_EDGE_SRCS := test_prismd_bulk_rotation_preflight_verify_edge_cases.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/audit/audit_ledger.cc ../src/network/proxy_bulk_parser.cc ../src/network/proxy_validator.cc ../src/network/proxy_rotation.cc ../src/core/launch_preflight.cc ../src/audit/audit_verify_report.cc
 
 WEBAUDIO_FFT_QUIC_ORDER_BIN := test_prismd_webaudio_fft_and_quic_transport_guards
-WEBAUDIO_FFT_QUIC_ORDER_SRCS := test_prismd_webaudio_fft_and_quic_transport_guards.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/webaudio_fft_entropy_guard.cc ../src/quic_transport_order_audit.cc
+WEBAUDIO_FFT_QUIC_ORDER_SRCS := test_prismd_webaudio_fft_and_quic_transport_guards.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/webaudio_fft_entropy_guard.cc ../src/network/quic_transport_order_audit.cc
 
 RELAY_SUMMARY_AUDIT_BUDGET_EDGE_BIN := test_prismd_relay_summary_audit_budget_edge_cases
-RELAY_SUMMARY_AUDIT_BUDGET_EDGE_SRCS := test_prismd_relay_summary_audit_budget_edge_cases.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/profile_snapshot.cc ../src/audit_ledger.cc ../src/proxy_relay.cc ../src/relay_summary.cc ../src/relay_health.cc ../src/audit_summary.cc ../src/snapshot_ops.cc ../src/storage_budget.cc
+RELAY_SUMMARY_AUDIT_BUDGET_EDGE_SRCS := test_prismd_relay_summary_audit_budget_edge_cases.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/profiles/profile_snapshot.cc ../src/audit/audit_ledger.cc ../src/network/proxy_relay.cc ../src/network/relay_summary.cc ../src/network/relay_health.cc ../src/audit/audit_summary.cc ../src/snapshots/snapshot_ops.cc ../src/core/storage_budget.cc
 
 TEST_BINS += $(WEBAUDIO_FFT_QUIC_ORDER_BIN) $(RELAY_SUMMARY_AUDIT_BUDGET_EDGE_BIN)
 
 WEBGPU_WORKGROUP_FPI_TOKENS_BIN := test_prismd_webgpu_workgroup_and_fpi_tokens_guards
-WEBGPU_WORKGROUP_FPI_TOKENS_SRCS := test_prismd_webgpu_workgroup_and_fpi_tokens_guards.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/webgpu_workgroup_isolation_guard.cc ../src/fpi_tokens_locks_audit.cc
+WEBGPU_WORKGROUP_FPI_TOKENS_SRCS := test_prismd_webgpu_workgroup_and_fpi_tokens_guards.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/webgpu_workgroup_isolation_guard.cc ../src/network/fpi_tokens_locks_audit.cc
 
 LATENCY_PROTO_TIMELINE_ACTOR_EDGE_BIN := test_prismd_latency_protocol_timeline_actor_edge_cases
-LATENCY_PROTO_TIMELINE_ACTOR_EDGE_SRCS := test_prismd_latency_protocol_timeline_actor_edge_cases.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/audit_ledger.cc ../src/proxy_relay.cc ../src/relay_latency_summary.cc ../src/proxy_protocol_summary.cc ../src/audit_timeline_stats.cc ../src/audit_actor_summary.cc
+LATENCY_PROTO_TIMELINE_ACTOR_EDGE_SRCS := test_prismd_latency_protocol_timeline_actor_edge_cases.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/audit/audit_ledger.cc ../src/network/proxy_relay.cc ../src/network/relay_latency_summary.cc ../src/network/proxy_protocol_summary.cc ../src/audit/audit_timeline_stats.cc ../src/audit/audit_actor_summary.cc
 
 TEST_BINS += $(WEBGPU_WORKGROUP_FPI_TOKENS_BIN) $(LATENCY_PROTO_TIMELINE_ACTOR_EDGE_BIN)
 
 WEBGPU_ALIGN_COLR_PALETTE_BIN := test_prismd_webgpu_alignment_and_colr_palette_guards
-WEBGPU_ALIGN_COLR_PALETTE_SRCS := test_prismd_webgpu_alignment_and_colr_palette_guards.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/webgpu_storage_alignment_guard.cc ../src/fonts_colr_palette_audit.cc
+WEBGPU_ALIGN_COLR_PALETTE_SRCS := test_prismd_webgpu_alignment_and_colr_palette_guards.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/webgpu_storage_alignment_guard.cc ../src/privacy/fonts_colr_palette_audit.cc
 
 PROXY_HEALTH_AUDIT_EXP_DIGEST_BIN := test_prismd_proxy_health_audit_export_digest_edge_cases
-PROXY_HEALTH_AUDIT_EXP_DIGEST_SRCS := test_prismd_proxy_health_audit_export_digest_edge_cases.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/audit_ledger.cc ../src/proxy_relay.cc ../src/fleet_proxy_health.cc ../src/proxy_audit.cc ../src/audit_export.cc ../src/fleet_audit_digest.cc
+PROXY_HEALTH_AUDIT_EXP_DIGEST_SRCS := test_prismd_proxy_health_audit_export_digest_edge_cases.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/audit/audit_ledger.cc ../src/network/proxy_relay.cc ../src/audit/fleet_proxy_health.cc ../src/network/proxy_audit.cc ../src/audit/audit_export.cc ../src/audit/fleet_audit_digest.cc
 
 TEST_BINS += $(WEBGPU_ALIGN_COLR_PALETTE_BIN) $(PROXY_HEALTH_AUDIT_EXP_DIGEST_BIN)
 
 SCROLL_TIMELINE_QUIC_UDP_BIN := test_prismd_scroll_timeline_and_quic_udp_guards
-SCROLL_TIMELINE_QUIC_UDP_SRCS := test_prismd_scroll_timeline_and_quic_udp_guards.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/scroll_timeline_privacy_guard.cc ../src/quic_udp_payload_audit.cc
+SCROLL_TIMELINE_QUIC_UDP_SRCS := test_prismd_scroll_timeline_and_quic_udp_guards.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/scroll_timeline_privacy_guard.cc ../src/network/quic_udp_payload_audit.cc
 
 CORE_RELAY_LAUNCHER_LEDGER_LIMITER_BIN := test_prismd_core_relay_launcher_ledger_limiter_hardening
-CORE_RELAY_LAUNCHER_LEDGER_LIMITER_SRCS := test_prismd_core_relay_launcher_ledger_limiter_hardening.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/proxy_relay.cc ../src/process_launcher.cc ../src/audit_ledger.cc ../src/rate_limiter.cc
+CORE_RELAY_LAUNCHER_LEDGER_LIMITER_SRCS := test_prismd_core_relay_launcher_ledger_limiter_hardening.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/network/proxy_relay.cc ../src/core/process_launcher.cc ../src/audit/audit_ledger.cc ../src/core/rate_limiter.cc
 
 VAULT_FONT_CIRCUIT_HARDENING_BIN := test_prismd_vault_font_and_circuit_hardening
-VAULT_FONT_CIRCUIT_HARDENING_SRCS := test_prismd_vault_font_and_circuit_hardening.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/profile_snapshot.cc ../src/vault_zero_knowledge_audit.cc ../src/bundled_font_registry.cc ../src/relay_circuit_isolation.cc
+VAULT_FONT_CIRCUIT_HARDENING_SRCS := test_prismd_vault_font_and_circuit_hardening.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/profiles/profile_snapshot.cc ../src/vault/vault_zero_knowledge_audit.cc ../src/anchors/bundled_font_registry.cc ../src/network/relay_circuit_isolation.cc
 
 WEBGPU_ICE_QUIC_STREAM_BIN := test_prismd_webgpu_ice_and_quic_stream_guards
-WEBGPU_ICE_QUIC_STREAM_SRCS := test_prismd_webgpu_ice_and_quic_stream_guards.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/webgpu_ice_jitter_guard.cc ../src/quic_stream_fpi_audit.cc
+WEBGPU_ICE_QUIC_STREAM_SRCS := test_prismd_webgpu_ice_and_quic_stream_guards.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/webgpu_ice_jitter_guard.cc ../src/network/quic_stream_fpi_audit.cc
 
 RELAY_LAUNCHER_LEDGER_LIMITER_V2_BIN := test_prismd_relay_launcher_ledger_limiter_v2_hardening
-RELAY_LAUNCHER_LEDGER_LIMITER_V2_SRCS := test_prismd_relay_launcher_ledger_limiter_v2_hardening.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/proxy_relay.cc ../src/process_launcher.cc ../src/audit_ledger.cc ../src/rate_limiter.cc
+RELAY_LAUNCHER_LEDGER_LIMITER_V2_SRCS := test_prismd_relay_launcher_ledger_limiter_v2_hardening.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/network/proxy_relay.cc ../src/core/process_launcher.cc ../src/audit/audit_ledger.cc ../src/core/rate_limiter.cc
 WEBGPU_SAMPLER_TLS_KEY_UPDATE_BIN := test_prismd_webgpu_sampler_and_tls_key_update_guards
-WEBGPU_SAMPLER_TLS_KEY_UPDATE_SRCS := test_prismd_webgpu_sampler_and_tls_key_update_guards.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/webgpu_sampler_anisotropy_guard.cc ../src/tls_key_update_fpi_audit.cc
+WEBGPU_SAMPLER_TLS_KEY_UPDATE_SRCS := test_prismd_webgpu_sampler_and_tls_key_update_guards.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/webgpu_sampler_anisotropy_guard.cc ../src/network/tls_key_update_fpi_audit.cc
 
 VAULT_SYNC_RELAY_LAUNCHER_V2_BIN := test_prismd_vault_sync_relay_launcher_v2_hardening
-VAULT_SYNC_RELAY_LAUNCHER_V2_SRCS := test_prismd_vault_sync_relay_launcher_v2_hardening.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/sync_bundle.cc ../src/bundled_font_registry.cc
+VAULT_SYNC_RELAY_LAUNCHER_V2_SRCS := test_prismd_vault_sync_relay_launcher_v2_hardening.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/vault/sync_bundle.cc ../src/anchors/bundled_font_registry.cc
 CANVAS_SHADOW_QUIC_IDLE_BIN := test_prismd_canvas_shadow_blur_and_quic_idle_locks
-CANVAS_SHADOW_QUIC_IDLE_SRCS := test_prismd_canvas_shadow_blur_and_quic_idle_locks.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/canvas_shadow_blur_guard.cc ../src/quic_idle_fpi_locks_audit.cc
+CANVAS_SHADOW_QUIC_IDLE_SRCS := test_prismd_canvas_shadow_blur_and_quic_idle_locks.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/canvas_shadow_blur_guard.cc ../src/network/quic_idle_fpi_locks_audit.cc
 
 SNAPSHOT_POLICY_COLLISION_TOTP_V2_BIN := test_prismd_snapshot_policy_collision_totp_v2_hardening
-SNAPSHOT_POLICY_COLLISION_TOTP_V2_SRCS := test_prismd_snapshot_policy_collision_totp_v2_hardening.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/profile_snapshot.cc ../src/policy_engine.cc ../src/collision_audit.cc ../src/totp_rfc6238.cc ../src/proxy_relay.cc
+SNAPSHOT_POLICY_COLLISION_TOTP_V2_SRCS := test_prismd_snapshot_policy_collision_totp_v2_hardening.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/profiles/profile_snapshot.cc ../src/profiles/policy_engine.cc ../src/profiles/collision_audit.cc ../src/vault/totp_rfc6238.cc ../src/network/proxy_relay.cc
 ELEMENT_RENDER_HTTP3_PRIORITY_BIN := test_prismd_element_render_timing_and_http3_priority
-ELEMENT_RENDER_HTTP3_PRIORITY_SRCS := test_prismd_element_render_timing_and_http3_priority.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/element_render_timing_guard.cc ../src/http3_priority_fpi_audit.cc
+ELEMENT_RENDER_HTTP3_PRIORITY_SRCS := test_prismd_element_render_timing_and_http3_priority.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/element_render_timing_guard.cc ../src/network/http3_priority_fpi_audit.cc
 COOKIE_SEARCH_PROBE_TAGS_V2_BIN := test_prismd_cookie_search_probe_tags_v2_hardening
-COOKIE_SEARCH_PROBE_TAGS_V2_SRCS := test_prismd_cookie_search_probe_tags_v2_hardening.cc ../src/crypto_vault.cc ../src/profile_store.cc ../src/cookie_parser.cc ../src/profile_search.cc ../src/proxy_probe.cc ../src/profile_tags.cc
+COOKIE_SEARCH_PROBE_TAGS_V2_SRCS := test_prismd_cookie_search_probe_tags_v2_hardening.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/profiles/cookie_parser.cc ../src/profiles/profile_search.cc ../src/network/proxy_probe.cc ../src/profiles/profile_tags.cc
 TEST_BINS += $(SCROLL_TIMELINE_QUIC_UDP_BIN) $(CORE_RELAY_LAUNCHER_LEDGER_LIMITER_BIN) $(VAULT_FONT_CIRCUIT_HARDENING_BIN) $(WEBGPU_ICE_QUIC_STREAM_BIN) $(RELAY_LAUNCHER_LEDGER_LIMITER_V2_BIN) $(WEBGPU_SAMPLER_TLS_KEY_UPDATE_BIN) $(VAULT_SYNC_RELAY_LAUNCHER_V2_BIN) $(CANVAS_SHADOW_QUIC_IDLE_BIN) $(SNAPSHOT_POLICY_COLLISION_TOTP_V2_BIN) $(ELEMENT_RENDER_HTTP3_PRIORITY_BIN) $(COOKIE_SEARCH_PROBE_TAGS_V2_BIN)
 
 all: test
@@ -1383,16 +1383,16 @@ test:
 	./$(HEALTH_VAULT_HARDEN_BIN); \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(POLICY_RELAY_HARDEN_SRCS) -o $(POLICY_RELAY_HARDEN_BIN) $(LDFLAGS); \
 	./$(POLICY_RELAY_HARDEN_BIN); \
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $(WAVE20_21_PRIV_SRCS) -o $(WAVE20_21_PRIV_BIN) $(LDFLAGS); \
-	./$(WAVE20_21_PRIV_BIN); \
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(TLS_WEBLOCKS_PRIV_SRCS) -o $(TLS_WEBLOCKS_PRIV_BIN) $(LDFLAGS); \
+	./$(TLS_WEBLOCKS_PRIV_BIN); \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(SNAP_COV_PATCH_HARDEN_SRCS) -o $(SNAP_COV_PATCH_HARDEN_BIN) $(LDFLAGS); \
 	./$(SNAP_COV_PATCH_HARDEN_BIN); \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(AUDIT_DIGEST_PLAT_HARDEN_SRCS) -o $(AUDIT_DIGEST_PLAT_HARDEN_BIN) $(LDFLAGS); \
 	./$(AUDIT_DIGEST_PLAT_HARDEN_BIN); \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(FONT_REG_PORT_KEY_HARDEN_SRCS) -o $(FONT_REG_PORT_KEY_HARDEN_BIN) $(LDFLAGS); \
 	./$(FONT_REG_PORT_KEY_HARDEN_BIN); \
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $(WAVE22_23_PRIV_SRCS) -o $(WAVE22_23_PRIV_BIN) $(LDFLAGS); \
-	./$(WAVE22_23_PRIV_BIN); \
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(CSS_WEBRTC_PRIV_SRCS) -o $(CSS_WEBRTC_PRIV_BIN) $(LDFLAGS); \
+	./$(CSS_WEBRTC_PRIV_BIN); \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(RELAY_LAUNCH_LEDGER_LIM_EDGE_SRCS) -o $(RELAY_LAUNCH_LEDGER_LIM_EDGE_BIN) $(LDFLAGS); \
 	./$(RELAY_LAUNCH_LEDGER_LIM_EDGE_BIN); \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(SVG_TLS_WEBGPU_SUBGRID_SRCS) -o $(SVG_TLS_WEBGPU_SUBGRID_BIN) $(LDFLAGS); \

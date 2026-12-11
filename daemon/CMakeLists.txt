@@ -117,7 +117,7 @@ endif()
 # Target 2: prismd (Native C++20 Control Plane Daemon executable)
 # 1:1 parity with all daemon/src/*.cc translation units in daemon/Makefile
 # ------------------------------------------------------------------------------
-file(GLOB PRISMD_SOURCES CONFIGURE_DEPENDS
+file(GLOB_RECURSE PRISMD_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc"
 )
 list(SORT PRISMD_SOURCES)
@@ -132,7 +132,17 @@ endif()
 
 add_executable(prismd ${PRISMD_SOURCES})
 
-target_include_directories(prismd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(prismd PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/vault"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/profiles"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/snapshots"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/network"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/anchors"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/audit"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/privacy"
+)
 
 target_link_libraries(prismd
   PRIVATE

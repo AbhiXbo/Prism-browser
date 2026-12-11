@@ -39,7 +39,7 @@ CABI_EXPORT_SYMBOL_RE = re.compile(
     re.MULTILINE,
 )
 
-WAVE_20_21_ENDPOINTS: tuple[tuple[str, str], ...] = (
+PRIVACY_GUARD_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("tls-keyshare-weblocks-guard", "getTlsKeyshareWeblocksGuard"),
     ("resize-observer-text-audit", "getResizeObserverTextAudit"),
     ("privacy-sandbox-fpi-guard", "getPrivacySandboxFpiGuard"),
@@ -208,7 +208,7 @@ class TestWave20And21PrivacyEndpointWiring(unittest.TestCase):
         )
 
     def test_wave_20_21_endpoints_present_in_api_client(self) -> None:
-        for slug, method_name in WAVE_20_21_ENDPOINTS:
+        for slug, method_name in PRIVACY_GUARD_ENDPOINTS:
             with self.subTest(endpoint=slug, method=method_name):
                 endpoint_path = f"/api/v1/privacy/{slug}"
                 self.assertIn(
@@ -229,7 +229,7 @@ class TestWave20And21PrivacyEndpointWiring(unittest.TestCase):
                 )
 
     def test_wave_20_21_client_methods_referenced_in_diagnostics_screen(self) -> None:
-        for slug, method_name in WAVE_20_21_ENDPOINTS:
+        for slug, method_name in PRIVACY_GUARD_ENDPOINTS:
             with self.subTest(endpoint=slug, method=method_name):
                 self.assertRegex(
                     self.diagnostics_text,
