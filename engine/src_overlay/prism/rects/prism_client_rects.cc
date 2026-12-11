@@ -56,20 +56,20 @@ inline constexpr double kHalfDeltaScale = 0.499999;
 
   double dw = 0.0;
   if (base_width > 0.0) {
-    const double min_dw = -std::min(half_bound, base_width * 0.5);
+    const double min_dw = -(std::min)(half_bound, base_width * 0.5);
     dw = std::clamp(u_width * half_bound, min_dw, half_bound);
   }
 
   double dh = 0.0;
   if (base_height > 0.0) {
-    const double min_dh = -std::min(half_bound, base_height * 0.5);
+    const double min_dh = -(std::min)(half_bound, base_height * 0.5);
     dh = std::clamp(u_height * half_bound, min_dh, half_bound);
   }
 
   const double next_left = NormalizeZero(base_left + dx);
   const double next_top = NormalizeZero(base_top + dy);
-  const double next_width = NormalizeZero(std::max(0.0, base_width + dw));
-  const double next_height = NormalizeZero(std::max(0.0, base_height + dh));
+  const double next_width = NormalizeZero((std::max)(0.0, base_width + dw));
+  const double next_height = NormalizeZero((std::max)(0.0, base_height + dh));
 
   const DomRect candidate =
       DomRect::FromXYWH(next_left, next_top, next_width, next_height);

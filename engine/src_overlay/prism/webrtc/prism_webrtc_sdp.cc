@@ -6,10 +6,12 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <limits>
 #include <mutex>
 #include <shared_mutex>
+#include <system_error>
 #include <utility>
 #include <vector>
 

@@ -2,6 +2,7 @@
 #ifndef PRISM_STORAGE_QUOTA_H_
 #define PRISM_STORAGE_QUOTA_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>

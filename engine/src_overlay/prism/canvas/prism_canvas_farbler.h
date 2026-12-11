@@ -40,7 +40,7 @@ struct PixelBufferView {
 
   [[nodiscard]] constexpr bool IsValid() const noexcept {
     if (data.data() == nullptr || data.empty() || width == 0 || height == 0) return false;
-    constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
+    constexpr std::size_t kMaxSize = (std::numeric_limits<std::size_t>::max)();
     if (static_cast<std::size_t>(width) > kMaxSize / 4u) return false;
     const std::size_t min_row_bytes = static_cast<std::size_t>(width) * 4u;
     const std::size_t stride = EffectiveStride();

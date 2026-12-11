@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -81,7 +84,16 @@ prism::autofill_vault::OriginScope ParseOriginScope(std::string_view profile,
   auto colon = rest.rfind(':');
   if (colon != std::string_view::npos) {
     sc.origin_host = std::string(rest.substr(0, colon));
-    sc.origin_port = static_cast<std::uint16_t>(std::atoi(std::string(rest.substr(colon + 1)).c_str()));
+    const std::string_view port_sv = rest.substr(colon + 1);
+    std::uint32_t parsed_port = 0u;
+    const auto [ptr, ec] =
+        std::from_chars(port_sv.data(), port_sv.data() + port_sv.size(), parsed_port);
+    if (ec == std::errc() && ptr == port_sv.data() + port_sv.size() &&
+        parsed_port >= 1u && parsed_port <= 65535u) {
+      sc.origin_port = static_cast<std::uint16_t>(parsed_port);
+    } else {
+      sc.origin_port = 0u;
+    }
   } else {
     sc.origin_host = std::string(rest);
     sc.origin_port = prism::autofill_vault::DefaultPortForScheme(sc.origin_scheme);
@@ -563,8 +575,8 @@ int32_t prism_screen_validate_geometry(int32_t width, int32_t height, double dpr
     m.visual_viewport_height = static_cast<double>(m.inner_height);
     m.visual_viewport_scale = 1.0;
     m.device_pixel_ratio = dpr;
-    m.physical_width = static_cast<std::int32_t>(std::lround(static_cast<double>(width) * dpr));
-    m.physical_height = static_cast<std::int32_t>(std::lround(static_cast<double>(height) * dpr));
+    m.physical_width = static_cast<std::int32_t>(std::llround(static_cast<double>(width) * dpr));
+    m.physical_height = static_cast<std::int32_t>(std::llround(static_cast<double>(height) * dpr));
     m.pointer = prism::screen::PointerType::kFine;
     m.any_pointer = prism::screen::PointerType::kFine;
     m.hover = prism::screen::HoverCapability::kHover;

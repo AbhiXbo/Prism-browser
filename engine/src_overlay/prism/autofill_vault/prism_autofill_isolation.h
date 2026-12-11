@@ -14,6 +14,10 @@
 #include <string_view>
 #include <vector>
 
+#if defined(_WIN32) && defined(SecureZeroMemory)
+#undef SecureZeroMemory
+#endif
+
 namespace prism::autofill_vault {
 
 void SecureZeroMemory(void* ptr, std::size_t size) noexcept;

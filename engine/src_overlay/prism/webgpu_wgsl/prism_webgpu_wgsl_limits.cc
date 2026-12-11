@@ -397,7 +397,7 @@ DeviceNegotiationResult NegotiateDevice(
       res.error_message = "maxTextureDimension2D exceeds normalized adapter limit";
       return res;
     }
-    granted.max_texture_dimension_2d = std::max(req, granted.max_texture_dimension_2d);
+    granted.max_texture_dimension_2d = (std::max)(req, granted.max_texture_dimension_2d);
   }
   if (required_limits.max_buffer_size.has_value()) {
     const uint64_t req = *required_limits.max_buffer_size;
@@ -406,7 +406,7 @@ DeviceNegotiationResult NegotiateDevice(
       res.error_message = "maxBufferSize exceeds normalized adapter limit";
       return res;
     }
-    granted.max_buffer_size = std::max(req, granted.max_buffer_size);
+    granted.max_buffer_size = (std::max)(req, granted.max_buffer_size);
   }
   if (required_limits.min_uniform_buffer_offset_alignment.has_value()) {
     const uint32_t req = *required_limits.min_uniform_buffer_offset_alignment;
@@ -415,7 +415,7 @@ DeviceNegotiationResult NegotiateDevice(
       res.error_message = "Invalid minUniformBufferOffsetAlignment";
       return res;
     }
-    granted.min_uniform_buffer_offset_alignment = std::min(req, granted.min_uniform_buffer_offset_alignment);
+    granted.min_uniform_buffer_offset_alignment = (std::min)(req, granted.min_uniform_buffer_offset_alignment);
   }
 
   res.accepted = true;
@@ -660,8 +660,8 @@ std::uint32_t ClampComputeWorkgroupInvocations(
 uint32_t ClampWorkgroupStorageBytes(
     uint32_t raw_bytes,
     uint32_t tier_max_bytes) noexcept {
-  const uint32_t effective_cap = std::max(tier_max_bytes, 16384U);
-  const uint32_t bounded = std::min(raw_bytes, effective_cap);
+  const uint32_t effective_cap = (std::max)(tier_max_bytes, 16384U);
+  const uint32_t bounded = (std::min)(raw_bytes, effective_cap);
   if (bounded >= 65536U) {
     return 65536U;
   }

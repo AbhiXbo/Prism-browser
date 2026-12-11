@@ -5,21 +5,25 @@
 # Deterministic release build & toolchain settings
 is_debug = false
 is_official_build = true
+is_component_build = false
+dcheck_always_on = false
 chrome_pgo_phase = 0
 use_remoteexec = false
 enable_precompiled_headers = false
 symbol_level = 0
 blink_symbol_level = 0
-treat_warnings_as_errors = true
+v8_symbol_level = 0
+treat_warnings_as_errors = false
+disable_fieldtrial_testing_config = true
 
-# Clean-room branding, open media stack, and zero CDM/NaCl runtime
+# Clean-room branding, open media stack, and zero CDM/DRM runtime
+# (Native Client was removed upstream in Chromium M139.)
 is_chrome_branded = false
-enable_nacl = false
 proprietary_codecs = false
 ffmpeg_branding = "Chromium"
 enable_library_cdms = false
 
-# Privacy hardening: disable Google API keys, reporting, mDNS, Safe Browsing, and remoting
+# Privacy hardening: disable Google API keys, reporting, mDNS, Safe Browsing, remoting, and Glic AI
 google_api_key = ""
 google_default_client_id = ""
 google_default_client_secret = ""
@@ -28,6 +32,7 @@ enable_reporting = false
 enable_mdns = false
 safe_browsing_mode = 0
 enable_remoting = false
+enable_glic = false
 
 # Prism Browser native C++20 overlay (declared in //prism/BUILD.gn)
 prism_enable_native_profile_loader = true

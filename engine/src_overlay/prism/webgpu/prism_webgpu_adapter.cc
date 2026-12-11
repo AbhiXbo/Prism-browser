@@ -460,7 +460,7 @@ std::uint32_t ClampStorageBufferOffsetAlignment(
     }
     return 256U;
   };
-  return std::max(clamp_to_tier(raw_alignment), clamp_to_tier(tier_min_alignment));
+  return (std::max)(clamp_to_tier(raw_alignment), clamp_to_tier(tier_min_alignment));
 }
 
 std::uint32_t ClampMaxBindGroupsPlusVertexBuffers(
@@ -469,7 +469,7 @@ std::uint32_t ClampMaxBindGroupsPlusVertexBuffers(
   constexpr auto clamp_to_tier = [](std::uint32_t value) noexcept -> std::uint32_t {
     return (value >= 32U) ? 32U : 24U;
   };
-  return std::min(clamp_to_tier(raw_limit), clamp_to_tier(tier_max));
+  return (std::min)(clamp_to_tier(raw_limit), clamp_to_tier(tier_max));
 }
 
 std::uint32_t ClampSamplerMaxAnisotropy(
@@ -484,7 +484,7 @@ std::uint32_t ClampSamplerMaxAnisotropy(
     }
     return 4U;
   };
-  return std::min(canonicalize(raw_anisotropy), canonicalize(tier_max));
+  return (std::min)(canonicalize(raw_anisotropy), canonicalize(tier_max));
 }
 
 std::uint32_t ClampVertexBufferArrayStride(

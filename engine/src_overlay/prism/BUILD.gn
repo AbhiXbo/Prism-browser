@@ -12,15 +12,24 @@ declare_args() {
 assert(prism_cpp20_module_count == 35,
        "The Prism overlay requires exactly 35 C++20 modules")
 
+config("prism_public_config") {
+  include_dirs = [ "//" ]
+}
+
 # Chromium already enables C++20 and its own strict warning set. The overlay
 # must not inject -Werror here: warnings-as-errors is controlled by the
 # `treat_warnings_as_errors` build arg, and the module sources are verified
-# separately by the engine/ffi C++20 build.
+# separately by the engine/ffi C++20 build. Keep cflags_cc scoped to Prism
+# targets (not public_configs) so downstream targets keep their own flags.
 config("prism_cxx20_config") {
-  include_dirs = [ "//" ]
   if (is_win) {
-    cflags_cc = [ "/std:c++20" ]
+    # Both MSVC (cl.exe) and clang-cl accept /std:c++20 and /Zc:__cplusplus.
+    cflags_cc = [
+      "/std:c++20",
+      "/Zc:__cplusplus",
+    ]
   } else {
+    # Clang and GCC on Linux, macOS, and Android.
     cflags_cc = [ "-std=c++20" ]
   }
 }
@@ -34,7 +43,8 @@ template("prism_module") {
     if (defined(invoker.public_deps)) {
       public_deps = invoker.public_deps
     }
-    public_configs = [ ":prism_cxx20_config" ]
+    configs += [ ":prism_cxx20_config" ]
+    public_configs = [ ":prism_public_config" ]
   }
 }
 

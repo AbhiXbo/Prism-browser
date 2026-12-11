@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace prism::screen {
@@ -942,8 +943,8 @@ void QuantizeLetterboxViewport(std::int32_t raw_width,
                                std::int32_t raw_height,
                                std::int32_t* out_width,
                                std::int32_t* out_height) noexcept {
-  const std::int32_t clamped_width = std::max(raw_width, kLetterboxMinWidth);
-  const std::int32_t clamped_height = std::max(raw_height, kLetterboxMinHeight);
+  const std::int32_t clamped_width = (std::max)(raw_width, kLetterboxMinWidth);
+  const std::int32_t clamped_height = (std::max)(raw_height, kLetterboxMinHeight);
 
   const std::int32_t quantized_width =
       (clamped_width / kLetterboxWidthStep) * kLetterboxWidthStep;

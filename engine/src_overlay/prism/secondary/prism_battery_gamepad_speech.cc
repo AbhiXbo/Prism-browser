@@ -47,7 +47,8 @@ std::string EscapeJsString(std::string_view input) {
   static constexpr char kHex[] = "0123456789abcdef";
   std::string out;
   out.reserve(input.size() + 4);
-  for (unsigned char ch : input) {
+  for (char raw : input) {
+    const auto ch = static_cast<unsigned char>(raw);
     switch (ch) {
       case '\\':
         out += "\\\\";

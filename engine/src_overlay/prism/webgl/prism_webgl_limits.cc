@@ -5,6 +5,7 @@
 #include <cmath>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace prism::webgl {
@@ -131,7 +132,7 @@ std::vector<std::string> MakeAdrenoWebGl2Extensions() {
   return false;
 }
 
-[[nodiscard]] constexpr bool IsValidAliasedRange(
+[[nodiscard]] inline bool IsValidAliasedRange(
     const std::array<float, 2>& range) noexcept {
   return std::isfinite(range[0]) && std::isfinite(range[1]) &&
          range[0] > 0.0f && range[0] <= range[1];
@@ -387,7 +388,7 @@ int ClampMaxDrawBuffers(int raw_buffers) noexcept {
 std::int32_t ClampSamplerMaxAnisotropy(std::int32_t raw_anisotropy,
                                        std::int32_t hardware_cap) noexcept {
   const std::int32_t effective_cap =
-      std::min(std::max(hardware_cap, std::int32_t{1}), std::int32_t{16});
+      (std::min)((std::max)(hardware_cap, std::int32_t{1}), std::int32_t{16});
   return std::clamp(raw_anisotropy, std::int32_t{1}, effective_cap);
 }
 

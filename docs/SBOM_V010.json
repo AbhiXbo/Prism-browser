@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:54c17c41-25f0-5287-81b5-eb69f3f1d57c",
+  "serialNumber": "urn:uuid:336bdd1c-f627-503f-8943-f4af94e9a2c2",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-11T12:45:01Z",
+    "timestamp": "2026-12-11T13:29:28Z",
     "tools": {
       "components": [
         {
@@ -64,7 +64,7 @@
         },
         {
           "name": "prism:total_scanned_bytes",
-          "value": "26710307"
+          "value": "26788654"
         },
         {
           "name": "prism:key_binaries_present",
@@ -107,7 +107,7 @@
         },
         {
           "name": "prism:total_bytes",
-          "value": "9067088"
+          "value": "9145435"
         },
         {
           "name": "prism:extensions",
@@ -117,7 +117,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "0f6771035657e62ca5c1d81d58063c6d3ff7d515d4ee6ec6eed55007721f5f40"
+          "content": "e62dffd70f15d1bddfc802fe651100660588486a3255754168b10e1d1d778755"
         }
       ]
     },
@@ -285,7 +285,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "5095ed995265671737060f54711f437f90eba2200c9a33de0d6f6415b4c70a1a"
+          "content": "1625507fe63d361972c0baa70776458296161704a0f6aeaf94522375b8fed6df"
         }
       ]
     },
@@ -349,7 +349,7 @@
         },
         {
           "name": "prism:size_bytes",
-          "value": "1157496"
+          "value": "1157416"
         },
         {
           "name": "prism:executable",
@@ -359,7 +359,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "26cd1f3538d7e11c7cb13b9b3899e3535364eab74fcae394c6eebca9cd516244"
+          "content": "dac7fc2671a36940f9fb51e22642e332c899f4e8d656fab0cc68d6d554bc6d78"
         }
       ]
     },

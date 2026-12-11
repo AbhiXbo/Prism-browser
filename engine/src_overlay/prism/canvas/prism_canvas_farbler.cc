@@ -267,7 +267,7 @@ double QuantizeSvgTextLength(double raw_length) noexcept {
   }
   constexpr double kBucketPx = 0.125;
   constexpr double kInvBucketPx = 8.0;
-  if (raw_length > std::numeric_limits<double>::max() * kBucketPx) {
+  if (raw_length > (std::numeric_limits<double>::max)() * kBucketPx) {
     return raw_length;
   }
   const double quantized = std::round(raw_length * kInvBucketPx) * kBucketPx;
@@ -283,7 +283,7 @@ double QuantizeCanvasTextMetric(double raw_px) noexcept {
   }
   constexpr double kStepPx = 0.05;
   constexpr double kInvStepPx = 20.0;
-  if (std::abs(raw_px) > std::numeric_limits<double>::max() * kStepPx) {
+  if (std::abs(raw_px) > (std::numeric_limits<double>::max)() * kStepPx) {
     return raw_px;
   }
   const double quantized = std::round(raw_px * kInvStepPx) / kInvStepPx;
@@ -311,7 +311,7 @@ double ClampShadowBlurRadiusPx(double raw_radius_px) noexcept {
     return 0.0;
   }
   constexpr double kMaxShadowBlurRadiusPx = 64.0;
-  const double clamped = std::min(raw_radius_px, kMaxShadowBlurRadiusPx);
+  const double clamped = (std::min)(raw_radius_px, kMaxShadowBlurRadiusPx);
   const double quantized = std::floor(clamped * 2.0) * 0.5;
   if (!std::isfinite(quantized) || quantized <= 0.0) {
     return 0.0;

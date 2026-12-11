@@ -2,6 +2,7 @@
 #ifndef PRISM_SENSORS_PRISM_SENSOR_PERMISSION_API_H_
 #define PRISM_SENSORS_PRISM_SENSOR_PERMISSION_API_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>

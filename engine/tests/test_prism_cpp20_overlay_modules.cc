@@ -9,8 +9,14 @@
 // invariant — no randomness, no tolerance for "sometimes green".
 
 #include "prism_cabi.h"
+#if __has_include("prism/webgl/prism_webgl_limits.h")
+#include "prism/webgl/prism_webgl_limits.h"
+#else
+#include "../src_overlay/prism/webgl/prism_webgl_limits.h"
+#endif
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +24,8 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -1486,6 +1494,362 @@ void TestNullAndEmptyStringSafety() {
   (void)q;
 }
 
+void TestWebGlAliasedRangeRejection() {
+  const auto has_diag_code = [](const prism::webgl::CoherenceResult& res,
+                                const char* code) {
+    for (const auto& d : res.diagnostics) {
+      if (d.code == code) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const auto win_opt = prism::webgl::SynthesizeWebGlProfile(
+      prism::webgl::TargetOs::kWindows,
+      prism::webgl::GpuPreset::kNvidiaRtx4070);
+  Check(win_opt.has_value(), "synthesize Windows NVIDIA WebGL profile");
+  if (!win_opt.has_value()) {
+    return;
+  }
+
+  const auto baseline = prism::webgl::VerifyWebGlCoherence(
+      prism::webgl::TargetOs::kWindows, *win_opt);
+  Check(baseline.ok, "baseline Windows WebGL profile must be coherent");
+
+  // Valid degenerate positive range [1.0, 1.0] must be accepted.
+  {
+    auto p = *win_opt;
+    p.limits.aliased_line_width_range = {1.0f, 1.0f};
+    p.limits.aliased_point_size_range = {1.0f, 1.0f};
+    const auto res = prism::webgl::VerifyWebGlCoherence(
+        prism::webgl::TargetOs::kWindows, p);
+    Check(res.ok, "WebGL equal positive aliased ranges accepted");
+  }
+
+  const float kNan = std::numeric_limits<float>::quiet_NaN();
+  const float kInf = std::numeric_limits<float>::infinity();
+  const std::array<std::array<float, 2>, 12> kInvalidRanges = {{
+      {kNan, 1.0f},
+      {1.0f, kNan},
+      {kNan, kNan},
+      {kInf, kInf},
+      {1.0f, kInf},
+      {-kInf, 1.0f},
+      {-kInf, kInf},
+      {2.0f, 1.0f},
+      {1024.0f, 1.0f},
+      {0.0f, 1.0f},
+      {-1.0f, 1.0f},
+      {-2.0f, -1.0f},
+  }};
+
+  for (const auto& bad : kInvalidRanges) {
+    auto line_bad = *win_opt;
+    line_bad.limits.aliased_line_width_range = bad;
+    const auto line_res = prism::webgl::VerifyWebGlCoherence(
+        prism::webgl::TargetOs::kWindows, line_bad);
+    Check(!line_res.ok,
+          "WebGL rejects NaN/Inf/inverted/non-positive aliased_line_width_range");
+    Check(has_diag_code(line_res, "INVALID_WEBGL_ALIASED_RANGE"),
+          "WebGL reports INVALID_WEBGL_ALIASED_RANGE for line width");
+
+    auto point_bad = *win_opt;
+    point_bad.limits.aliased_point_size_range = bad;
+    const auto point_res = prism::webgl::VerifyWebGlCoherence(
+        prism::webgl::TargetOs::kWindows, point_bad);
+    Check(!point_res.ok,
+          "WebGL rejects NaN/Inf/inverted/non-positive aliased_point_size_range");
+    Check(has_diag_code(point_res, "INVALID_WEBGL_ALIASED_RANGE"),
+          "WebGL reports INVALID_WEBGL_ALIASED_RANGE for point size");
+  }
+
+  // Also verify macOS Metal preset rejects inverted/NaN/Inf aliased ranges.
+  const auto mac_opt = prism::webgl::SynthesizeWebGlProfile(
+      prism::webgl::TargetOs::kMacOs, prism::webgl::GpuPreset::kAppleM3);
+  Check(mac_opt.has_value(), "synthesize macOS Apple M3 WebGL profile");
+  if (mac_opt.has_value()) {
+    auto p = *mac_opt;
+    p.limits.aliased_point_size_range = {64.0f, 1.0f};
+    const auto res = prism::webgl::VerifyWebGlCoherence(
+        prism::webgl::TargetOs::kMacOs, p);
+    Check(!res.ok && has_diag_code(res, "INVALID_WEBGL_ALIASED_RANGE"),
+          "macOS WebGL rejects inverted aliased_point_size_range");
+  }
+}
+
+void TestOversizedCabiStringRejection() {
+  const std::string exact_4096(4096u, 'x');
+  const std::string over_4097(4097u, 'a');
+  const std::string over_8192(8192u, 'z');
+
+  // Exact 4096-byte strings pass ValidateBoundedCString (not INVALID_ARG).
+  Expect(prism_hardware_bus_is_blocked(exact_4096.c_str()), 1,
+         "hardware bus accepts 4096-byte string as unknown-blocked");
+  Expect(prism_tls_validate_ja4_profile(exact_4096.c_str()), 0,
+         "JA4 evaluates 4096-byte string without INVALID_ARG");
+  Expect(prism_tls_validate_alpn_order(exact_4096.c_str()), 0,
+         "ALPN evaluates 4096-byte string without INVALID_ARG");
+  Expect(prism_http2_validate_settings_order(exact_4096.c_str()), 0,
+         "HTTP/2 SETTINGS evaluates 4096-byte string without INVALID_ARG");
+
+  // Oversized (>4096 byte) strings must return PRISM_ERR_INVALID_ARG across
+  // every string-accepting C-ABI entry point and parameter position.
+  for (const std::string* bad_ptr : {&over_4097, &over_8192}) {
+    const char* bad = bad_ptr->c_str();
+    Expect(prism_hardware_bus_is_blocked(bad), PRISM_ERR_INVALID_ARG,
+           "hardware bus rejects >4096 string");
+    Expect(prism_tls_validate_ja4_profile(bad), PRISM_ERR_INVALID_ARG,
+           "JA4 rejects >4096 string");
+    Expect(prism_webrtc_check_policy(bad), PRISM_ERR_INVALID_ARG,
+           "webrtc policy rejects >4096 string");
+    Expect(prism_timezone_validate_iana(bad), PRISM_ERR_INVALID_ARG,
+           "timezone rejects >4096 string");
+    Expect(prism_tls_validate_alpn_order(bad), PRISM_ERR_INVALID_ARG,
+           "ALPN rejects >4096 string");
+    Expect(prism_http2_validate_settings_order(bad), PRISM_ERR_INVALID_ARG,
+           "HTTP/2 SETTINGS rejects >4096 string");
+    Expect(prism_tls_validate_key_share_groups(bad), PRISM_ERR_INVALID_ARG,
+           "key-share groups rejects >4096 string");
+    Expect(prism_tls_validate_sigalgs_order(bad), PRISM_ERR_INVALID_ARG,
+           "sigalgs rejects >4096 string");
+    Expect(prism_tls_validate_cert_compression_algs(bad), PRISM_ERR_INVALID_ARG,
+           "cert-compression rejects >4096 string");
+    Expect(prism_quic_validate_transport_params_order(bad),
+           PRISM_ERR_INVALID_ARG, "QUIC transport params rejects >4096 string");
+    Expect(prism_webgpu_validate_shader_tier(bad, 32), PRISM_ERR_INVALID_ARG,
+           "WebGPU shader tier rejects >4096 vendor");
+
+    Expect(prism_webgl_validate_pair(bad, "ANGLE (NVIDIA, Direct3D11)"),
+           PRISM_ERR_INVALID_ARG, "WebGL pair rejects >4096 OS");
+    Expect(prism_webgl_validate_pair("windows", bad), PRISM_ERR_INVALID_ARG,
+           "WebGL pair rejects >4096 renderer");
+
+    Expect(prism_ua_validate_coherence(bad, "Mozilla/5.0"),
+           PRISM_ERR_INVALID_ARG, "UA coherence rejects >4096 OS");
+    Expect(prism_ua_validate_coherence("windows", bad), PRISM_ERR_INVALID_ARG,
+           "UA coherence rejects >4096 user_agent");
+
+    Expect(prism_fonts_verify_os_allowlist(bad, "Segoe UI"),
+           PRISM_ERR_INVALID_ARG, "fonts allowlist rejects >4096 OS");
+    Expect(prism_fonts_verify_os_allowlist("windows", bad),
+           PRISM_ERR_INVALID_ARG, "fonts allowlist rejects >4096 font");
+    Expect(prism_fonts_verify_bundled_visibility(bad, "Segoe UI"),
+           PRISM_ERR_INVALID_ARG, "fonts bundled rejects >4096 OS");
+    Expect(prism_fonts_verify_bundled_visibility("windows", bad),
+           PRISM_ERR_INVALID_ARG, "fonts bundled rejects >4096 font");
+
+    Expect(prism_canvas_validate_color_space(bad, "srgb"),
+           PRISM_ERR_INVALID_ARG, "canvas color space rejects >4096 OS");
+    Expect(prism_canvas_validate_color_space("windows", bad),
+           PRISM_ERR_INVALID_ARG,
+           "canvas color space rejects >4096 color_space");
+
+    Expect(prism_intl_validate_locale_coherence(bad, "America/New_York"),
+           PRISM_ERR_INVALID_ARG, "intl coherence rejects >4096 locale");
+    Expect(prism_intl_validate_locale_coherence("en-US", bad),
+           PRISM_ERR_INVALID_ARG, "intl coherence rejects >4096 timezone");
+
+    Expect(prism_autofill_check_scope(bad, "https://a.example", "prof-a",
+                                      "https://a.example"),
+           PRISM_ERR_INVALID_ARG, "autofill rejects >4096 profile_a");
+    Expect(prism_autofill_check_scope("prof-a", bad, "prof-a",
+                                      "https://a.example"),
+           PRISM_ERR_INVALID_ARG, "autofill rejects >4096 origin_a");
+    Expect(prism_autofill_check_scope("prof-a", "https://a.example", bad,
+                                      "https://a.example"),
+           PRISM_ERR_INVALID_ARG, "autofill rejects >4096 profile_b");
+    Expect(prism_autofill_check_scope("prof-a", "https://a.example", "prof-a",
+                                      bad),
+           PRISM_ERR_INVALID_ARG, "autofill rejects >4096 origin_b");
+
+    Expect(prism_webauthn_test_isolation(bad, "bank.example", "prof-b"),
+           PRISM_ERR_INVALID_ARG, "webauthn rejects >4096 profile_id");
+    Expect(prism_webauthn_test_isolation("prof-a", bad, "prof-b"),
+           PRISM_ERR_INVALID_ARG, "webauthn rejects >4096 rp_id");
+    Expect(prism_webauthn_test_isolation("prof-a", "bank.example", bad),
+           PRISM_ERR_INVALID_ARG, "webauthn rejects >4096 attacker_profile_id");
+
+    Expect(prism_tls_verify_ticket_partition(bad, "https://a.example", "prof-a",
+                                             "https://a.example"),
+           PRISM_ERR_INVALID_ARG, "ticket partition rejects >4096 profile_a");
+    Expect(prism_tls_verify_ticket_partition("prof-a", bad, "prof-a",
+                                             "https://a.example"),
+           PRISM_ERR_INVALID_ARG, "ticket partition rejects >4096 top_site_a");
+    Expect(prism_tls_verify_ticket_partition("prof-a", "https://a.example", bad,
+                                             "https://a.example"),
+           PRISM_ERR_INVALID_ARG, "ticket partition rejects >4096 profile_b");
+    Expect(prism_tls_verify_ticket_partition("prof-a", "https://a.example",
+                                             "prof-a", bad),
+           PRISM_ERR_INVALID_ARG, "ticket partition rejects >4096 top_site_b");
+
+    Expect(prism_storage_verify_broadcast_scope(bad, "https://a.example",
+                                                "prof-a", "https://a.example"),
+           PRISM_ERR_INVALID_ARG, "broadcast scope rejects >4096 profile_a");
+    Expect(prism_storage_verify_broadcast_scope("prof-a", bad, "prof-a",
+                                                "https://a.example"),
+           PRISM_ERR_INVALID_ARG, "broadcast scope rejects >4096 top_site_a");
+    Expect(prism_storage_verify_broadcast_scope("prof-a", "https://a.example",
+                                                bad, "https://a.example"),
+           PRISM_ERR_INVALID_ARG, "broadcast scope rejects >4096 profile_b");
+    Expect(prism_storage_verify_broadcast_scope("prof-a", "https://a.example",
+                                                "prof-a", bad),
+           PRISM_ERR_INVALID_ARG, "broadcast scope rejects >4096 top_site_b");
+  }
+}
+
+void TestZeroLengthBufferHandling() {
+  constexpr uint64_t kSeed = 0x505249534D0000A5ULL;
+
+  // (nullptr, 0) is a valid size query.
+  const int32_t needed = prism_biometrics_generate_trajectory(
+      kSeed, 0.0, 0.0, 250.0, 180.0, 64.0, nullptr, 0u);
+  Check(needed > 2, "zero-length size query returns positive required size");
+
+  // (non_null, 0) must return PRISM_ERR_BUFFER_TOO_SMALL without writing.
+  char sentinel = 'Z';
+  Expect(prism_biometrics_generate_trajectory(
+             kSeed, 0.0, 0.0, 250.0, 180.0, 64.0, &sentinel, 0u),
+         PRISM_ERR_BUFFER_TOO_SMALL,
+         "non-null zero-length buffer returns BUFFER_TOO_SMALL");
+  Check(sentinel == 'Z',
+        "non-null zero-length buffer must not be modified on error");
+
+  // (non_null, 1) must also fail cleanly without touching the sentinel.
+  Expect(prism_biometrics_generate_trajectory(
+             kSeed, 0.0, 0.0, 250.0, 180.0, 64.0, &sentinel, 1u),
+         PRISM_ERR_BUFFER_TOO_SMALL,
+         "non-null 1-byte buffer returns BUFFER_TOO_SMALL");
+  Check(sentinel == 'Z', "1-byte buffer must not be modified on error");
+
+  // (nullptr, non_zero) must return PRISM_ERR_INVALID_ARG.
+  Expect(prism_biometrics_generate_trajectory(
+             kSeed, 0.0, 0.0, 250.0, 180.0, 64.0, nullptr, 1u),
+         PRISM_ERR_INVALID_ARG, "nullptr with buf_len=1 returns INVALID_ARG");
+  Expect(prism_biometrics_generate_trajectory(
+             kSeed, 0.0, 0.0, 250.0, 180.0, 64.0, nullptr,
+             static_cast<std::size_t>(needed)),
+         PRISM_ERR_INVALID_ARG,
+         "nullptr with exact needed buf_len returns INVALID_ARG");
+
+  // Exact-fit minus 1 must preserve every sentinel byte.
+  if (needed > 1) {
+    std::string under_buf(static_cast<std::size_t>(needed - 1), 'Z');
+    Expect(prism_biometrics_generate_trajectory(
+               kSeed, 0.0, 0.0, 250.0, 180.0, 64.0, under_buf.data(),
+               under_buf.size()),
+           PRISM_ERR_BUFFER_TOO_SMALL,
+           "needed-1 buffer returns BUFFER_TOO_SMALL");
+    bool untouched = true;
+    for (char c : under_buf) {
+      if (c != 'Z') {
+        untouched = false;
+        break;
+      }
+    }
+    Check(untouched, "needed-1 buffer must remain unmodified on error");
+  }
+}
+
+void TestMultiThreadedCrossRealmDeterminism() {
+  constexpr int kThreadCount = 8;
+  constexpr int kRoundsPerThread = 64;
+  constexpr std::array<uint64_t, 4> kRealmSeeds = {
+      0x505249534D001001ULL,  // Main window realm
+      0x505249534D002002ULL,  // Dedicated worker realm
+      0x505249534D003003ULL,  // Shared worker realm
+      0x505249534D004004ULL,  // Service worker realm
+  };
+
+  // Precompute reference trajectories for all 4 realms and verify unlinkability.
+  std::array<std::string, kRealmSeeds.size()> ref_trajectories;
+  for (std::size_t r = 0; r < kRealmSeeds.size(); ++r) {
+    char buf[16384];
+    const int32_t len = prism_biometrics_generate_trajectory(
+        kRealmSeeds[r], 12.0, 24.0, 420.0, 310.0, 72.0, buf, sizeof(buf));
+    Check(len > 0, "cross-realm reference trajectory must succeed");
+    if (len > 0) {
+      ref_trajectories[r].assign(buf, static_cast<std::size_t>(len));
+    }
+  }
+  for (std::size_t a = 0; a < ref_trajectories.size(); ++a) {
+    for (std::size_t b = a + 1; b < ref_trajectories.size(); ++b) {
+      Check(ref_trajectories[a] != ref_trajectories[b],
+            "distinct realm seeds must produce distinct trajectories");
+    }
+  }
+
+  const auto ref_webgl = prism::webgl::SynthesizeWebGlProfile(
+      prism::webgl::TargetOs::kWindows,
+      prism::webgl::GpuPreset::kNvidiaRtx4070);
+  Check(ref_webgl.has_value(), "reference WebGL profile for 8-thread check");
+  const int32_t expected_tex_size =
+      ref_webgl.has_value() ? ref_webgl->limits.max_texture_size : 0;
+
+  std::atomic<int> ready{0};
+  std::atomic<int> thread_failures{0};
+  std::vector<std::thread> workers;
+  workers.reserve(kThreadCount);
+
+  for (int t = 0; t < kThreadCount; ++t) {
+    workers.emplace_back([&, t]() {
+      ready.fetch_add(1, std::memory_order_acq_rel);
+      while (ready.load(std::memory_order_acquire) < kThreadCount) {
+        std::this_thread::yield();
+      }
+
+      char buf[16384];
+      for (int round = 0; round < kRoundsPerThread; ++round) {
+        const std::size_t r =
+            static_cast<std::size_t>(t + round) % kRealmSeeds.size();
+        const uint64_t seed = kRealmSeeds[r];
+
+        const int32_t len = prism_biometrics_generate_trajectory(
+            seed, 12.0, 24.0, 420.0, 310.0, 72.0, buf, sizeof(buf));
+        if (len <= 0 ||
+            std::string_view(buf, static_cast<std::size_t>(len)) !=
+                ref_trajectories[r]) {
+          thread_failures.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        if (prism_canvas_verify_determinism(seed, 32, 32) != 1 ||
+            prism_audio_verify_determinism(seed, 48000) != 1 ||
+            prism_rects_verify_determinism(seed, 640.0, 480.0) != 1) {
+          thread_failures.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        const auto prof = prism::webgl::SynthesizeWebGlProfile(
+            prism::webgl::TargetOs::kWindows,
+            prism::webgl::GpuPreset::kNvidiaRtx4070);
+        if (!prof.has_value() ||
+            prof->limits.max_texture_size != expected_tex_size ||
+            !prism::webgl::VerifyWebGlCoherence(
+                 prism::webgl::TargetOs::kWindows, *prof)
+                 .ok) {
+          thread_failures.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        if (prism_tls_verify_ticket_partition(
+                "realm-a", "https://a.example", "realm-b",
+                "https://a.example") != 0 ||
+            prism_storage_verify_broadcast_scope(
+                "realm-a", "https://a.example", "realm-a",
+                "https://a.example") != 1 ||
+            prism_webauthn_test_isolation("realm-a", "bank.example",
+                                          "realm-b") != 1) {
+          thread_failures.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+
+  for (auto& w : workers) {
+    w.join();
+  }
+  Expect(thread_failures.load(std::memory_order_relaxed), 0,
+         "8-thread cross-realm determinism must have zero failures");
+}
+
 }  // namespace
 
 int main() {
@@ -1496,6 +1860,10 @@ int main() {
   TestWireOrderValidators();
   TestClampsAndQuantizers();
   TestNullAndEmptyStringSafety();
+  TestWebGlAliasedRangeRejection();
+  TestOversizedCabiStringRejection();
+  TestZeroLengthBufferHandling();
+  TestMultiThreadedCrossRealmDeterminism();
 
   if (g_failures != 0) {
     std::cerr << "CPP20_OVERLAY_MODULES_FAIL (" << g_failures

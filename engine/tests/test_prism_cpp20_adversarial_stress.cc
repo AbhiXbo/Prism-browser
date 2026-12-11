@@ -9,6 +9,11 @@
 // under contention.
 
 #include "prism_cabi.h"
+#if __has_include("prism/webgl/prism_webgl_limits.h")
+#include "prism/webgl/prism_webgl_limits.h"
+#else
+#include "../src_overlay/prism/webgl/prism_webgl_limits.h"
+#endif
 
 #include <array>
 #include <atomic>
@@ -19,6 +24,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -27,6 +33,12 @@ namespace {
 constexpr int kThreads = 8;
 constexpr int kIterations = 1500;
 constexpr uint64_t kSharedDeterminismSeed = 0x505249534D414456ULL;
+constexpr std::array<uint64_t, 4> kCrossRealmSeeds = {
+    0x505249534D414456ULL,  // MainWindow realm
+    0x505249534D574F52ULL,  // DedicatedWorker realm
+    0x505249534D534852ULL,  // SharedWorker realm
+    0x505249534D535643ULL,  // ServiceWorker realm
+};
 
 constexpr std::array<const char*, 12> kMalformedAlpnCases = {
     ",",         ",,",         "h3,",         ",h3",
@@ -44,11 +56,49 @@ void Fail(std::atomic<int>& failures) {
   failures.fetch_add(1, std::memory_order_relaxed);
 }
 
-void RunWorker(int thread_index,
-               const std::string& expected_shared_trajectory,
-               std::atomic<int>& failures) {
+bool HasWebGlDiagnosticCode(const prism::webgl::CoherenceResult& res,
+                            const char* code) {
+  for (const auto& d : res.diagnostics) {
+    if (d.code == code) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void RunWorker(
+    int thread_index,
+    const std::array<std::string, kCrossRealmSeeds.size()>& expected_realms,
+    const std::string& oversized_4097,
+    const std::string& exact_4096,
+    std::atomic<int>& start_barrier,
+    std::atomic<int>& failures) {
+  start_barrier.fetch_add(1, std::memory_order_acq_rel);
+  while (start_barrier.load(std::memory_order_acquire) < kThreads) {
+    std::this_thread::yield();
+  }
+
   const uint64_t base_seed =
       0x9E3779B97F4A7C15ULL * static_cast<uint64_t>(thread_index + 1);
+  const float kNanF = std::numeric_limits<float>::quiet_NaN();
+  const float kInfF = std::numeric_limits<float>::infinity();
+  const std::array<std::array<float, 2>, 8> kInvalidAliasedRanges = {{
+      {kNanF, 1.0f},
+      {1.0f, kNanF},
+      {kInfF, kInfF},
+      {1.0f, kInfF},
+      {-kInfF, 1.0f},
+      {2.0f, 1.0f},
+      {0.0f, 1.0f},
+      {-1.0f, 1.0f},
+  }};
+  const auto base_webgl = prism::webgl::SynthesizeWebGlProfile(
+      prism::webgl::TargetOs::kWindows,
+      prism::webgl::GpuPreset::kNvidiaRtx4070);
+  if (!base_webgl.has_value()) {
+    Fail(failures);
+    return;
+  }
 
   for (int i = 0; i < kIterations; ++i) {
     const uint64_t seed =
@@ -313,15 +363,96 @@ void RunWorker(int thread_index,
         Fail(failures);
       }
 
-      // Cross-thread determinism: every thread must reproduce the exact
-      // reference trajectory for kSharedDeterminismSeed under contention.
+      // Zero-length buffer handling under concurrency:
+      // (non_null, 0) must return PRISM_ERR_BUFFER_TOO_SMALL without mutating
+      // the sentinel; (nullptr, 0) must match expected_realms[0].size() + 1;
+      // (nullptr, 1) must return PRISM_ERR_INVALID_ARG.
+      char sentinel = 'Q';
+      if (prism_biometrics_generate_trajectory(
+              seed, 0.0, 0.0, 320.0, 240.0, 96.0, &sentinel, 0u) !=
+              PRISM_ERR_BUFFER_TOO_SMALL ||
+          sentinel != 'Q') {
+        Fail(failures);
+      }
+      if (prism_biometrics_generate_trajectory(
+              seed, 0.0, 0.0, 320.0, 240.0, 96.0, nullptr, 1u) !=
+          PRISM_ERR_INVALID_ARG) {
+        Fail(failures);
+      }
+      const int32_t queried_needed = prism_biometrics_generate_trajectory(
+          kCrossRealmSeeds[0], 0.0, 0.0, 320.0, 240.0, 96.0, nullptr, 0u);
+      if (queried_needed !=
+          static_cast<int32_t>(expected_realms[0].size() + 1u)) {
+        Fail(failures);
+      }
+
+      // Multi-threaded cross-realm determinism: every thread must reproduce
+      // the exact byte-for-byte reference trajectory for every realm seed.
+      const std::size_t realm_idx =
+          static_cast<std::size_t>(thread_index + (i / 64)) %
+          kCrossRealmSeeds.size();
       char shared_json[8192];
       const int32_t shared_len = prism_biometrics_generate_trajectory(
-          kSharedDeterminismSeed, 0.0, 0.0, 320.0, 240.0, 96.0, shared_json,
-          sizeof(shared_json));
+          kCrossRealmSeeds[realm_idx], 0.0, 0.0, 320.0, 240.0, 96.0,
+          shared_json, sizeof(shared_json));
       if (shared_len <= 0 ||
-          std::string(shared_json, static_cast<std::size_t>(shared_len)) !=
-              expected_shared_trajectory) {
+          std::string_view(shared_json, static_cast<std::size_t>(shared_len)) !=
+              expected_realms[realm_idx]) {
+        Fail(failures);
+      }
+    }
+
+    // ---- C-ABI oversized (>4096 byte) string rejection under contention --
+    if ((i % 16) == 0) {
+      const char* over = oversized_4097.c_str();
+      if (prism_tls_validate_alpn_order(over) != PRISM_ERR_INVALID_ARG ||
+          prism_http2_validate_settings_order(over) != PRISM_ERR_INVALID_ARG ||
+          prism_tls_validate_key_share_groups(over) != PRISM_ERR_INVALID_ARG ||
+          prism_tls_validate_sigalgs_order(over) != PRISM_ERR_INVALID_ARG ||
+          prism_tls_validate_cert_compression_algs(over) !=
+              PRISM_ERR_INVALID_ARG ||
+          prism_quic_validate_transport_params_order(over) !=
+              PRISM_ERR_INVALID_ARG ||
+          prism_webgl_validate_pair("windows", over) != PRISM_ERR_INVALID_ARG ||
+          prism_ua_validate_coherence("windows", over) !=
+              PRISM_ERR_INVALID_ARG ||
+          prism_timezone_validate_iana(over) != PRISM_ERR_INVALID_ARG ||
+          prism_hardware_bus_is_blocked(over) != PRISM_ERR_INVALID_ARG ||
+          prism_autofill_check_scope(over, "https://a.example", "prof-a",
+                                     "https://a.example") !=
+              PRISM_ERR_INVALID_ARG ||
+          prism_webauthn_test_isolation("prof-a", over, "prof-b") !=
+              PRISM_ERR_INVALID_ARG) {
+        Fail(failures);
+      }
+      if (prism_hardware_bus_is_blocked(exact_4096.c_str()) != 1 ||
+          prism_tls_validate_alpn_order(exact_4096.c_str()) != 0) {
+        Fail(failures);
+      }
+    }
+
+    // ---- WebGL aliased range NaN/Inf/inverted bounds rejection -----------
+    if ((i % 32) == 0) {
+      const std::size_t range_idx =
+          static_cast<std::size_t>(thread_index + (i / 32)) %
+          kInvalidAliasedRanges.size();
+      auto bad_line = *base_webgl;
+      bad_line.limits.aliased_line_width_range =
+          kInvalidAliasedRanges[range_idx];
+      const auto line_res = prism::webgl::VerifyWebGlCoherence(
+          prism::webgl::TargetOs::kWindows, bad_line);
+      if (line_res.ok ||
+          !HasWebGlDiagnosticCode(line_res, "INVALID_WEBGL_ALIASED_RANGE")) {
+        Fail(failures);
+      }
+
+      auto bad_point = *base_webgl;
+      bad_point.limits.aliased_point_size_range =
+          kInvalidAliasedRanges[range_idx];
+      const auto point_res = prism::webgl::VerifyWebGlCoherence(
+          prism::webgl::TargetOs::kWindows, bad_point);
+      if (point_res.ok ||
+          !HasWebGlDiagnosticCode(point_res, "INVALID_WEBGL_ALIASED_RANGE")) {
         Fail(failures);
       }
     }
@@ -331,23 +462,39 @@ void RunWorker(int thread_index,
 }  // namespace
 
 int main() {
+  std::array<std::string, kCrossRealmSeeds.size()> expected_realms;
   char ref_buf[8192];
-  const int32_t ref_len = prism_biometrics_generate_trajectory(
-      kSharedDeterminismSeed, 0.0, 0.0, 320.0, 240.0, 96.0, ref_buf,
-      sizeof(ref_buf));
-  if (ref_len <= 0) {
-    std::cerr << "CPP20_ADVERSARIAL_STRESS_FAIL (reference trajectory failed)\n";
-    return 1;
+  for (std::size_t r = 0; r < kCrossRealmSeeds.size(); ++r) {
+    const int32_t ref_len = prism_biometrics_generate_trajectory(
+        kCrossRealmSeeds[r], 0.0, 0.0, 320.0, 240.0, 96.0, ref_buf,
+        sizeof(ref_buf));
+    if (ref_len <= 0) {
+      std::cerr
+          << "CPP20_ADVERSARIAL_STRESS_FAIL (reference trajectory failed)\n";
+      return 1;
+    }
+    expected_realms[r].assign(ref_buf, static_cast<std::size_t>(ref_len));
   }
-  const std::string expected_shared_trajectory(
-      ref_buf, static_cast<std::size_t>(ref_len));
+  for (std::size_t a = 0; a < expected_realms.size(); ++a) {
+    for (std::size_t b = a + 1; b < expected_realms.size(); ++b) {
+      if (expected_realms[a] == expected_realms[b]) {
+        std::cerr << "CPP20_ADVERSARIAL_STRESS_FAIL (cross-realm collision)\n";
+        return 1;
+      }
+    }
+  }
 
+  const std::string oversized_4097(4097u, 'a');
+  const std::string exact_4096(4096u, 'x');
+
+  std::atomic<int> start_barrier{0};
   std::atomic<int> failures{0};
   std::vector<std::thread> threads;
   threads.reserve(kThreads);
   for (int t = 0; t < kThreads; ++t) {
-    threads.emplace_back(RunWorker, t, std::cref(expected_shared_trajectory),
-                         std::ref(failures));
+    threads.emplace_back(RunWorker, t, std::cref(expected_realms),
+                         std::cref(oversized_4097), std::cref(exact_4096),
+                         std::ref(start_barrier), std::ref(failures));
   }
   for (auto& thread : threads) {
     thread.join();

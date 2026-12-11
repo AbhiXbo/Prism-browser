@@ -12,6 +12,48 @@ LOCAL_INCLUDES += [
     "..",
 ]
 
+# All 35 overlay modules require ISO C++20 (e.g. std::span, std::string_view).
+if CONFIG["CC_TYPE"] in ("clang-cl", "msvc"):
+    CXXFLAGS += ["/std:c++20"]
+else:
+    CXXFLAGS += ["-std=c++20"]
+
+EXPORTS.prism.audio += ["audio/prism_audio_farbler.h"]
+EXPORTS.prism.autofill_vault += ["autofill_vault/prism_autofill_isolation.h"]
+EXPORTS.prism.canvas += ["canvas/prism_canvas_farbler.h"]
+EXPORTS.prism.clipboard += ["clipboard/prism_clipboard_notifications.h"]
+EXPORTS.prism.cursor_biometrics += ["cursor_biometrics/prism_cursor_biometrics.h"]
+EXPORTS.prism.fonts += ["fonts/prism_fonts_metrics.h"]
+EXPORTS.prism.geolocation += ["geolocation/prism_geolocation_coords.h"]
+EXPORTS.prism.hardware_bus += ["hardware_bus/prism_nfc_serial_midi_guard.h"]
+EXPORTS.prism.intl += ["intl/prism_intl_collator_locale.h"]
+EXPORTS.prism.keyboard_css += ["keyboard_css/prism_keyboard_css_color.h"]
+EXPORTS.prism.math += ["math/prism_math_float_precision.h"]
+EXPORTS.prism.media += ["media/prism_media_devices.h"]
+EXPORTS.prism.peripheral += ["peripheral/prism_usb_hid_bluetooth.h"]
+EXPORTS.prism.plugins += ["plugins/prism_pdf_plugin_mime.h"]
+EXPORTS.prism.profile_loader += ["profile_loader/prism_profile_loader.h"]
+EXPORTS.prism.rects += ["rects/prism_client_rects.h"]
+EXPORTS.prism.screen += ["screen/prism_screen_viewport.h"]
+EXPORTS.prism.secondary += ["secondary/prism_battery_gamepad_speech.h"]
+EXPORTS.prism.sensors += ["sensors/prism_sensor_permission_api.h"]
+EXPORTS.prism.socks5_media_caps += ["socks5_media_caps/prism_socks5_rfc1929_media_caps.h"]
+EXPORTS.prism.speech += ["speech/prism_speech_voices_synth.h"]
+EXPORTS.prism.storage += ["storage/prism_storage_quota.h"]
+EXPORTS.prism.timezone += ["timezone/prism_timezone_icu.h"]
+EXPORTS.prism.timing += ["timing/prism_performance_timing.h"]
+EXPORTS.prism.tls += ["tls/prism_tls_ja4_profile.h"]
+EXPORTS.prism.ua += ["ua/prism_ua_metadata.h"]
+EXPORTS.prism.wasm_simd += ["wasm_simd/prism_wasm_simd_threads.h"]
+EXPORTS.prism.webauthn_fido2 += ["webauthn_fido2/prism_webauthn_fido2_guard.h"]
+EXPORTS.prism.webcodecs += ["webcodecs/prism_webcodecs_hardware.h"]
+EXPORTS.prism.webgl += ["webgl/prism_webgl_limits.h"]
+EXPORTS.prism.webgl2 += ["webgl2/prism_webgl2_shader_precision.h"]
+EXPORTS.prism.webgpu += ["webgpu/prism_webgpu_adapter.h"]
+EXPORTS.prism.webgpu_wgsl += ["webgpu_wgsl/prism_webgpu_wgsl_limits.h"]
+EXPORTS.prism.webrtc += ["webrtc/prism_webrtc_sdp.h"]
+EXPORTS.prism.webrtc_codec += ["webrtc_codec/prism_webrtc_codec_caps.h"]
+
 UNIFIED_SOURCES += [
     "audio/prism_audio_farbler.cc",
     "autofill_vault/prism_autofill_isolation.cc",

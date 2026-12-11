@@ -21,8 +21,8 @@ constexpr std::size_t kMaxVirtualDevices = 256;
 constexpr std::uint64_t Fnv1a64(std::string_view data,
                                 std::uint64_t seed = 14695981039346656037ULL) noexcept {
   std::uint64_t hash = seed;
-  for (unsigned char c : data) {
-    hash ^= static_cast<std::uint64_t>(c);
+  for (char raw : data) {
+    hash ^= static_cast<std::uint64_t>(static_cast<unsigned char>(raw));
     hash *= 1099511628211ULL;
   }
   return hash;
@@ -39,8 +39,9 @@ std::string SanitizePrintableString(std::string_view input,
                                     std::size_t max_len = kMaxSanitizedStringLen) {
   std::string out;
   out.reserve(std::min(input.size(), max_len));
-  for (unsigned char ch : input) {
+  for (char raw : input) {
     if (out.size() >= max_len) break;
+    const auto ch = static_cast<unsigned char>(raw);
     if (ch >= 0x20U && ch <= 0x7EU) {
       out.push_back(static_cast<char>(ch));
     }
@@ -163,7 +164,8 @@ bool IsPeripheralApiBlockedByDefault(const std::string& api_name) {
   }
   std::string normalized;
   normalized.reserve(api_name.size());
-  for (unsigned char ch : api_name) {
+  for (char raw : api_name) {
+    const auto ch = static_cast<unsigned char>(raw);
     if (ch >= 'A' && ch <= 'Z') {
       normalized.push_back(static_cast<char>(ch - 'A' + 'a'));
     } else {

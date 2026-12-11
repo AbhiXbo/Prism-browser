@@ -50,8 +50,8 @@ WebAuthnFido2Guard::WebAuthnFido2Guard(std::uint64_t device_seed) noexcept
 std::uint64_t WebAuthnFido2Guard::Fnv1a64(std::string_view data,
                                           std::uint64_t seed) noexcept {
   std::uint64_t h = 0xCBF29CE484222325ULL ^ seed;
-  for (unsigned char c : data) {
-    h ^= static_cast<std::uint64_t>(c);
+  for (char raw : data) {
+    h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(raw));
     h *= 0x100000001B3ULL;
   }
   return h;

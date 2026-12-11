@@ -12,6 +12,7 @@
 #include <fstream>
 #include <mutex>
 #include <system_error>
+#include <utility>
 
 namespace prism {
 
@@ -192,6 +193,18 @@ std::optional<std::string> PrismProfileLoader::ResolveProfilePath(
       }
     }
   }
+#ifdef _WIN32
+  char* env_buf = nullptr;
+  std::size_t env_len = 0;
+  if (_dupenv_s(&env_buf, &env_len, "PRISM_PROFILE_PATH") == 0 &&
+      env_buf != nullptr) {
+    std::string env_copy(env_buf);
+    std::free(env_buf);
+    if (IsValidProfilePath(env_copy)) {
+      return env_copy;
+    }
+  }
+#else
   const char* env = std::getenv("PRISM_PROFILE_PATH");
   if (env != nullptr) {
     const std::string_view env_path(env);
@@ -199,6 +212,7 @@ std::optional<std::string> PrismProfileLoader::ResolveProfilePath(
       return std::string(env_path);
     }
   }
+#endif
   return std::nullopt;
 }
 

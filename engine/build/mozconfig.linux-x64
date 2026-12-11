@@ -1,5 +1,5 @@
 # Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
-# Prism Browser v0.1.0-alpha.89 — Gecko 159 Linux x64 mozconfig (Zero JS Injection)
+# Prism Browser v0.1.0-alpha.89 — Gecko 159 (FIREFOX_159_0_RELEASE) Linux x64 mozconfig (Zero JS Injection)
 
 ac_add_options --enable-application=browser
 ac_add_options --enable-release
@@ -11,6 +11,14 @@ ac_add_options --disable-updater
 ac_add_options --disable-eme
 ac_add_options --without-wasm-sandboxed-libraries
 ac_add_options --with-branding=browser/branding/unofficial
+
+# Clean-room privacy: disable Mozilla telemetry, healthreport, crashreporter,
+# data reporting, and Normandy studies without removed configure flags
+export MOZ_TELEMETRY_REPORTING=
+export MOZ_DATA_REPORTING=
+export MOZ_SERVICES_HEALTHREPORT=
+export MOZ_CRASHREPORTER=
+export MOZ_NORMANDY=
 
 # Prism native C++20 profile loader & Juggler BiDi bridge flags
 export MOZ_PRISM_NATIVE_PROFILE_LOADER=1
