@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Prism Browser v0.0.1-alpha-b03 — Reproducible Linux Chromium M159 Native Builder
+# Prism Browser — Chromium M159 validation/build wrapper.
+#
+# This image contains only the tooling needed to validate the overlay, the
+# 5-patch series, and GN args. Mount a real Chromium src/ checkout at
+# /workspace/chromium/src and this repository at /workspace/prism. For a full
+# compile, install Chromium's build dependencies (./build/install-build-deps.sh)
+# and drop --dry-run from CMD.
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl python3 ca-certificates xz-utils lsb-release sudo ninja-build pkg-config \
     && rm -rf /var/lib/apt/lists/*
-WORKDIR /workspace/prism-chromium
-ENV DEPOT_TOOLS_UPDATE=0
-CMD ["python3", "engine/build/build_prism_chromium.py", "--target", "linux-x64", "--verify-only"]
+WORKDIR /workspace/prism
+CMD ["python3", "engine/build/build_prism_chromium.py", "--chromium-src", "/workspace/chromium/src", "--target", "linux-x64", "--dry-run"]

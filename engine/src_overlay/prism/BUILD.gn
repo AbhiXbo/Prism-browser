@@ -1,19 +1,29 @@
 # Copyright 2026 Prism Browser Authors. All rights reserved.
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Prism Browser v0.0.1-alpha-b01 — Standalone 35-Module C++20 Engine Overlay (Chromium M144-M159)
+# Prism Browser v0.1.0-alpha.88 — Standalone 35-Module C++20 Engine Overlay (Chromium M159)
 
+# Chromium already enables C++20 and its own strict warning set. The overlay
+# must not inject -Werror here: warnings-as-errors is controlled by the
+# `treat_warnings_as_errors` build arg, and the module sources are verified
+# separately by the engine/ffi C++20 build.
 config("prism_cxx20_config") {
-  include_dirs = [ "//prism" ]
+  include_dirs = [ "//" ]
   if (is_win) {
-    cflags_cc = [ "/std:c++20", "/W4", "/WX" ]
+    cflags_cc = [ "/std:c++20" ]
   } else {
-    cflags_cc = [ "-std=c++20", "-Wall", "-Wextra", "-Wpedantic", "-Werror" ]
+    cflags_cc = [ "-std=c++20" ]
   }
 }
 
 template("prism_module") {
   source_set(target_name) {
-    forward_variables_from(invoker, [ "sources", "deps", "public_deps" ])
+    sources = invoker.sources
+    if (defined(invoker.deps)) {
+      deps = invoker.deps
+    }
+    if (defined(invoker.public_deps)) {
+      public_deps = invoker.public_deps
+    }
     public_configs = [ ":prism_cxx20_config" ]
   }
 }
@@ -68,12 +78,14 @@ group("prism_all") {
   ]
 }
 
-static_library("prism_core") {
-  public_deps = [ ":prism_all" ]
-}
-
-executable("prism_unit_tests") {
-  testonly = true
-  sources = [ "../../tests/cpp_engine_wave15_tests.cc" ]
-  deps = [ ":prism_core" ]
+# The browser integration links only the profile loader, which is the module
+# the Chrome/Gecko startup hooks call. The remaining 34 module targets stay
+# available through `//prism:prism_all` but are not forced into every browser
+# link; the engine/ffi target compiles and tests all 35 together.
+source_set("prism_core") {
+  sources = [
+    "profile_loader/prism_profile_loader.cc",
+    "profile_loader/prism_profile_loader.h",
+  ]
+  public_configs = [ ":prism_cxx20_config" ]
 }

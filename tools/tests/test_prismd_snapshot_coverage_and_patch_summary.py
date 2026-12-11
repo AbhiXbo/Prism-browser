@@ -553,13 +553,13 @@ class TestPrismdSnapshotCoverageAndPatchSummary(unittest.TestCase):
 
                     self.assertGreaterEqual(
                         chromium_patches,
-                        310,
-                        f"Expected chromium_patches >= 310: {summary}",
+                        5,
+                        f"Expected chromium_patches >= 5: {summary}",
                     )
                     self.assertGreaterEqual(
                         gecko_patches,
-                        305,
-                        f"Expected gecko_patches >= 305: {summary}",
+                        3,
+                        f"Expected gecko_patches >= 3: {summary}",
                     )
                     self.assertEqual(
                         total_patches,

@@ -2,9 +2,13 @@
 # Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 """Prism Browser v0.1.0-alpha.88 — Native Gecko 159 Builder & Overlay Installer.
 
-Applies the 35-module C++20 `src_overlay/prism/` tree and the clean-room Gecko
-C++ unified-diff patch series, selects the matching `mozconfig.<target>`, and
-builds the verified Prism Gecko binary (Zero JS Injection).
+Copies the 35-module C++20 `src_overlay/prism/` tree (including its moz.build),
+applies the applyable Gecko 159 integration series (overlay DIRS wiring, XRE
+startup profile load, Navigator.webdriver guard), selects the matching
+`mozconfig.<target>`, and builds the verified Prism Gecko binary.
+
+The historical 830 design-spec patches are preserved in `gecko_patches/design/`
+and are intentionally NOT applied: they never matched upstream.
 """
 
 from __future__ import annotations
@@ -48,6 +52,17 @@ def validate_patch_format(patch: Path) -> None:
         raise ValueError(f"Invalid unified diff in {patch.name}: missing {missing}")
 
 
+def validate_overlay() -> None:
+    required = [
+        OVERLAY_DIR / "moz.build",
+        OVERLAY_DIR / "profile_loader" / "prism_profile_loader.h",
+        OVERLAY_DIR / "profile_loader" / "prism_profile_loader.cc",
+    ]
+    missing = [str(path) for path in required if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Prism Gecko overlay is incomplete: {missing}")
+
+
 def install_overlay(gecko_src: Path, dry_run: bool = False) -> Path:
     if not OVERLAY_DIR.is_dir():
         raise FileNotFoundError(f"Missing Prism C++20 overlay directory: {OVERLAY_DIR}")
@@ -64,10 +79,12 @@ def apply_patches(gecko_src: Path, dry_run: bool = False) -> list[str]:
     applied: list[str] = []
     for patch in list_patch_series():
         validate_patch_format(patch)
+        # A dry-run must prove the patch applies, not merely that it contains
+        # diff markers. --3way is avoided so failures are always explicit.
+        cmd = ["git", "-C", str(gecko_src), "apply", "--whitespace=nowarn"]
         if dry_run:
-            applied.append(patch.name)
-            continue
-        cmd = ["git", "-C", str(gecko_src), "apply", "--3way", str(patch)]
+            cmd.append("--check")
+        cmd.append(str(patch))
         subprocess.run(cmd, check=True)
         applied.append(patch.name)
     return applied
@@ -89,9 +106,12 @@ def resolve_built_binary(obj_dir: Path, target: str) -> Path:
     if target == "windows-x64":
         return obj_dir / "dist" / "bin" / "firefox.exe"
     if target == "macos-arm64":
-        bundle_bin = obj_dir / "dist" / "Prism.app" / "Contents" / "MacOS" / "firefox"
-        if bundle_bin.is_file():
-            return bundle_bin
+        # The unofficial branding used by the mozconfigs produces Firefox.app;
+        # keep Prism.app as a forward-compatible fallback.
+        for bundle in ("Firefox.app", "Prism.app"):
+            bundle_bin = obj_dir / "dist" / bundle / "Contents" / "MacOS" / "firefox"
+            if bundle_bin.is_file():
+                return bundle_bin
     return obj_dir / "dist" / "bin" / "firefox"
 
 

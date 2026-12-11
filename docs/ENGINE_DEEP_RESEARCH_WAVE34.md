@@ -3,6 +3,8 @@ Copyright (c) 2026 Prism Browser Contributors.
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
+> **Correction (2026-12-11):** This document is a historical design archive. The `1,665` files described below were never applyable against upstream (0/835 Chromium, 0/830 Gecko); they now live under `engine/chromium_patches/design/` and `engine/gecko_patches/design/`. The build uses **5 Chromium + 3 Gecko applyable patches** verified by `tools/verify_engine_patch_apply.py` against `159.0.8131.1` and `FIREFOX_159_0_RELEASE`. Patch counts below describe design intent only.
+
 # Prism Browser — Team 1 Wave 34 Deep Research & Clean-Room Architecture (`1,665/1,665` Dual-Engine Milestone & `64` C-ABI Symbols)
 
 > **Date:** `2026-12-09`  

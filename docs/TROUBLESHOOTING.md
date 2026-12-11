@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 <!-- Copyright (c) 2026 Prism Browser Contributors. -->
 
-# Prism Browser Troubleshooting Guide (`v0.0.1-alpha-b12`)
+# Prism Browser Troubleshooting Guide (`v0.1.0-alpha.88`)
+
+> **Status (2026-12-11):** Some sections below still describe the retired Python prototype (`prism.py`, `prism_app/`, `scripts/`). The current architecture is Flutter (`app/`) + native `prismd` (`daemon/`) + `engine/`. For current build and run commands, use [`BUILD_GUIDE.md`](./BUILD_GUIDE.md). The engine-registration steps below use the native loopback API.
 
 > **License**: Dual-licensed under **MIT OR Apache-2.0**. Prism Browser enforces native C++20 isolation with zero JavaScript injection and zero proprietary media-protection blobs.
 
@@ -22,18 +24,18 @@ Prism refuses to fake anti-detect on stock unpatched browsers.
 
 ### Why This Happens
 
-Prism Browser never falls back to stock unpatched Chrome or Firefox. `EngineRegistry.resolve_launch_binary()` (`prism_app/engine_manager.py`) requires an active, SHA-256-verified Prism-patched binary recorded under `<data-dir>/engines/<engine>/<version>/prism_engine_manifest.json` with all `35` C++20 anti-detect modules (`REQUIRED_CPP_MODULES = 35`).
+Prism Browser never falls back to stock unpatched Chrome or Firefox. The native `EngineRegistry` in `prismd` (`daemon/src/profile_store.cc`) requires a SHA-256-verified Prism-patched binary registered under `<data-dir>/engines/<engine>/<version>/prism_engine_manifest.json` with all `35` C++20 anti-detect modules (`prism_engine_module_count() == 35`).
 
 Supported milestones:
 
-- **Chromium**: `M144`–`M159` (native C++ patch series in `engine/chromium_patches/series.txt`)
-- **Gecko**: `159` (native C++ patch series in `engine/gecko_patches/series`)
+- **Chromium**: `M159` (applyable native C++ series in `engine/chromium_patches/series.txt`, pinned to `159.0.8131.1`)
+- **Gecko**: `159` (applyable native C++ series in `engine/gecko_patches/series`, pinned to `FIREFOX_159_0_RELEASE`)
 
 ### Resolution
 
 #### Step 1: Build a Native Patched Engine
 
-**Chromium (`M144`–`M159`)** — requires a Chromium `src/` checkout with `depot_tools` (`gn`, `autoninja`), or use `engine/build/Dockerfile.chromium-builder`:
+**Chromium (`M159`)** — requires a Chromium `src/` checkout with `depot_tools` (`gn`, `autoninja`); `engine/build/Dockerfile.chromium-builder` is a validation wrapper that expects the checkout mounted at `/workspace/chromium/src`:
 
 ```bash
 # 1. Dry-run validation of overlay, patch series, and GN args
@@ -49,7 +51,7 @@ python3 engine/build/build_prism_chromium.py \
   --out-dir PrismRelease
 ```
 
-**Gecko (`159`)** — requires a `mozilla-central` checkout with `./mach`:
+**Gecko (`159`)** — requires a Firefox `mozilla-central` checkout with `./mach`:
 
 ```bash
 # 1. Dry-run validation of overlay, patch series, and mozconfig
@@ -64,39 +66,37 @@ python3 engine/build/build_prism_gecko.py \
   --target linux-x64
 ```
 
-#### Step 2: Register & SHA-256 Verify with `scripts/register_engine_build.py`
+#### Step 2: Register & SHA-256 Verify through `prismd`
 
-Register the compiled binary so `EngineRegistry` computes its SHA-256 digest, writes `prism_engine_manifest.json`, sets it as active, and verifies integrity:
+Start `prismd`, then register the compiled binary. The native `EngineRegistry` computes the SHA-256 digest, writes `prism_engine_manifest.json`, and verifies integrity:
 
 ```bash
+./daemon/prismd --host 127.0.0.1 --port 17777 --data-dir ./prismd-data
+
 # Register patched Chromium M159
-python3 scripts/register_engine_build.py \
-  --engine chromium \
-  --version M159 \
-  --binary /path/to/chromium/src/out/PrismRelease/chrome
+curl -sS -X POST http://127.0.0.1:17777/api/v1/engines/register \
+  -H 'Content-Type: application/json' \
+  -d '{"engine":"chromium","version":"M159","binary_path":"/path/to/chromium/src/out/PrismRelease/chrome"}'
 
 # Register patched Gecko 159
-python3 scripts/register_engine_build.py \
-  --engine gecko \
-  --version 159 \
-  --binary /path/to/mozilla-central/obj-prism-linux-x64/dist/bin/firefox
+curl -sS -X POST http://127.0.0.1:17777/api/v1/engines/register \
+  -H 'Content-Type: application/json' \
+  -d '{"engine":"gecko","version":"159","binary_path":"/path/to/mozilla-central/obj-prism-linux-x64/dist/bin/firefox"}'
+
+# Verify every registered engine
+curl -sS http://127.0.0.1:17777/api/v1/engines/verify-all
 ```
 
-Optional flags:
-
-- `--data-dir <path>`: Custom Prism data directory (defaults to `~/.prism-browser`; engines are stored under `<data-dir>/engines`).
-- `--cpp-modules 35`: Compiled C++20 module count (defaults to `35`; any other value is rejected with `EngineIntegrityError`).
-
-Verify registration via `python3 prism.py engine list` or `python3 prism.py doctor` (`installed_patched_engines` should show `"verified": true` and `"active": true`).
+Engines are stored under `<data-dir>/engines`; the module count is derived from the compiled overlay (`35`) and cannot be overridden from the request.
 
 ### Common `EngineIntegrityError` Causes
 
 | Error Code | Cause | Fix |
 | --- | --- | --- |
 | `binary_missing_or_not_executable` | Binary was moved/deleted or lacks execute bits. | Restore the binary path or run `chmod +x /path/to/binary` (Linux/macOS), then re-register. |
-| `sha256_mismatch` | Binary was recompiled or modified after registration. | Re-run `scripts/register_engine_build.py` to refresh the manifest SHA-256 digest. |
+| `sha256_mismatch` | Binary was recompiled or modified after registration. | Re-register through `POST /api/v1/engines/register` to refresh the manifest SHA-256 digest. |
 | `cpp_module_count_mismatch` | Registered manifest does not declare all `35` C++20 modules. | Rebuild with the complete `engine/src_overlay/prism/` tree and re-register. |
-| `manifest_missing` | `prism_engine_manifest.json` was removed from `<data-dir>/engines/<engine>/<version>/`. | Re-run `scripts/register_engine_build.py`. |
+| `manifest_missing` | `prism_engine_manifest.json` was removed from `<data-dir>/engines/<engine>/<version>/`. | Re-register through `POST /api/v1/engines/register`. |
 
 ---
 

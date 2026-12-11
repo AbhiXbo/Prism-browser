@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Prism Browser v0.1.0-alpha.88 — Native Chromium M144-M159 Builder & Overlay Installer.
+"""Prism Browser v0.1.0-alpha.88 — Native Chromium M159 Builder & Overlay Installer.
 
-Applies the 35-module C++20 `src_overlay/prism/` tree and the 8 clean-room
-Chromium C++ unified-diff patches, configures GN args for the target platform,
-and builds the verified Prism Chromium binary (Zero JS Injection).
+Copies the 35-module C++20 `src_overlay/prism/` tree, applies the applyable
+Chromium 159 integration series (base switch, browser startup hook, renderer
+propagation, Blink webdriver guard, GN wiring), configures GN args for the
+target platform, and builds the verified Prism Chromium binary.
+
+The historical 835 design-spec patches are preserved in `chromium_patches/design/`
+and are intentionally NOT applied: they never matched upstream.
 """
 
 from __future__ import annotations
@@ -46,13 +50,27 @@ def install_overlay(chromium_src: Path, dry_run: bool = False) -> Path:
     return dest
 
 
+def validate_overlay() -> None:
+    required = [
+        OVERLAY_DIR / "BUILD.gn",
+        OVERLAY_DIR / "profile_loader" / "prism_profile_loader.h",
+        OVERLAY_DIR / "profile_loader" / "prism_profile_loader.cc",
+    ]
+    missing = [str(path) for path in required if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Prism overlay is incomplete: {missing}")
+
+
 def apply_patches(chromium_src: Path, dry_run: bool = False) -> list[str]:
     applied: list[str] = []
     for patch in list_patch_series():
-        cmd = ["git", "-C", str(chromium_src), "apply", "--check" if dry_run else "--3way", str(patch)]
+        # --3way is deliberately not used: it can write conflict markers and
+        # needs an index line. The series is generated against the pinned tag,
+        # so a plain apply is the correct, fail-fast behaviour.
+        cmd = ["git", "-C", str(chromium_src), "apply", "--whitespace=nowarn"]
         if dry_run:
-            applied.append(patch.name)
-            continue
+            cmd.append("--check")
+        cmd.append(str(patch))
         subprocess.run(cmd, check=True)
         applied.append(patch.name)
     return applied
@@ -89,13 +107,14 @@ def sha256_file(path: Path) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build Prism-patched Chromium M144-M159")
+    parser = argparse.ArgumentParser(description="Build Prism-patched Chromium M159")
     parser.add_argument("--chromium-src", type=Path, required=True, help="Path to Chromium src/ checkout")
     parser.add_argument("--target", choices=["linux-x64", "macos-arm64", "windows-x64"], default="linux-x64")
     parser.add_argument("--out-dir", default="PrismRelease")
     parser.add_argument("--dry-run", action="store_true", help="Validate overlay, patches, and GN args without building")
     args = parser.parse_args()
 
+    validate_overlay()
     patches = list_patch_series()
     dest = install_overlay(args.chromium_src, dry_run=args.dry_run)
     applied = apply_patches(args.chromium_src, dry_run=args.dry_run)

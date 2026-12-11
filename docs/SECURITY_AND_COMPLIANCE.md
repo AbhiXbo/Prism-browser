@@ -2,7 +2,7 @@
 
 ## 1. Zero JavaScript Injection Policy
 
-Prism Browser forbids JavaScript-based fingerprint spoofing (MV3 spoofing extensions such as spoofing extensions, CDP preload script injection, and CDP `Emulation.*` faking on stock Chrome). All anti-detect behavior is enforced natively in C++20 via `--prism-profile=<path/to/prism_profile.json>` across 35 C++20 modules and 42 native Chromium/Gecko patches (24 Chromium M159 + 18 Gecko 159).
+Prism Browser forbids JavaScript-based fingerprint spoofing (MV3 spoofing extensions such as spoofing extensions, CDP preload script injection, and CDP `Emulation.*` faking on stock Chrome). All anti-detect behavior is enforced natively in C++20 via `--prism-profile=<path/to/prism_profile.json>` across 35 C++20 modules and the verified native integration series (5 Chromium M159 + 3 Gecko 159 patches, re-applied to the pinned upstream revisions in CI by `tools/verify_engine_patch_apply.py`). The historical 835/830 design-spec patches are archived under each engine's `design/` directory and are not part of the build.
 
 ## 2. Honest Engine & Architecture Integrity
 

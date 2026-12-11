@@ -10,7 +10,7 @@ Clean-room, open-source (**MIT OR Apache-2.0**) Anti-Detect Browser built on a p
 
 1. **Layer 1 — Native Anti-Detect Browser Engine (`engine/`) — C++20**
    - **35 Standalone C++20 Modules** (`engine/src_overlay/prism/`, **23,785 lines**), compiled with `-std=c++20 -Wall -Wextra -Wpedantic -Werror -O2`, verified with expanded adversarial stress and memory/latency tests.
-   - **1,665 Clean-Room Native C++ Unified-Diff Patches**: **835 Chromium M159** (`engine/chromium_patches/`, `0001`–`0835`) + **830 Gecko 159** (`engine/gecko_patches/`, `0001`–`0830`; `0` missing/orphan), documented in [`docs/ENGINE_DEEP_RESEARCH_WAVE33.md`](./docs/ENGINE_DEEP_RESEARCH_WAVE33.md) and [`docs/ENGINE_DEEP_RESEARCH_WAVE34.md`](./docs/ENGINE_DEEP_RESEARCH_WAVE34.md).
+   - **8 Applyable Native C++ Unified-Diff Patches (Verified)**: **5 Chromium M159** (`engine/chromium_patches/`) + **3 Gecko 159** (`engine/gecko_patches/`), generated from exact upstream anchors and applied in CI to the pinned revisions (`Chromium 159.0.8131.1`, `Firefox FIREFOX_159_0_RELEASE`) by `tools/verify_engine_patch_apply.py`. The historical **1,665** patch files (`835` Chromium + `830` Gecko, `0001`-`0835` / `0001`-`0830`) are preserved as non-applyable design specifications under each `design/` directory; they never matched upstream line numbers and are not part of the build.
    - **Compiled C-ABI Shared Library** (`engine/ffi/libprism_engine.so` / `.dylib` / `.dll`) exporting **64 `prism_*` C-ABI symbols** (including Waves 33–34 `prism_webgpu_clamp_vertex_buffer_array_stride`, `prism_quic_bucket_path_challenge_padding_bytes`, `prism_webgl2_clamp_max_uniform_block_size_bytes`, and `prism_wasm_clamp_multi_memory_count`) consumed directly by Flutter (`dart:ffi`) and `prismd`.
    - **Real Engine Targets**: Desktop (Windows x64, Linux x64, macOS arm64) and Android (custom Chromium/GeckoView).
 
@@ -88,7 +88,7 @@ prism-browser/
 ├── CHANGELOG.md        # Honest SemVer changelog
 ├── SECURITY.md         # Security disclosure policy
 ├── CONTRIBUTING.md     # Contribution guidelines
-├── engine/             # 35 C++20 modules (23,785 lines), 1,665 Chromium/Gecko patches, 64-symbol C-ABI library
+├── engine/             # 35 C++20 modules (23,785 lines), 8 verified applyable patches (835+830 design specs archived), 64-symbol C-ABI library
 ├── daemon/             # Standalone C++20 `prismd` (177 components, 136 C++20 unit suites), Proxy Relay, Vault & Sync
 ├── app/                # Flutter Desktop (25 Dart files, 14 screens, 0 app/web/) + Mobile (Android Kotlin / iOS Swift Companion)
 ├── corpus/             # 44 OS-coherent hardware anchors + corpus validator

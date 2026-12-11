@@ -38,10 +38,10 @@ on:
           - dry-run
           - full
       chromium_ref:
-        description: 'Upstream Chromium M159 tag or branch (used in full build mode)'
+        description: 'Upstream Chromium M159 tag or branch (default is the pinned patch-series revision)'
         type: string
         required: false
-        default: '159.0.0.0'
+        default: '159.0.8131.1'
       gecko_ref:
         description: 'Upstream Gecko 159 tag or branch (used in full build mode)'
         type: string
@@ -91,7 +91,7 @@ jobs:
             ENGINE="both"
             TARGET="all"
             BUILD_MODE="full"
-            CHROMIUM_REF="159.0.0.0"
+            CHROMIUM_REF="159.0.8131.1"
             GECKO_REF="FIREFOX_159_0_RELEASE"
           fi
           echo "engine=${ENGINE}" >> "$GITHUB_OUTPUT"
@@ -152,6 +152,16 @@ jobs:
           set -euo pipefail
           python3 tools/verify_patch_series.py
 
+      - name: Pre-flight Gate — Apply series to the pinned upstream trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/verify_engine_patch_apply.py \
+            --engine "${{ steps.resolve.outputs.engine }}" \
+            --workdir "${RUNNER_TEMP}/prism-patch-gate" \
+            --chromium-ref "${{ steps.resolve.outputs.chromium_ref }}" \
+            --gecko-ref "${{ steps.resolve.outputs.gecko_ref }}"
+
       - name: Pre-flight Gate — Generate engineering coverage matrix
         shell: bash
         run: |
@@ -183,11 +193,18 @@ jobs:
           EOF
 
       - name: Pre-flight Gate — Gecko 159 builder dry-run (native targets)
+        if: needs.preflight-policy-check.outputs.engine != 'chromium'
         shell: bash
         run: |
           set -euo pipefail
-          GECKO_DRYRUN_SRC="${RUNNER_TEMP}/gecko-dryrun-src"
-          mkdir -p "${GECKO_DRYRUN_SRC}"
+          GECKO_DRYRUN_SRC="${RUNNER_TEMP}/prism-patch-gate/gecko"
+          if [ ! -d "${GECKO_DRYRUN_SRC}/.git" ]; then
+            python3 tools/verify_engine_patch_apply.py \
+              --engine gecko \
+              --workdir "${RUNNER_TEMP}/prism-patch-gate" \
+              --gecko-ref "${{ steps.resolve.outputs.gecko_ref }}" \
+              --prepare-only
+          fi
           for target in linux-x64 macos-arm64 windows-x64; do
             echo "Running build_prism_gecko.py --dry-run for target=${target}"
             python3 engine/build/build_prism_gecko.py \
@@ -250,22 +267,41 @@ jobs:
           "PIP_CACHE_DIR=$cacheRoot\pip" | Out-File -FilePath $env:GITHUB_ENV -Append
           Get-PSDrive C,D
 
-      - name: Prepare Chromium M159 source tree (full build only)
-        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && needs.preflight-policy-check.outputs.build_mode == 'full'
+      - name: Prepare Chromium M159 source tree
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
         shell: bash
         run: |
           set -euo pipefail
           WORK_ROOT="${RUNNER_TEMP}/prism-chromium-work"
           mkdir -p "${WORK_ROOT}"
+
+          if [ "${{ needs.preflight-policy-check.outputs.build_mode }}" = "dry-run" ]; then
+            # A real `git apply --check` needs the actual upstream files. Use
+            # the blobless sparse helper instead of an empty directory.
+            python3 tools/verify_engine_patch_apply.py \
+              --engine chromium \
+              --workdir "${WORK_ROOT}" \
+              --chromium-ref "${{ needs.preflight-policy-check.outputs.chromium_ref }}" \
+              --prepare-only
+            exit 0
+          fi
+
+          AVAILABLE_GB=$(df -Pk "${WORK_ROOT}" | awk 'NR==2 {print int($4/1024/1024)}')
+          echo "Free disk at ${WORK_ROOT}: ${AVAILABLE_GB} GB"
+          if [ "${AVAILABLE_GB}" -lt 100 ]; then
+            echo "::error::A full Chromium build needs at least 100 GB free disk; only ${AVAILABLE_GB} GB is available. GitHub-hosted runners cannot complete this job. Run engine/build/build_prism_chromium.py on a self-hosted machine with >=150 GB free."
+            exit 1
+          fi
+
           git clone --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "${WORK_ROOT}/depot_tools"
           echo "${WORK_ROOT}/depot_tools" >> "$GITHUB_PATH"
           export PATH="${WORK_ROOT}/depot_tools:${PATH}"
           cd "${WORK_ROOT}"
           fetch --nohooks --no-history chromium
           cd "${WORK_ROOT}/src"
-          git fetch --depth=1 origin "refs/tags/${{ needs.preflight-policy-check.outputs.chromium_ref }}" || true
-          git checkout FETCH_HEAD || true
-          gclient sync --no-history --with_branch_heads --with_tags
+          git fetch --depth=1 origin "${{ needs.preflight-policy-check.outputs.chromium_ref }}"
+          git checkout --detach FETCH_HEAD
+          gclient sync --no-history --with_branch_heads --with_tags --force
 
       - name: Run build_prism_chromium.py (${{ matrix.target }}, ${{ needs.preflight-policy-check.outputs.build_mode }})
         if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
@@ -276,8 +312,8 @@ jobs:
           mkdir -p "${OUT_ARTIFACT_DIR}"
 
           if [ "${{ needs.preflight-policy-check.outputs.build_mode }}" = "dry-run" ]; then
-            CHROMIUM_SRC="${RUNNER_TEMP}/chromium-dryrun-src"
-            mkdir -p "${CHROMIUM_SRC}"
+            CHROMIUM_SRC="${RUNNER_TEMP}/prism-chromium-work/chromium"
+            test -d "${CHROMIUM_SRC}/.git"
             python3 engine/build/build_prism_chromium.py \
               --chromium-src "${CHROMIUM_SRC}" \
               --target "${{ matrix.target }}" \
@@ -436,45 +472,59 @@ jobs:
           "PIP_CACHE_DIR=$cacheRoot\pip" | Out-File -FilePath $env:GITHUB_ENV -Append
           Get-PSDrive C,D
 
-      - name: Run build_prism_gecko.py dry-run validation (${{ matrix.target }})
+      - name: Prepare Gecko 159 source tree
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK_ROOT="${RUNNER_TEMP}/prism-gecko-work"
+          mkdir -p "${WORK_ROOT}"
+
+          if [ "${{ needs.preflight-policy-check.outputs.build_mode }}" = "dry-run" ]; then
+            python3 tools/verify_engine_patch_apply.py \
+              --engine gecko \
+              --workdir "${WORK_ROOT}" \
+              --gecko-ref "${{ needs.preflight-policy-check.outputs.gecko_ref }}" \
+              --prepare-only
+            exit 0
+          fi
+
+          AVAILABLE_GB=$(df -Pk "${WORK_ROOT}" | awk 'NR==2 {print int($4/1024/1024)}')
+          echo "Free disk at ${WORK_ROOT}: ${AVAILABLE_GB} GB"
+          if [ "${AVAILABLE_GB}" -lt 40 ]; then
+            echo "::error::A full Gecko build needs at least 40 GB free disk; only ${AVAILABLE_GB} GB is available. GitHub-hosted runners cannot complete this job reliably. Run engine/build/build_prism_gecko.py on a self-hosted machine with >=80 GB free."
+            exit 1
+          fi
+
+          GECKO_SRC="${RUNNER_TEMP}/gecko-src"
+          git clone --depth=1 --branch "${{ needs.preflight-policy-check.outputs.gecko_ref }}" \
+            https://github.com/mozilla-firefox/firefox.git "${GECKO_SRC}"
+
+      - name: Run build_prism_gecko.py (${{ matrix.target }}, ${{ needs.preflight-policy-check.outputs.build_mode }})
         if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
         shell: bash
         run: |
           set -euo pipefail
           OUT_ARTIFACT_DIR="dist/gecko-${GECKO_MILESTONE}-${{ matrix.target }}"
           mkdir -p "${OUT_ARTIFACT_DIR}"
-          GECKO_DRYRUN_SRC="${RUNNER_TEMP}/gecko-dryrun-src"
-          mkdir -p "${GECKO_DRYRUN_SRC}"
-          python3 engine/build/build_prism_gecko.py \
-            --gecko-src "${GECKO_DRYRUN_SRC}" \
-            --target "${{ matrix.target }}" \
-            --dry-run | tee "${OUT_ARTIFACT_DIR}/build-summary.json"
 
-      - name: Checkout, overlay, patch, and build Gecko 159 (full build only)
-        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && needs.preflight-policy-check.outputs.build_mode == 'full'
-        shell: bash
-        run: |
-          set -euo pipefail
-          GECKO_SRC="${RUNNER_TEMP}/gecko-src"
-          git clone --depth=1 --branch "${{ needs.preflight-policy-check.outputs.gecko_ref }}" \
-            https://github.com/mozilla-firefox/firefox.git "${GECKO_SRC}"
-
-          rm -rf "${GECKO_SRC}/prism"
-          cp -r "${GITHUB_WORKSPACE}/engine/src_overlay/prism" "${GECKO_SRC}/prism"
-
-          while IFS= read -r patch; do
-            patch="$(echo "${patch}" | xargs)"
-            if [ -z "${patch}" ] || [[ "${patch}" == \#* ]]; then
-              continue
-            fi
-            echo "Applying Gecko patch: ${patch}"
-            git -C "${GECKO_SRC}" apply --3way "${GITHUB_WORKSPACE}/engine/gecko_patches/${patch}"
-          done < engine/gecko_patches/series
-
-          export MOZCONFIG="${GITHUB_WORKSPACE}/engine/build/mozconfig.${{ matrix.target }}"
-          cd "${GECKO_SRC}"
-          ./mach --no-interactive bootstrap --application-choice=browser
-          ./mach build
+          if [ "${{ needs.preflight-policy-check.outputs.build_mode }}" = "dry-run" ]; then
+            GECKO_SRC="${RUNNER_TEMP}/prism-gecko-work/gecko"
+            test -d "${GECKO_SRC}/.git"
+            python3 engine/build/build_prism_gecko.py \
+              --gecko-src "${GECKO_SRC}" \
+              --target "${{ matrix.target }}" \
+              --dry-run | tee "${OUT_ARTIFACT_DIR}/build-summary.json"
+          else
+            GECKO_SRC="${RUNNER_TEMP}/gecko-src"
+            cd "${GECKO_SRC}"
+            ./mach --no-interactive bootstrap --application-choice=browser
+            cd "${GITHUB_WORKSPACE}"
+            python3 engine/build/build_prism_gecko.py \
+              --gecko-src "${GECKO_SRC}" \
+              --target "${{ matrix.target }}" \
+              | tee "${OUT_ARTIFACT_DIR}/build-summary.json"
+          fi
 
       - name: Package EngineRegistry-compatible Gecko 159 archive & SHA256SUMS.txt
         if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
@@ -513,9 +563,11 @@ jobs:
               obj_dir = Path(os.environ["RUNNER_TEMP"]) / "gecko-src" / f"obj-prism-{target}"
               binary_path = obj_dir / "dist" / "bin" / binary_name
               if target == "macos-arm64":
-                  bundle_bin = obj_dir / "dist" / "Prism.app" / "Contents" / "MacOS" / "firefox"
-                  if bundle_bin.is_file():
-                      binary_path = bundle_bin
+                  for bundle in ("Firefox.app", "Prism.app"):
+                      bundle_bin = obj_dir / "dist" / bundle / "Contents" / "MacOS" / "firefox"
+                      if bundle_bin.is_file():
+                          binary_path = bundle_bin
+                          break
               if not binary_path.is_file():
                   raise FileNotFoundError(f"Expected compiled Gecko binary not found: {binary_path}")
 

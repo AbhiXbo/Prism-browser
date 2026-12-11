@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Prism Browser Contributors.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Prism Browser native anti-detect overlay (clean-room, MIT OR Apache-2.0).
+# The browser startup hook in toolkit/xre loads profile_loader at XRE_mainInit;
+# the remaining overlay modules are compiled by the engine/ffi target and are
+# wired into individual engine subsystems incrementally.
+
+FINAL_LIBRARY = "xul"
+
+UNIFIED_SOURCES += [
+    "profile_loader/prism_profile_loader.cc",
+]

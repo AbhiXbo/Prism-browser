@@ -209,7 +209,7 @@ LaunchResult ProcessLauncher::LaunchProfile(const ProfileRecord& profile,
     cmd << " " << QuoteWinArg(shell_target.string());
   }
   cmd << " " << QuoteWinArg("--user-data-dir=" + user_dir.string())
-      << " " << QuoteWinArg("--prism-profile-config=" + cfg_path.string());
+      << " " << QuoteWinArg("--prism-profile=" + cfg_path.string());
   if (local_proxy_port > 0) {
     cmd << " " << QuoteWinArg("--proxy-server=http://127.0.0.1:" + std::to_string(local_proxy_port));
   }
@@ -911,6 +911,29 @@ LaunchResult ProcessLauncher::LaunchProfile(const ProfileRecord& profile,
 
   std::vector<std::string> env_storage =
       BuildSanitizedEnvironment(kMaxEnvEntries, kMaxEnvEntryBytes, kMaxTotalEnvBytes);
+  // The engine startup hook reads PRISM_PROFILE_PATH from the environment in
+  // child content processes, which inherit it through execve(). Drop any
+  // inherited value first so a stale path cannot shadow this launch.
+  for (auto it = env_storage.begin(); it != env_storage.end();) {
+    if (it->rfind("PRISM_PROFILE_PATH=", 0) == 0) {
+      it = env_storage.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  const std::string prism_env_entry = "PRISM_PROFILE_PATH=" + cfg_path_str;
+  std::size_t env_bytes = 0;
+  for (const auto& entry : env_storage) {
+    env_bytes += entry.size() + 1;
+  }
+  if (env_storage.size() >= kMaxEnvEntries ||
+      prism_env_entry.size() + 1 > kMaxEnvEntryBytes ||
+      prism_env_entry.size() + 1 > kMaxTotalEnvBytes - env_bytes) {
+    return {false,
+            "Invalid launch environment: PRISM_PROFILE_PATH exceeds limits",
+            {}};
+  }
+  env_storage.push_back(prism_env_entry);
   std::vector<char*> envp;
   envp.reserve(env_storage.size() + 1);
   for (auto& entry : env_storage) envp.push_back(entry.data());
