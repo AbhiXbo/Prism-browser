@@ -94,7 +94,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance,
 
   FlutterWindow window(project);
   Win32Window::Point origin(40, 40);
-  Win32Window::Size size(1360, 860);
+  Win32Window::Size size(1440, 900);
   if (!window.Create(kWindowTitle, origin, size)) {
     ::CoUninitialize();
     ::ReleaseMutex(instance_mutex);
