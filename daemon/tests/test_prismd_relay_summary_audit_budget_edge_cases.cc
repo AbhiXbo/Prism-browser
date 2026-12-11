@@ -3,14 +3,14 @@
 // Native C++20 Edge-Case Unit Tests for RelaySummary, RelayHealth,
 // AuditSummary, and StorageBudget
 
-#include "../src/audit_ledger.h"
-#include "../src/audit_summary.h"
-#include "../src/profile_snapshot.h"
-#include "../src/profile_store.h"
-#include "../src/proxy_relay.h"
-#include "../src/relay_health.h"
-#include "../src/relay_summary.h"
-#include "../src/storage_budget.h"
+#include "../src/audit/audit_ledger.h"
+#include "../src/audit/audit_summary.h"
+#include "../src/profiles/profile_snapshot.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/network/proxy_relay.h"
+#include "../src/network/relay_health.h"
+#include "../src/network/relay_summary.h"
+#include "../src/core/storage_budget.h"
 
 #include <unistd.h>
 

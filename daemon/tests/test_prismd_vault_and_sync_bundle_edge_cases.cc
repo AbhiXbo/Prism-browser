@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Native C++20 Adversarial & Boundary Unit Tests for CryptoVault and SyncBundle
 
-#include "../src/crypto_vault.h"
-#include "../src/profile_store.h"
-#include "../src/sync_bundle.h"
+#include "../src/vault/crypto_vault.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/vault/sync_bundle.h"
 
 #include <unistd.h>
 

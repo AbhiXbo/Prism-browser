@@ -3,10 +3,10 @@
 // Native C++20 Deep Edge-Case Unit Tests for CryptoVault, SyncBundle,
 // DeviceCaptureStore, and ProfileStore
 
-#include "../src/crypto_vault.h"
-#include "../src/device_capture.h"
-#include "../src/profile_store.h"
-#include "../src/sync_bundle.h"
+#include "../src/vault/crypto_vault.h"
+#include "../src/anchors/device_capture.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/vault/sync_bundle.h"
 
 #include <unistd.h>
 

@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Native C++20 Unit Tests for prismd (Netscape Cookie Parser & Daemon Stats)
 
-#include "../src/audit_ledger.h"
-#include "../src/cookie_parser.h"
-#include "../src/daemon_stats.h"
-#include "../src/device_capture.h"
-#include "../src/process_launcher.h"
-#include "../src/profile_store.h"
-#include "../src/proxy_relay.h"
+#include "../src/audit/audit_ledger.h"
+#include "../src/profiles/cookie_parser.h"
+#include "../src/core/daemon_stats.h"
+#include "../src/anchors/device_capture.h"
+#include "../src/core/process_launcher.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/network/proxy_relay.h"
 
 #include <sys/stat.h>
 #include <unistd.h>

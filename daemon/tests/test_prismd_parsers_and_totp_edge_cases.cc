@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Native C++20 Adversarial & Boundary Unit Tests for prismd Parsers and TOTP
 
-#include "../src/cookie_parser.h"
-#include "../src/proxy_bulk_parser.h"
-#include "../src/totp_rfc6238.h"
+#include "../src/profiles/cookie_parser.h"
+#include "../src/network/proxy_bulk_parser.h"
+#include "../src/vault/totp_rfc6238.h"
 
 #include <cctype>
 #include <cstdint>

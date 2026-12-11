@@ -3,13 +3,13 @@
 // Native C++20 Edge-Case Unit Tests for RelayLatencySummary,
 // ProxyProtocolSummary, AuditTimelineStats, and AuditActorSummary
 
-#include "../src/audit_actor_summary.h"
-#include "../src/audit_ledger.h"
-#include "../src/audit_timeline_stats.h"
-#include "../src/profile_store.h"
-#include "../src/proxy_protocol_summary.h"
-#include "../src/proxy_relay.h"
-#include "../src/relay_latency_summary.h"
+#include "../src/audit/audit_actor_summary.h"
+#include "../src/audit/audit_ledger.h"
+#include "../src/audit/audit_timeline_stats.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/network/proxy_protocol_summary.h"
+#include "../src/network/proxy_relay.h"
+#include "../src/network/relay_latency_summary.h"
 
 #include <unistd.h>
 

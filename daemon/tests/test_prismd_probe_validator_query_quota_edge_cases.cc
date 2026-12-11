@@ -3,13 +3,13 @@
 // Native C++20 Edge-Case Unit Tests for ProxyProbe, ProxyValidator,
 // AuditQuery, and QuotaGuard
 
-#include "../src/audit_ledger.h"
-#include "../src/audit_query.h"
-#include "../src/profile_snapshot.h"
-#include "../src/profile_store.h"
-#include "../src/proxy_probe.h"
-#include "../src/proxy_validator.h"
-#include "../src/quota_guard.h"
+#include "../src/audit/audit_ledger.h"
+#include "../src/audit/audit_query.h"
+#include "../src/profiles/profile_snapshot.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/network/proxy_probe.h"
+#include "../src/network/proxy_validator.h"
+#include "../src/core/quota_guard.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>

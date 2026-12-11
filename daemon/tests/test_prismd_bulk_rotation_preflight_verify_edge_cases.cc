@@ -3,14 +3,14 @@
 // Native C++20 Edge-Case Unit Tests for ProxyBulkParser, ProxyRotation,
 // LaunchPreflight, and AuditVerifyReport
 
-#include "../src/anchor_catalog.h"
-#include "../src/audit_ledger.h"
-#include "../src/audit_verify_report.h"
-#include "../src/launch_preflight.h"
-#include "../src/profile_store.h"
-#include "../src/proxy_bulk_parser.h"
-#include "../src/proxy_relay.h"
-#include "../src/proxy_rotation.h"
+#include "../src/anchors/anchor_catalog.h"
+#include "../src/audit/audit_ledger.h"
+#include "../src/audit/audit_verify_report.h"
+#include "../src/core/launch_preflight.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/network/proxy_bulk_parser.h"
+#include "../src/network/proxy_relay.h"
+#include "../src/network/proxy_rotation.h"
 
 #include <unistd.h>
 

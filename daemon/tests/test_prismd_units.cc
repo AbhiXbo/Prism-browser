@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Native C++20 Unit Tests for prismd (CryptoVault, AuditLedger, CollisionAudit)
 
-#include "../src/audit_ledger.h"
-#include "../src/collision_audit.h"
-#include "../src/crypto_vault.h"
-#include "../src/profile_store.h"
+#include "../src/audit/audit_ledger.h"
+#include "../src/profiles/collision_audit.h"
+#include "../src/vault/crypto_vault.h"
+#include "../src/profiles/profile_store.h"
 
 #include <unistd.h>
 

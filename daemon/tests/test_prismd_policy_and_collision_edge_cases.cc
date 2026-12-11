@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Standalone C++20 Boundary & Adversarial Unit Tests for PolicyEngine and CollisionAudit
 
-#include "../src/collision_audit.h"
-#include "../src/policy_engine.h"
-#include "../src/profile_store.h"
-#include "../src/proxy_relay.h"
+#include "../src/profiles/collision_audit.h"
+#include "../src/profiles/policy_engine.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/network/proxy_relay.h"
 
 #include <unistd.h>
 

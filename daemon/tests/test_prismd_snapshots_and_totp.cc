@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Native C++20 Unit Tests for prismd (SnapshotStore, RFC 6238 TOTP, Profile Cloning)
 
-#include "../src/profile_ops.h"
-#include "../src/profile_snapshot.h"
-#include "../src/profile_store.h"
-#include "../src/totp_rfc6238.h"
+#include "../src/profiles/profile_ops.h"
+#include "../src/profiles/profile_snapshot.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/vault/totp_rfc6238.h"
 
 #include <unistd.h>
 

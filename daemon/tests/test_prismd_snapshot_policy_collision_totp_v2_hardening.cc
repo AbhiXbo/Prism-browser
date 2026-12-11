@@ -6,12 +6,12 @@
 //   - collision_audit.{h,cc}
 //   - totp_rfc6238.{h,cc}
 
-#include "../src/collision_audit.h"
-#include "../src/policy_engine.h"
-#include "../src/profile_snapshot.h"
-#include "../src/profile_store.h"
-#include "../src/proxy_relay.h"
-#include "../src/totp_rfc6238.h"
+#include "../src/profiles/collision_audit.h"
+#include "../src/profiles/policy_engine.h"
+#include "../src/profiles/profile_snapshot.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/network/proxy_relay.h"
+#include "../src/vault/totp_rfc6238.h"
 
 #include <sys/stat.h>
 #include <unistd.h>

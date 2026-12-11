@@ -3,14 +3,14 @@
 // Native C++20 Edge-Case Unit Tests for FleetProxyHealth, ProxyCoverageAudit,
 // AuditExportNdjson, and FleetAuditDigest
 
-#include "../src/audit_export.h"
-#include "../src/audit_ledger.h"
-#include "../src/crypto_vault.h"
-#include "../src/fleet_audit_digest.h"
-#include "../src/fleet_proxy_health.h"
-#include "../src/profile_store.h"
-#include "../src/proxy_audit.h"
-#include "../src/proxy_relay.h"
+#include "../src/audit/audit_export.h"
+#include "../src/audit/audit_ledger.h"
+#include "../src/vault/crypto_vault.h"
+#include "../src/audit/fleet_audit_digest.h"
+#include "../src/audit/fleet_proxy_health.h"
+#include "../src/profiles/profile_store.h"
+#include "../src/network/proxy_audit.h"
+#include "../src/network/proxy_relay.h"
 
 #include <unistd.h>
 
