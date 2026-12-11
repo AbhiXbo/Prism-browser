@@ -1,3 +1,20 @@
+## [0.1.0-alpha.90] - 2026-12-11
+
+### Changed
+- **Team 3 Release Wave (`v0.1.0-alpha.90`)**: Polished the modernized Flutter Desktop Studio UI (Obsidian Dark and Crisp Light themes, `Ctrl/Cmd+K` Command Palette, live `prismd` health badge, and 12+ workspace navigation), hardened `1440×900` desktop runners, synchronized FFI, Android, iOS, daemon, and CI workflow parity, and refreshed the CycloneDX 1.5 SBOM.
+
+### Fixed
+- **Team 1 Wave 2 Engine Hardening (`2fdbc3b`)**: Completed hardening of the remaining 26/35 C++20 overlay modules (all 35/35 complete), added null/bounds/exception guards across the 64-symbol `engine/ffi/prism_cabi.cc` surface, expanded Wave 14/15 engine tests (`+271` lines), and verified SPDX headers across all 91/91 active `engine/` files.
+
+## [0.1.0-alpha.89] — 2026-12-11
+
+### Changed
+- **Modernized Flutter Desktop Prism Studio Shell**: Refreshed the desktop shell with Obsidian Dark and Crisp Light `PrismColors` themes, an extended branded sidebar, a `1440x900` default window size, and an All 12 Workspaces launcher.
+
+### Fixed
+- **CI/CD & Native Engine Build Pipeline**: Added `depot_tools` `ensure_bootstrap` setup, removed `--disable-telemetry` from the Gecko 159 `mozconfig` and added the Windows MozillaBuild installer, enabled optional `RCLONE_CONF` Google Drive artifact sync, removed 4 tracked Linux ELF binaries, and hardened `.gitignore`.
+- **Team 1 Engine Hardening & SPDX Backfill**: Hardened Chromium `GN`/`BUILD.gn`, Gecko `moz.build` and builder scripts, and 9 C++20 overlay modules (`audio`, `canvas`, `fonts`, `profile_loader`, `rects`, `screen`, `timing`, `tls`, `webrtc`), resolved GCC 12.2 `-Werror=volatile` build failures, and backfilled SPDX license headers across active `engine/` files.
+
 ## [0.1.0-alpha.88] - 2026-12-09
 
 ### Added

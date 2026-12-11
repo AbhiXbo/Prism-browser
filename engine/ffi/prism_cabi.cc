@@ -1,5 +1,5 @@
 /*
- * Prism Browser v0.1.0-alpha.88 — C-ABI Foreign Function Interface Implementation
+ * Prism Browser v0.1.0-alpha.89 — C-ABI Foreign Function Interface Implementation
  * SPDX-License-Identifier: MIT OR Apache-2.0
  * Links directly against the real C++20 engine overlay modules.
  */
@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -44,12 +45,33 @@
 
 namespace {
 
-prism::autofill_vault::OriginScope ParseOriginScope(const char* profile,
-                                                    const char* origin_url) {
+constexpr std::size_t kMaxCabiStringBytes = 4096u;
+
+bool ValidateBoundedCString(const char* s, std::string_view* out_sv,
+                            std::size_t max_len = kMaxCabiStringBytes) noexcept {
+  if (s == nullptr) {
+    return false;
+  }
+  const void* nul = std::memchr(s, '\0', max_len + 1u);
+  if (nul == nullptr) {
+    return false;
+  }
+  const std::size_t len =
+      static_cast<std::size_t>(static_cast<const char*>(nul) - s);
+  if (len == 0u) {
+    return false;
+  }
+  if (out_sv != nullptr) {
+    *out_sv = std::string_view(s, len);
+  }
+  return true;
+}
+
+prism::autofill_vault::OriginScope ParseOriginScope(std::string_view profile,
+                                                    std::string_view orig) {
   prism::autofill_vault::OriginScope sc;
-  if (!profile || !origin_url) return sc;
-  sc.profile_id = profile;
-  std::string_view orig(origin_url);
+  if (profile.empty() || orig.empty()) return sc;
+  sc.profile_id = std::string(profile);
   auto sep = orig.find("://");
   if (sep == std::string_view::npos) return sc;
   sc.origin_scheme = std::string(orig.substr(0, sep));
@@ -85,7 +107,7 @@ bool ContainsToken(const std::string& haystack_lower, std::string_view needle_lo
 extern "C" {
 
 const char* prism_engine_version(void) {
-  return "0.1.0-alpha.88";
+  return "0.1.0-alpha.89";
 }
 
 int32_t prism_engine_module_count(void) {
@@ -99,6 +121,12 @@ int32_t prism_biometrics_generate_trajectory(
       !std::isfinite(y1) || !std::isfinite(target_w) || target_w <= 0.0) {
     return PRISM_ERR_INVALID_ARG;
   }
+  if (out_json_buf == nullptr && buf_len > 0u) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (out_json_buf != nullptr && buf_len == 0u) {
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
   try {
     prism::cursor_biometrics::SessionRng rng(seed);
     prism::cursor_biometrics::CursorTrajectoryGenerator gen;
@@ -108,19 +136,22 @@ int32_t prism_biometrics_generate_trajectory(
     char item[128];
     for (std::size_t i = 0; i < samples.size(); ++i) {
       if (i > 0) json.push_back(',');
-      int n = std::snprintf(item, sizeof(item),
-                            "{\"x\":%.2f,\"y\":%.2f,\"t_ms\":%.2f}",
-                            samples[i].x, samples[i].y, samples[i].timestamp_ms);
-      if (n > 0) json.append(item, static_cast<std::size_t>(n));
+      const int n = std::snprintf(
+          item, sizeof(item), "{\"x\":%.2f,\"y\":%.2f,\"t_ms\":%.2f}",
+          samples[i].x, samples[i].y, samples[i].timestamp_ms);
+      if (n < 0 || static_cast<std::size_t>(n) >= sizeof(item)) {
+        return PRISM_ERR_INTERNAL;
+      }
+      json.append(item, static_cast<std::size_t>(n));
     }
     json.push_back(']');
 
-    const std::size_t needed = json.size() + 1;
-    if (out_json_buf == nullptr && buf_len == 0) {
-      return static_cast<int32_t>(needed);
+    const std::size_t needed = json.size() + 1u;
+    if (needed > static_cast<std::size_t>(std::numeric_limits<int32_t>::max())) {
+      return PRISM_ERR_INTERNAL;
     }
     if (out_json_buf == nullptr) {
-      return PRISM_ERR_INVALID_ARG;
+      return static_cast<int32_t>(needed);
     }
     if (buf_len < needed) {
       return PRISM_ERR_BUFFER_TOO_SMALL;
@@ -134,29 +165,38 @@ int32_t prism_biometrics_generate_trajectory(
 
 int32_t prism_autofill_check_scope(const char* profile_a, const char* origin_a,
                                    const char* profile_b, const char* origin_b) {
-  if (!profile_a || !origin_a || !profile_b || !origin_b ||
-      !*profile_a || !*origin_a || !*profile_b || !*origin_b) {
+  std::string_view pa, oa, pb, ob;
+  if (!ValidateBoundedCString(profile_a, &pa) ||
+      !ValidateBoundedCString(origin_a, &oa) ||
+      !ValidateBoundedCString(profile_b, &pb) ||
+      !ValidateBoundedCString(origin_b, &ob)) {
     return PRISM_ERR_INVALID_ARG;
   }
-  auto sa = ParseOriginScope(profile_a, origin_a);
-  auto sb = ParseOriginScope(profile_b, origin_b);
-  if (!sa.IsValid() || !sb.IsValid()) {
-    return 0;
+  try {
+    auto sa = ParseOriginScope(pa, oa);
+    auto sb = ParseOriginScope(pb, ob);
+    if (!sa.IsValid() || !sb.IsValid()) {
+      return 0;
+    }
+    return sa.ExactMatch(sb) ? 1 : 0;
+  } catch (...) {
+    return PRISM_ERR_INTERNAL;
   }
-  return sa.ExactMatch(sb) ? 1 : 0;
 }
 
 int32_t prism_webauthn_test_isolation(const char* profile_id, const char* rp_id,
                                       const char* attacker_profile_id) {
-  if (!profile_id || !rp_id || !attacker_profile_id ||
-      !*profile_id || !*rp_id || !*attacker_profile_id) {
+  std::string_view prof_sv, rp_sv, atk_sv;
+  if (!ValidateBoundedCString(profile_id, &prof_sv) ||
+      !ValidateBoundedCString(rp_id, &rp_sv) ||
+      !ValidateBoundedCString(attacker_profile_id, &atk_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
     prism::webauthn_fido2::WebAuthnFido2Guard guard(0x505249534DULL);
     prism::webauthn_fido2::MakeCredentialRequest mk;
-    mk.profile_id = profile_id;
-    mk.rp_id = rp_id;
+    mk.profile_id = std::string(prof_sv);
+    mk.rp_id = std::string(rp_sv);
     mk.user_handle_hex = "707269736d";
     mk.client_data_hash_hex = "deadbeef";
     mk.user_present = true;
@@ -167,8 +207,8 @@ int32_t prism_webauthn_test_isolation(const char* profile_id, const char* rp_id,
     }
 
     prism::webauthn_fido2::GetAssertionRequest atk;
-    atk.profile_id = attacker_profile_id;
-    atk.rp_id = rp_id;
+    atk.profile_id = std::string(atk_sv);
+    atk.rp_id = std::string(rp_sv);
     atk.credential_id_hex = created.credential_id_hex;
     atk.client_data_hash_hex = "cafebabe";
     atk.user_present = true;
@@ -183,10 +223,10 @@ int32_t prism_webauthn_test_isolation(const char* profile_id, const char* rp_id,
 }
 
 int32_t prism_hardware_bus_is_blocked(const char* surface_id) {
-  if (!surface_id || !*surface_id) {
+  std::string_view sv;
+  if (!ValidateBoundedCString(surface_id, &sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
-  std::string_view sv(surface_id);
   prism::hardware_bus::BusSurface surf = prism::hardware_bus::BusSurface::kWebSerial;
   if (sv == "webnfc") surf = prism::hardware_bus::BusSurface::kWebNfc;
   else if (sv == "webserial") surf = prism::hardware_bus::BusSurface::kWebSerial;
@@ -194,10 +234,14 @@ int32_t prism_hardware_bus_is_blocked(const char* surface_id) {
   else if (sv == "webxr") surf = prism::hardware_bus::BusSurface::kWebXr;
   else return 1;
 
-  prism::hardware_bus::HardwareBusIsolationGuard guard(
-      prism::hardware_bus::BusPolicyMode::kBlockAll);
-  auto dec = guard.EvaluateRequest("prof-default", "https://example.com", surf, true, true);
-  return dec.allowed ? 0 : 1;
+  try {
+    prism::hardware_bus::HardwareBusIsolationGuard guard(
+        prism::hardware_bus::BusPolicyMode::kBlockAll);
+    auto dec = guard.EvaluateRequest("prof-default", "https://example.com", surf, true, true);
+    return dec.allowed ? 0 : 1;
+  } catch (...) {
+    return PRISM_ERR_INTERNAL;
+  }
 }
 
 int32_t prism_canvas_verify_determinism(uint64_t seed, int32_t width, int32_t height) {
@@ -262,11 +306,12 @@ int32_t prism_canvas_verify_determinism(uint64_t seed, int32_t width, int32_t he
 }
 
 int32_t prism_tls_validate_ja4_profile(const char* os_family) {
-  if (!os_family || !*os_family) {
+  std::string_view os_sv;
+  if (!ValidateBoundedCString(os_family, &os_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    const std::string normalized = ToLowerAscii(os_family);
+    const std::string normalized = ToLowerAscii(os_sv);
     prism::tls::ProfileSynthesisOptions opts{};
     opts.chromium_milestone = prism::tls::kMaxChromiumMilestone;
     opts.has_sni_domain = true;
@@ -359,11 +404,13 @@ int32_t prism_audio_verify_determinism(uint64_t seed, int32_t sample_rate) {
 }
 
 int32_t prism_fonts_verify_os_allowlist(const char* os_family, const char* font_name) {
-  if (!os_family || !*os_family || !font_name || !*font_name) {
+  std::string_view os_sv, font_sv;
+  if (!ValidateBoundedCString(os_family, &os_sv) ||
+      !ValidateBoundedCString(font_name, &font_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    const std::string normalized = ToLowerAscii(os_family);
+    const std::string normalized = ToLowerAscii(os_sv);
     prism::fonts::TargetOS target_os = prism::fonts::TargetOS::kWindows11;
     if (normalized == "windows") {
       target_os = prism::fonts::TargetOS::kWindows11;
@@ -377,7 +424,7 @@ int32_t prism_fonts_verify_os_allowlist(const char* os_family, const char* font_
       return 0;
     }
 
-    return prism::fonts::IsFontAllowed(target_os, font_name, true) ? 1 : 0;
+    return prism::fonts::IsFontAllowed(target_os, font_sv, true) ? 1 : 0;
   } catch (...) {
     return PRISM_ERR_INTERNAL;
   }
@@ -419,11 +466,12 @@ int32_t prism_rects_verify_determinism(uint64_t seed, double width, double heigh
 }
 
 int32_t prism_webrtc_check_policy(const char* policy_name) {
-  if (!policy_name || !*policy_name) {
+  std::string_view policy_sv;
+  if (!ValidateBoundedCString(policy_name, &policy_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    const std::string normalized = ToLowerAscii(policy_name);
+    const std::string normalized = ToLowerAscii(policy_sv);
     if (normalized != "disable_non_proxied_udp" && normalized != "proxy_only") {
       return 0;
     }
@@ -465,11 +513,12 @@ int32_t prism_webrtc_check_policy(const char* policy_name) {
 }
 
 int32_t prism_timezone_validate_iana(const char* tz_name) {
-  if (!tz_name || !*tz_name) {
+  std::string_view tz_sv;
+  if (!ValidateBoundedCString(tz_name, &tz_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    const auto entry = prism::timezone::FindTimezone(tz_name);
+    const auto entry = prism::timezone::FindTimezone(tz_sv);
     if (!entry.has_value()) {
       return 0;
     }
@@ -529,12 +578,14 @@ int32_t prism_screen_validate_geometry(int32_t width, int32_t height, double dpr
 }
 
 int32_t prism_webgl_validate_pair(const char* os_family, const char* renderer) {
-  if (!os_family || !*os_family || !renderer || !*renderer) {
+  std::string_view os_sv, renderer_sv;
+  if (!ValidateBoundedCString(os_family, &os_sv) ||
+      !ValidateBoundedCString(renderer, &renderer_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    const std::string os_lower = ToLowerAscii(os_family);
-    const std::string rend_lower = ToLowerAscii(renderer);
+    const std::string os_lower = ToLowerAscii(os_sv);
+    const std::string rend_lower = ToLowerAscii(renderer_sv);
 
     prism::webgl::TargetOs target_os = prism::webgl::TargetOs::kWindows;
     prism::webgl::GpuPreset preset = prism::webgl::GpuPreset::kNvidiaRtx4070;
@@ -558,7 +609,7 @@ int32_t prism_webgl_validate_pair(const char* os_family, const char* renderer) {
     if (!profile.has_value()) {
       return 0;
     }
-    profile->unmasked_renderer_webgl = renderer;
+    profile->unmasked_renderer_webgl = std::string(renderer_sv);
     const auto engine_check = prism::webgl::VerifyWebGlCoherence(target_os, *profile);
     if (!engine_check.ok) {
       return 0;
@@ -603,12 +654,14 @@ int32_t prism_webgl_validate_pair(const char* os_family, const char* renderer) {
 }
 
 int32_t prism_ua_validate_coherence(const char* os_family, const char* user_agent) {
-  if (!os_family || !*os_family || !user_agent || !*user_agent) {
+  std::string_view os_sv, ua_sv;
+  if (!ValidateBoundedCString(os_family, &os_sv) ||
+      !ValidateBoundedCString(user_agent, &ua_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    const std::string os_lower = ToLowerAscii(os_family);
-    const std::string ua_lower = ToLowerAscii(user_agent);
+    const std::string os_lower = ToLowerAscii(os_sv);
+    const std::string ua_lower = ToLowerAscii(ua_sv);
 
     prism::ua::PrismProfileConfig cfg{};
     if (os_lower == "windows") {
@@ -701,12 +754,13 @@ int32_t prism_timing_clamp_microseconds(double raw_ms, double* out_clamped_ms) {
 
 int32_t prism_webgpu_validate_shader_tier(const char* gpu_vendor,
                                           int32_t subgroup_size) {
-  if (!gpu_vendor || !*gpu_vendor || subgroup_size <= 0) {
+  std::string_view vendor_sv;
+  if (!ValidateBoundedCString(gpu_vendor, &vendor_sv) || subgroup_size <= 0) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
     const auto result = prism::webgpu_wgsl::VerifyShaderSubgroupCoherence(
-        gpu_vendor, static_cast<uint32_t>(subgroup_size));
+        vendor_sv, static_cast<uint32_t>(subgroup_size));
     return (result.coherent &&
             result.f32_tier != prism::webgpu_wgsl::F32DeterminismTier::kUnconstrained)
                ? 1
@@ -718,11 +772,13 @@ int32_t prism_webgpu_validate_shader_tier(const char* gpu_vendor,
 
 int32_t prism_intl_validate_locale_coherence(const char* locale_tag,
                                              const char* timezone_iana) {
-  if (!locale_tag || !*locale_tag || !timezone_iana || !*timezone_iana) {
+  std::string_view locale_sv, tz_sv;
+  if (!ValidateBoundedCString(locale_tag, &locale_sv) ||
+      !ValidateBoundedCString(timezone_iana, &tz_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    return prism::intl::VerifyLocaleTimezoneCoherence(locale_tag, timezone_iana) ? 1 : 0;
+    return prism::intl::VerifyLocaleTimezoneCoherence(std::string(locale_sv), std::string(tz_sv)) ? 1 : 0;
   } catch (...) {
     return PRISM_ERR_INTERNAL;
   }
@@ -765,13 +821,16 @@ int32_t prism_tls_verify_ticket_partition(const char* profile_a,
                                           const char* top_site_a,
                                           const char* profile_b,
                                           const char* top_site_b) {
-  if (!profile_a || !top_site_a || !profile_b || !top_site_b ||
-      !*profile_a || !*top_site_a || !*profile_b || !*top_site_b) {
+  std::string_view pa, sa, pb, sb;
+  if (!ValidateBoundedCString(profile_a, &pa) ||
+      !ValidateBoundedCString(top_site_a, &sa) ||
+      !ValidateBoundedCString(profile_b, &pb) ||
+      !ValidateBoundedCString(top_site_b, &sb)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
     return prism::tls::VerifyTlsSessionTicketPartition(
-               profile_a, top_site_a, profile_b, top_site_b)
+               std::string(pa), std::string(sa), std::string(pb), std::string(sb))
                ? 1
                : 0;
   } catch (...) {
@@ -794,13 +853,16 @@ int32_t prism_storage_verify_broadcast_scope(const char* profile_a,
                                              const char* top_site_a,
                                              const char* profile_b,
                                              const char* top_site_b) {
-  if (!profile_a || !top_site_a || !profile_b || !top_site_b ||
-      !*profile_a || !*top_site_a || !*profile_b || !*top_site_b) {
+  std::string_view pa, sa, pb, sb;
+  if (!ValidateBoundedCString(profile_a, &pa) ||
+      !ValidateBoundedCString(top_site_a, &sa) ||
+      !ValidateBoundedCString(profile_b, &pb) ||
+      !ValidateBoundedCString(top_site_b, &sb)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
     return prism::storage_quota::VerifyBroadcastChannelFpiScope(
-               profile_a, top_site_a, profile_b, top_site_b)
+               std::string(pa), std::string(sa), std::string(pb), std::string(sb))
                ? 1
                : 0;
   } catch (...) {
@@ -810,12 +872,14 @@ int32_t prism_storage_verify_broadcast_scope(const char* profile_a,
 
 int32_t prism_canvas_validate_color_space(const char* os_family,
                                           const char* color_space) {
-  if (!os_family || !*os_family || !color_space || !*color_space) {
+  std::string_view os_sv, cs_sv;
+  if (!ValidateBoundedCString(os_family, &os_sv) ||
+      !ValidateBoundedCString(color_space, &cs_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    const std::string os_lower = ToLowerAscii(os_family);
-    const std::string cs_lower = ToLowerAscii(color_space);
+    const std::string os_lower = ToLowerAscii(os_sv);
+    const std::string cs_lower = ToLowerAscii(cs_sv);
     const bool coherent =
         prism::canvas::VerifyCanvasColorSpaceCoherence(os_lower, cs_lower) ||
         (os_lower == "ios" && cs_lower == "display-p3");
@@ -840,10 +904,10 @@ int32_t prism_pointer_lock_coarsen_delta(double raw_dx,
 }
 
 int32_t prism_tls_validate_alpn_order(const char* alpn_csv) {
-  if (!alpn_csv || !*alpn_csv) {
+  std::string_view sv;
+  if (!ValidateBoundedCString(alpn_csv, &sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
-  std::string_view sv(alpn_csv);
   int prev_rank = 4;  // Strictly greater than max valid rank (h3 = 3).
   std::size_t token_count = 0;
   std::size_t pos = 0;
@@ -902,11 +966,13 @@ int32_t prism_wasm_clamp_max_memory_pages(int32_t requested_pages,
 
 int32_t prism_fonts_verify_bundled_visibility(const char* os_family,
                                               const char* font_family) {
-  if (!os_family || !*os_family || !font_family || !*font_family) {
+  std::string_view os_sv, font_sv;
+  if (!ValidateBoundedCString(os_family, &os_sv) ||
+      !ValidateBoundedCString(font_family, &font_sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    return prism::fonts::IsFontAllowedInOsBundle(os_family, font_family) ? 1 : 0;
+    return prism::fonts::IsFontAllowedInOsBundle(std::string(os_sv), std::string(font_sv)) ? 1 : 0;
   } catch (...) {
     return PRISM_ERR_INTERNAL;
   }
@@ -921,10 +987,10 @@ int32_t prism_timing_coarsen_intersection_ms(double raw_ms, double* out_ms) {
 }
 
 int32_t prism_http2_validate_settings_order(const char* settings_csv) {
-  if (!settings_csv || !*settings_csv) {
+  std::string_view sv;
+  if (!ValidateBoundedCString(settings_csv, &sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
-  std::string_view sv(settings_csv);
   int prev_id = 0;
   std::size_t token_count = 0;
   std::size_t pos = 0;
@@ -934,10 +1000,10 @@ int32_t prism_http2_validate_settings_order(const char* settings_csv) {
     std::string_view token = (comma == std::string_view::npos)
                                  ? sv.substr(pos)
                                  : sv.substr(pos, comma - pos);
-    while (!token.empty() && (token.front() == ' ' || token.front() == '	')) {
+    while (!token.empty() && (token.front() == ' ' || token.front() == '\t')) {
       token.remove_prefix(1);
     }
-    while (!token.empty() && (token.back() == ' ' || token.back() == '	')) {
+    while (!token.empty() && (token.back() == ' ' || token.back() == '\t')) {
       token.remove_suffix(1);
     }
     if (token.size() != 1 || token[0] < '1' || token[0] > '6') {
@@ -969,7 +1035,8 @@ int32_t prism_screen_quantize_resize_box(double raw_px, double* out_px) {
 }
 
 int32_t prism_tls_validate_key_share_groups(const char* groups_csv) {
-  if (!groups_csv || !*groups_csv) {
+  std::string_view sv;
+  if (!ValidateBoundedCString(groups_csv, &sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
@@ -977,8 +1044,6 @@ int32_t prism_tls_validate_key_share_groups(const char* groups_csv) {
     constexpr uint16_t kGroupSecp384r1 = 0x0018u;
     constexpr uint16_t kGroupX25519 = 0x001du;
     constexpr uint16_t kGroupX25519MlKem768 = 0x11ecu;
-
-    std::string_view sv(groups_csv);
     std::vector<uint16_t> parsed;
     std::size_t pos = 0;
 
@@ -1054,11 +1119,11 @@ int32_t prism_timing_clamp_event_duration_ms(double raw_ms, double* out_ms) {
 }
 
 int32_t prism_tls_validate_sigalgs_order(const char* sigalgs_csv) {
-  if (!sigalgs_csv || !*sigalgs_csv) {
+  std::string_view sv;
+  if (!ValidateBoundedCString(sigalgs_csv, &sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    std::string_view sv(sigalgs_csv);
     int prev_rank = -1;
     std::size_t token_count = 0;
     std::size_t pos = 0;
@@ -1165,11 +1230,11 @@ int32_t prism_webrtc_coarsen_ice_rtt_ms(double raw_ms, double* out_ms) {
 }
 
 int32_t prism_tls_validate_cert_compression_algs(const char* algs_csv) {
-  if (!algs_csv || !*algs_csv) {
+  std::string_view sv;
+  if (!ValidateBoundedCString(algs_csv, &sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    std::string_view sv(algs_csv);
     uint8_t seen_mask = 0u;
     std::size_t token_count = 0u;
     std::size_t pos = 0u;
@@ -1179,10 +1244,10 @@ int32_t prism_tls_validate_cert_compression_algs(const char* algs_csv) {
       std::string_view token = (comma == std::string_view::npos)
                                    ? sv.substr(pos)
                                    : sv.substr(pos, comma - pos);
-      while (!token.empty() && (token.front() == ' ' || token.front() == '	')) {
+      while (!token.empty() && (token.front() == ' ' || token.front() == '\t')) {
         token.remove_prefix(1);
       }
-      while (!token.empty() && (token.back() == ' ' || token.back() == '	')) {
+      while (!token.empty() && (token.back() == ' ' || token.back() == '\t')) {
         token.remove_suffix(1);
       }
       if (token.empty()) {
@@ -1231,11 +1296,11 @@ int32_t prism_webaudio_clamp_fft_bin_db(float raw_db, float* out_db) {
 }
 
 int32_t prism_quic_validate_transport_params_order(const char* params_csv) {
-  if (!params_csv || !*params_csv) {
+  std::string_view sv;
+  if (!ValidateBoundedCString(params_csv, &sv)) {
     return PRISM_ERR_INVALID_ARG;
   }
   try {
-    std::string_view sv(params_csv);
     uint16_t seen_mask = 0u;
     std::size_t token_count = 0u;
     std::size_t pos = 0u;

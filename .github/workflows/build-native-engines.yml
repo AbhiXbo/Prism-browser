@@ -56,11 +56,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PRISM_VERSION: '0.1.0-alpha.88'
+  PRISM_VERSION: '0.1.0-alpha.90'
   CHROMIUM_MILESTONE: 'M159'
   GECKO_MILESTONE: '159'
   REQUIRED_CPP_MODULES: '35'
-  DEPOT_TOOLS_UPDATE: '0'
 
 jobs:
   preflight-policy-check:
@@ -255,6 +254,14 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
           df -h
 
+      - name: Reclaim macOS runner disk space (full build only)
+        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && matrix.target == 'macos-arm64' && needs.preflight-policy-check.outputs.build_mode == 'full'
+        shell: bash
+        run: |
+          sudo rm -rf /Users/runner/Library/Android /usr/local/share/dotnet /opt/hostedtoolcache/CodeQL || true
+          xcrun simctl delete unavailable || true
+          df -h
+
       - name: Redirect Windows temp & rclone caches to D:\ (RUNNER_TEMP)
         if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && matrix.target == 'windows-x64'
         shell: pwsh
@@ -296,6 +303,15 @@ jobs:
           git clone --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "${WORK_ROOT}/depot_tools"
           echo "${WORK_ROOT}/depot_tools" >> "$GITHUB_PATH"
           export PATH="${WORK_ROOT}/depot_tools:${PATH}"
+          export DEPOT_TOOLS_UPDATE=1
+          if [ -x "${WORK_ROOT}/depot_tools/ensure_bootstrap" ]; then
+            "${WORK_ROOT}/depot_tools/ensure_bootstrap"
+          elif [ -f "${WORK_ROOT}/depot_tools/update_depot_tools.bat" ]; then
+            cmd.exe /c "${WORK_ROOT}/depot_tools/update_depot_tools.bat"
+          else
+            "${WORK_ROOT}/depot_tools/update_depot_tools"
+          fi
+          export DEPOT_TOOLS_UPDATE=0
           cd "${WORK_ROOT}"
           fetch --nohooks --no-history chromium
           cd "${WORK_ROOT}/src"
@@ -422,6 +438,37 @@ jobs:
           path: dist/chromium-${{ env.CHROMIUM_MILESTONE }}-${{ matrix.target }}
           if-no-files-found: error
 
+      - name: Sync Chromium M159 artifact to Google Drive via rclone (if RCLONE_CONF set)
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        env:
+          RCLONE_CONF_DATA: ${{ secrets.RCLONE_CONF }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${RCLONE_CONF_DATA:-}" ]; then
+            echo "RCLONE_CONF secret not configured; skipping Google Drive sync."
+            exit 0
+          fi
+          if ! command -v rclone >/dev/null 2>&1; then
+            if command -v apt-get >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+            elif command -v brew >/dev/null 2>&1; then
+              brew install rclone
+            elif command -v choco >/dev/null 2>&1; then
+              choco install -y rclone
+            fi
+          fi
+          RCLONE_CFG="${RUNNER_TEMP}/rclone-prism.conf"
+          printf '%s\n' "${RCLONE_CONF_DATA}" > "${RCLONE_CFG}"
+          chmod 600 "${RCLONE_CFG}" || true
+          REMOTE=$(rclone --config "${RCLONE_CFG}" listremotes | head -n 1)
+          if [ -n "${REMOTE}" ]; then
+            DEST="${REMOTE}Prism-Browser-Builds/${PRISM_VERSION}/chromium-${CHROMIUM_MILESTONE}-${{ matrix.target }}-${{ needs.preflight-policy-check.outputs.build_mode }}"
+            rclone --config "${RCLONE_CFG}" copy "dist/chromium-${CHROMIUM_MILESTONE}-${{ matrix.target }}" "${DEST}" --transfers 4 --retries 5
+            echo "Uploaded Chromium artifact to ${DEST}"
+          fi
+          rm -f "${RCLONE_CFG}"
+
   build-gecko-159:
     name: Gecko 159 (${{ matrix.target }})
     needs: preflight-policy-check
@@ -475,6 +522,21 @@ jobs:
           "RCLONE_CACHE_DIR=$cacheRoot\rclone" | Out-File -FilePath $env:GITHUB_ENV -Append
           "PIP_CACHE_DIR=$cacheRoot\pip" | Out-File -FilePath $env:GITHUB_ENV -Append
           Get-PSDrive C,D
+
+      - name: Install MozillaBuild on Windows (Gecko full build only)
+        if: (needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target) && matrix.target == 'windows-x64' && needs.preflight-policy-check.outputs.build_mode == 'full'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\mozilla-build")) {
+            $installer = Join-Path $env:RUNNER_TEMP "MozillaBuildSetup-Latest.exe"
+            Invoke-WebRequest -Uri "https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-Latest.exe" -OutFile $installer
+            Start-Process -FilePath $installer -ArgumentList "/S", "/D=C:\mozilla-build" -Wait
+          }
+          if (-not (Test-Path "C:\mozilla-build")) {
+            throw "MozillaBuild installation failed: C:\mozilla-build not found"
+          }
+          "MOZILLABUILD=C:\mozilla-build" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "C:\mozilla-build\msys2\usr\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Prepare Gecko 159 source tree
         if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
@@ -625,6 +687,37 @@ jobs:
           name: prism-gecko-${{ env.GECKO_MILESTONE }}-${{ matrix.target }}-${{ needs.preflight-policy-check.outputs.build_mode }}
           path: dist/gecko-${{ env.GECKO_MILESTONE }}-${{ matrix.target }}
           if-no-files-found: error
+
+      - name: Sync Gecko 159 artifact to Google Drive via rclone (if RCLONE_CONF set)
+        if: needs.preflight-policy-check.outputs.target == 'all' || needs.preflight-policy-check.outputs.target == matrix.target
+        env:
+          RCLONE_CONF_DATA: ${{ secrets.RCLONE_CONF }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${RCLONE_CONF_DATA:-}" ]; then
+            echo "RCLONE_CONF secret not configured; skipping Google Drive sync."
+            exit 0
+          fi
+          if ! command -v rclone >/dev/null 2>&1; then
+            if command -v apt-get >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+            elif command -v brew >/dev/null 2>&1; then
+              brew install rclone
+            elif command -v choco >/dev/null 2>&1; then
+              choco install -y rclone
+            fi
+          fi
+          RCLONE_CFG="${RUNNER_TEMP}/rclone-prism.conf"
+          printf '%s\n' "${RCLONE_CONF_DATA}" > "${RCLONE_CFG}"
+          chmod 600 "${RCLONE_CFG}" || true
+          REMOTE=$(rclone --config "${RCLONE_CFG}" listremotes | head -n 1)
+          if [ -n "${REMOTE}" ]; then
+            DEST="${REMOTE}Prism-Browser-Builds/${PRISM_VERSION}/gecko-${GECKO_MILESTONE}-${{ matrix.target }}-${{ needs.preflight-policy-check.outputs.build_mode }}"
+            rclone --config "${RCLONE_CFG}" copy "dist/gecko-${GECKO_MILESTONE}-${{ matrix.target }}" "${DEST}" --transfers 4 --retries 5
+            echo "Uploaded Gecko artifact to ${DEST}"
+          fi
+          rm -f "${RCLONE_CFG}"
 
   aggregate-sha256sums:
     name: Aggregate EngineRegistry SHA256SUMS.txt

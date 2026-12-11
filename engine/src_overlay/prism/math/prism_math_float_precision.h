@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Prism Browser Authors. All rights reserved.
 // Prism Browser v11.0.0 (Wave 8) - Deterministic ULP-Normalized Math Module
 //

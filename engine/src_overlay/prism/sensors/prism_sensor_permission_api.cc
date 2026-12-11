@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_sensor_permission_api.h"
 
 #include <algorithm>
@@ -40,6 +41,9 @@ constexpr std::uint64_t kTagNetRttJitter = 0xE503ULL;
 constexpr std::uint64_t kTagNetDownlink = 0xE504ULL;
 
 [[nodiscard]] std::uint32_t QuantizeRttMs(double raw_rtt_ms) noexcept {
+  if (!std::isfinite(raw_rtt_ms)) {
+    return 50U;
+  }
   const double clamped = std::clamp(raw_rtt_ms, 25.0, 3000.0);
   const auto bucketed =
       static_cast<std::uint32_t>(std::llround(clamped / 50.0) * 50LL);
@@ -48,6 +52,9 @@ constexpr std::uint64_t kTagNetDownlink = 0xE504ULL;
 
 [[nodiscard]] double QuantizeDownlinkMbps(double raw_mbps,
                                           bool apply_chromium_cap) noexcept {
+  if (!std::isfinite(raw_mbps)) {
+    return 0.05;
+  }
   const double upper = apply_chromium_cap ? 10.0 : 1000.0;
   const double clamped = std::clamp(raw_mbps, 0.05, upper);
   return std::round(clamped * 20.0) / 20.0;
@@ -56,7 +63,7 @@ constexpr std::uint64_t kTagNetDownlink = 0xE504ULL;
 [[nodiscard]] EffectiveConnectionType ClassifyEffectiveType(
     std::uint32_t rtt_ms,
     double downlink_mbps) noexcept {
-  if (rtt_ms >= 1400U || downlink_mbps <= 0.05) {
+  if (!std::isfinite(downlink_mbps) || rtt_ms >= 1400U || downlink_mbps <= 0.05) {
     return EffectiveConnectionType::kSlow2G;
   }
   if (rtt_ms >= 400U || downlink_mbps <= 0.15) {
@@ -320,6 +327,8 @@ PermissionQueryResult PrismSensorPermissionApi::QueryPermission(
     }
   }
 
+  result.state = PermissionState::kDenied;
+  result.reason = "policy_unknown";
   switch (config_.privacy_policy) {
     case PrivacyPolicyTier::kStandard:
       result.state = PermissionState::kPrompt;
@@ -523,7 +532,7 @@ NetworkConnectionState PrismSensorPermissionApi::SynthesizeNetworkConnection()
                      : static_cast<std::uint32_t>(std::clamp(base_rtt, 10.0, 3000.0));
 
   double raw_downlink = config_.proxy_downlink_mbps;
-  if (raw_downlink <= 0.0) {
+  if (!std::isfinite(raw_downlink) || raw_downlink <= 0.0) {
     const double dl_var =
         HashToUnitUnsigned(config_.profile_seed, kTagNetDownlink, 0ULL);
     if (state.type == ConnectionType::kCellular) {
@@ -564,7 +573,9 @@ std::string PrismSensorPermissionApi::SynthesizeNetworkConnectionJson() const {
       st.save_data ? "true" : "false",
       static_cast<int>(ToString(st.type).size()),
       ToString(st.type).data());
-  return (n > 0) ? std::string(buf, static_cast<std::size_t>(n)) : "{}";
+  return (n > 0 && static_cast<std::size_t>(n) < sizeof(buf))
+             ? std::string(buf, static_cast<std::size_t>(n))
+             : "{}";
 }
 
 }  // namespace prism::sensors

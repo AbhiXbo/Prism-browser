@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef ENGINE_SRC_OVERLAY_PRISM_PLUGINS_PRISM_PDF_PLUGIN_MIME_H_
 #define ENGINE_SRC_OVERLAY_PRISM_PLUGINS_PRISM_PDF_PLUGIN_MIME_H_
 

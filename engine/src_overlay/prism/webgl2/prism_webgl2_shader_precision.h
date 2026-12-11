@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_WEBGL2_PRISM_WEBGL2_SHADER_PRECISION_H_
 #define PRISM_WEBGL2_PRISM_WEBGL2_SHADER_PRECISION_H_
 

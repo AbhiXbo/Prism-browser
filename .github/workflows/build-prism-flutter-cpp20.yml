@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  PRISM_VERSION: '0.1.0-alpha.88'
+  PRISM_VERSION: '0.1.0-alpha.90'
   # Must match the SDK that generated the tracked app/ platform scaffolds:
   # Flutter 3.27 emits Groovy android/{settings,build}.gradle and a flat
   # linux/ runner, while this repo tracks the Kotlin-DSL android project and

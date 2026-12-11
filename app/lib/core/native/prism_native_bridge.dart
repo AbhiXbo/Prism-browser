@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser v0.1.0-alpha.88 — Platform MethodChannel Bridge, Capability Detection & FFI Wrappers
+// Prism Browser v0.1.0-alpha.90 — Platform MethodChannel Bridge, Capability Detection & FFI Wrappers
 // Zero third-party packages; uses Flutter SDK MethodChannel for Android/iOS bridges,
 // direct dart:ffi via PrismEngineFfi when available, and deterministic safe fallbacks.
 
@@ -129,7 +129,7 @@ class PrismNativeBridge {
         _engineLibraryPath = engineLibraryPath,
         _engineLookupAttempted = engineFfi != null;
 
-  static const String bridgeVersion = '0.1.0-alpha.88';
+  static const String bridgeVersion = '0.1.0-alpha.90';
   static const String channelName = 'org.prismbrowser.studio/native';
   static final PrismNativeBridge instance = PrismNativeBridge();
 

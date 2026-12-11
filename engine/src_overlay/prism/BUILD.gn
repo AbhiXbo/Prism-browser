@@ -1,6 +1,6 @@
 # Copyright 2026 Prism Browser Authors. All rights reserved.
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Prism Browser v0.1.0-alpha.88 — Standalone 35-Module C++20 Engine Overlay (Chromium M159)
+# Prism Browser v0.1.0-alpha.89 — Standalone 35-Module C++20 Engine Overlay (Chromium M159)
 
 # Declared here so `gn gen` accepts the Prism args inlined from
 # engine/build/args/common.gni into out/<dir>/args.gn.
@@ -89,13 +89,9 @@ group("prism_all") {
 }
 
 # The browser integration links only the profile loader, which is the module
-# the Chrome/Gecko startup hooks call. The remaining 34 module targets stay
-# available through `//prism:prism_all` but are not forced into every browser
-# link; the engine/ffi target compiles and tests all 35 together.
-source_set("prism_core") {
-  sources = [
-    "profile_loader/prism_profile_loader.cc",
-    "profile_loader/prism_profile_loader.h",
-  ]
-  public_configs = [ ":prism_cxx20_config" ]
+# the Chrome/Gecko startup hooks call. Forwarding via public_deps avoids
+# compiling profile_loader twice (and duplicate symbols) when both
+# `//prism:prism_core` and `//prism:prism_all` are in the same link graph.
+group("prism_core") {
+  public_deps = [ ":profile_loader" ]
 }

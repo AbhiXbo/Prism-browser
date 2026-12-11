@@ -61,7 +61,12 @@ static void my_application_activate(GApplication* application) {
   }
 
   gtk_window_set_default_size(window, 1440, 900);
-  gtk_widget_set_size_request(GTK_WIDGET(window), 960, 640);
+  gtk_widget_set_size_request(GTK_WIDGET(window), 1100, 720);
+  GdkGeometry geometry_hints = {};
+  geometry_hints.min_width = 1100;
+  geometry_hints.min_height = 720;
+  gtk_window_set_geometry_hints(window, nullptr, &geometry_hints,
+                                GDK_HINT_MIN_SIZE);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(

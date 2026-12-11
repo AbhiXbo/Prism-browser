@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_pdf_plugin_mime.h"
 
 #include <string>
@@ -7,9 +8,11 @@ namespace prism::plugins {
 namespace {
 
 void append_json_escaped(std::string& out, std::string_view value) {
+  static constexpr char kHex[] = "0123456789abcdef";
   out.push_back('"');
   for (const char ch : value) {
-    switch (ch) {
+    const auto uch = static_cast<unsigned char>(ch);
+    switch (uch) {
       case '"':
         out.append("\\\"");
         break;
@@ -32,7 +35,13 @@ void append_json_escaped(std::string& out, std::string_view value) {
         out.append("\\t");
         break;
       default:
-        out.push_back(ch);
+        if (uch < 0x20U) {
+          out.append("\\u00");
+          out.push_back(kHex[(uch >> 4U) & 0x0FU]);
+          out.push_back(kHex[uch & 0x0FU]);
+        } else {
+          out.push_back(ch);
+        }
         break;
     }
   }
@@ -147,6 +156,10 @@ void PrismPdfPluginMime::reconfigure(const PdfPluginConfig& config) noexcept {
 
 bool PrismPdfPluginMime::verify_coherence() const noexcept {
   if (!is_supported_milestone(config_.chromium_milestone)) {
+    return false;
+  }
+  if (os_to_string(config_.os) == "unknown" ||
+      form_factor_to_string(config_.form_factor) == "unknown") {
     return false;
   }
 

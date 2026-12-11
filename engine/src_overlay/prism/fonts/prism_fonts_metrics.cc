@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_fonts_metrics.h"
 
 #include <algorithm>
@@ -22,6 +23,7 @@ namespace {
 }
 
 [[nodiscard]] constexpr bool HasControlChar(std::string_view sv) noexcept {
+  if (sv.data() == nullptr || sv.empty()) return false;
   for (char c : sv) {
     const unsigned char uc = static_cast<unsigned char>(c);
     if (uc < 0x20U || uc == 0x7FU) return true;
@@ -30,6 +32,7 @@ namespace {
 }
 
 [[nodiscard]] constexpr std::string_view StripToken(std::string_view sv) noexcept {
+  if (sv.data() == nullptr || sv.empty()) return {};
   while (!sv.empty() && IsAsciiSpace(sv.front())) sv.remove_prefix(1);
   while (!sv.empty() && IsAsciiSpace(sv.back())) sv.remove_suffix(1);
   if (sv.size() >= 2 && ((sv.front() == '"' && sv.back() == '"') || (sv.front() == '\'' && sv.back() == '\''))) {
@@ -558,10 +561,18 @@ class SipHash24 {
     for (int i = 0; i < 8; ++i) UpdateByte(static_cast<uint8_t>((v >> (i * 8)) & 0xFFU));
   }
   void UpdateRaw(std::string_view data) noexcept {
+    if (data.data() == nullptr || data.empty()) {
+      UpdateU64(0ULL);
+      return;
+    }
     UpdateU64(static_cast<uint64_t>(data.size()));
     for (char c : data) UpdateByte(static_cast<uint8_t>(static_cast<unsigned char>(c)));
   }
   void UpdateLowercaseAscii(std::string_view data) noexcept {
+    if (data.data() == nullptr || data.empty()) {
+      UpdateU64(0ULL);
+      return;
+    }
     UpdateU64(static_cast<uint64_t>(data.size()));
     for (char c : data) UpdateByte(static_cast<uint8_t>(static_cast<unsigned char>(AsciiToLower(c))));
   }
@@ -603,10 +614,13 @@ enum MetricChannel : uint8_t {
 };
 
 [[nodiscard]] double ApplyPerturbation(double raw_value, double delta, bool clamp_non_negative) noexcept {
-  if (!std::isfinite(raw_value) || raw_value == 0.0) return raw_value;
+  if (!std::isfinite(raw_value)) return raw_value;
+  if (raw_value == 0.0) return 0.0;
+  if (!std::isfinite(delta)) return raw_value;
   const double perturbed = raw_value + delta;
+  if (!std::isfinite(perturbed)) return raw_value;
   if (clamp_non_negative && raw_value > 0.0 && perturbed < 0.0) return 0.0;
-  return perturbed;
+  return perturbed == 0.0 ? 0.0 : perturbed;
 }
 
 
@@ -733,6 +747,7 @@ bool IsFontAllowed(TargetOS os, std::string_view font_family, bool allow_generic
 
 double ComputeSubpixelDelta(const MetricsPerturbationKey& key, uint8_t metric_channel, double max_delta_px) noexcept {
   if (!std::isfinite(max_delta_px) || max_delta_px <= 0.0) return 0.0;
+  const double bounded_max = std::min(max_delta_px, kDefaultMaxPerturbationPx);
   uint64_t seed_state = key.profile_seed ^ 0x505249534D563600ULL;
   const uint64_t k0 = SplitMix64Next(seed_state);
   const uint64_t k1 = SplitMix64Next(seed_state);
@@ -744,18 +759,20 @@ double ComputeSubpixelDelta(const MetricsPerturbationKey& key, uint8_t metric_ch
   const uint64_t h = hasher.Finalize();
   constexpr double kInvMax53 = 1.0 / 9007199254740991.0;
   const double signed_unit = (static_cast<double>(h >> 11) * kInvMax53 * 2.0) - 1.0;
-  return std::clamp(signed_unit * max_delta_px, -max_delta_px, max_delta_px);
+  const double delta = std::clamp(signed_unit * bounded_max, -bounded_max, bounded_max);
+  return (!std::isfinite(delta) || delta == 0.0) ? 0.0 : delta;
 }
 
 TextMetrics NormalizeTextMetrics(const TextMetrics& raw_metrics, const MetricsPerturbationKey& key, double max_delta_px) noexcept {
-  if (key.text.empty() || !std::isfinite(max_delta_px) || max_delta_px <= 0.0) return raw_metrics;
+  if (key.text.data() == nullptr || key.text.empty() || !std::isfinite(max_delta_px) || max_delta_px <= 0.0) return raw_metrics;
+  const double bounded_max = std::min(max_delta_px, kDefaultMaxPerturbationPx);
   const MetricsPerturbationKey font_key{key.profile_seed, key.origin, key.font_family, {}};
   TextMetrics out = raw_metrics;
-  out.width = ApplyPerturbation(raw_metrics.width, ComputeSubpixelDelta(key, kChannelWidth, max_delta_px), true);
-  out.actual_bounding_box_ascent = ApplyPerturbation(raw_metrics.actual_bounding_box_ascent, ComputeSubpixelDelta(key, kChannelActualAscent, max_delta_px), false);
-  out.actual_bounding_box_descent = ApplyPerturbation(raw_metrics.actual_bounding_box_descent, ComputeSubpixelDelta(key, kChannelActualDescent, max_delta_px), false);
-  out.font_bounding_box_ascent = ApplyPerturbation(raw_metrics.font_bounding_box_ascent, ComputeSubpixelDelta(font_key, kChannelFontAscent, max_delta_px), false);
-  out.font_bounding_box_descent = ApplyPerturbation(raw_metrics.font_bounding_box_descent, ComputeSubpixelDelta(font_key, kChannelFontDescent, max_delta_px), false);
+  out.width = ApplyPerturbation(raw_metrics.width, ComputeSubpixelDelta(key, kChannelWidth, bounded_max), true);
+  out.actual_bounding_box_ascent = ApplyPerturbation(raw_metrics.actual_bounding_box_ascent, ComputeSubpixelDelta(key, kChannelActualAscent, bounded_max), false);
+  out.actual_bounding_box_descent = ApplyPerturbation(raw_metrics.actual_bounding_box_descent, ComputeSubpixelDelta(key, kChannelActualDescent, bounded_max), false);
+  out.font_bounding_box_ascent = ApplyPerturbation(raw_metrics.font_bounding_box_ascent, ComputeSubpixelDelta(font_key, kChannelFontAscent, bounded_max), false);
+  out.font_bounding_box_descent = ApplyPerturbation(raw_metrics.font_bounding_box_descent, ComputeSubpixelDelta(font_key, kChannelFontDescent, bounded_max), false);
   return out;
 }
 
@@ -830,6 +847,10 @@ FontRegistryCoherenceReport VerifyBundledOsFontRegistry(
   report.target_os = target_os;
   report.tier = tier;
   report.total_fonts = exposed_fonts.size();
+  if (exposed_fonts.data() == nullptr && !exposed_fonts.empty()) {
+    report.invalid_font_count = exposed_fonts.size();
+    return report;
+  }
 
   constexpr std::size_t kMaxDuplicateScanWindow = 256;
   for (std::size_t i = 0; i < exposed_fonts.size(); ++i) {
@@ -899,7 +920,7 @@ FontRegistryCoherenceReport VerifyBundledOsFontRegistry(
   report.tier = tier;
   report.total_fonts = exposed_fonts.size();
   report.invalid_font_count = exposed_fonts.size();
-  if (!exposed_fonts.empty()) {
+  if (exposed_fonts.data() != nullptr && !exposed_fonts.empty()) {
     report.first_violation_family = exposed_fonts.front();
   }
   return report;

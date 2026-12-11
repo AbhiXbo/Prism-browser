@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Prism Browser Authors. All rights reserved.
 // Prism Browser v16.0.0 (Wave 13) — Standalone Keyboard Layout, CSS Media
 // Query Coherence, and CSS System Color/Font Synthesis Module.
@@ -68,7 +69,9 @@ std::string FormatAlphaDecimal(std::uint8_t alpha) {
   char buf[32] = {};
   const int w = std::snprintf(buf, sizeof(buf), "%.3f", static_cast<double>(alpha) / 255.0);
   if (w <= 0) return "0";
-  std::string s(buf, static_cast<std::size_t>(w));
+  const std::size_t len =
+      std::min<std::size_t>(static_cast<std::size_t>(w), sizeof(buf) - 1U);
+  std::string s(buf, len);
   while (s.size() > 1 && s.back() == '0') s.pop_back();
   if (!s.empty() && s.back() == '.') s.pop_back();
   return s;
@@ -153,7 +156,9 @@ std::string CssSystemFont::ToCssFontShorthand() const {
   std::string out;
   if (italic) out += "italic ";
   if (weight != 400) out += std::to_string(weight) + " ";
-  out += std::to_string(static_cast<int>(std::round(size_px))) + "px ";
+  const float safe_size_px =
+      std::isfinite(size_px) ? std::clamp(size_px, 0.0F, 10000.0F) : 16.0F;
+  out += std::to_string(static_cast<int>(std::round(safe_size_px))) + "px ";
   if (family.find(' ') != std::string::npos) {
     out += "\"" + family + "\"";
   } else {
@@ -275,8 +280,13 @@ MediaQueryProfile SynthesizeMediaQueries(const ProfileConfig& config) noexcept {
   }
   mq.primary_pointer = config.primary_pointer.value_or(PointerType::kFine);
   mq.primary_hover = config.primary_hover.value_or(HoverType::kHover);
-  mq.available_pointers =
-      (mq.primary_pointer == PointerType::kCoarse) ? kPointerMaskCoarse : kPointerMaskFine;
+  if (mq.primary_pointer == PointerType::kCoarse) {
+    mq.available_pointers = kPointerMaskCoarse;
+  } else if (mq.primary_pointer == PointerType::kNone) {
+    mq.available_pointers = kPointerMaskNone;
+  } else {
+    mq.available_pointers = kPointerMaskFine;
+  }
   if (config.has_secondary_touch) {
     mq.available_pointers |= kPointerMaskCoarse;
   }

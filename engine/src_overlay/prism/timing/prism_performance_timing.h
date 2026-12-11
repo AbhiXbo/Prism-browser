@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_TIMING_PRISM_PERFORMANCE_TIMING_H_
 #define PRISM_TIMING_PRISM_PERFORMANCE_TIMING_H_
 

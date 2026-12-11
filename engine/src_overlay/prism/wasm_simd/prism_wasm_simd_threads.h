@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_WASM_SIMD_PRISM_WASM_SIMD_THREADS_H_
 #define PRISM_WASM_SIMD_PRISM_WASM_SIMD_THREADS_H_
 

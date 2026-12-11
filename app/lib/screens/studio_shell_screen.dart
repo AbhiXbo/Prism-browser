@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser v0.1.0 — Adaptive Flutter Studio Navigation Shell (C++20 prismd)
+// Prism Browser v0.1.0-alpha.90 — Adaptive Flutter Studio Navigation Shell (C++20 prismd)
 // Zero third-party Dart packages (Flutter SDK + dart:async + PrismApiClient).
 
 import 'dart:async';
@@ -21,7 +21,7 @@ class _OpenPaletteIntent extends Intent {
   const _OpenPaletteIntent();
 }
 
-/// Adaptive 5-Platform Prism Studio Navigation Shell (v0.1.0, C++20 prismd).
+/// Adaptive 5-Platform Prism Studio Navigation Shell (v0.1.0-alpha.90, C++20 prismd).
 /// Switches between Desktop NavigationRail and Mobile NavigationBar,
 /// polls live C++20 `prismd` status via `PrismApiClient.getHealth()`,
 /// and supports 6-language switching (en/hi/de/ja/es/zh) plus Cmd/Ctrl+K Command Palette.
@@ -40,7 +40,7 @@ class StudioShellScreen extends StatefulWidget {
 }
 
 class _StudioShellScreenState extends State<StudioShellScreen> {
-  static const String _releaseVersion = 'v0.1.0';
+  static const String _releaseVersion = 'v0.1.0-alpha.90';
 
   int _selectedIndex = 0;
   String _localeCode = 'en';

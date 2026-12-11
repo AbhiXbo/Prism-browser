@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser v0.1.0-alpha.88 — Direct dart:ffi Bridge to libprism_engine (.so/.dylib/.dll)
+// Prism Browser v0.1.0-alpha.90 — Direct dart:ffi Bridge to libprism_engine (.so/.dylib/.dll)
 // Zero third-party packages; binds directly to all 64 exported C-ABI symbols in engine/ffi/prism_cabi.h (35 C++20 overlay modules).
 
 import 'dart:convert';
@@ -732,7 +732,7 @@ class _NativeMemoryAllocator {
 }
 
 /// Native C++20 Engine FFI wrapper for Flutter Desktop & Mobile (Android/iOS/Windows/Linux/macOS)
-/// with `v0.1.0-alpha.88` parity across all 64 exported C-ABI symbols (35 C++20 overlay modules).
+/// with `v0.1.0-alpha.90` parity across all 64 exported C-ABI symbols (35 C++20 overlay modules).
 class PrismEngineFfi {
   PrismEngineFfi._(this._lib)
       : _versionFn = _lib.lookupFunction<_PrismVersionNative, _PrismVersionDart>(
@@ -1117,6 +1117,7 @@ class PrismEngineFfi {
   static const int expectedSymbolCount = 64;
 
   static const int _maxVersionBytes = 128;
+  static const int _maxCabiStringBytes = 4096;
   static const int _maxCanvasDimension = 4096;
   static const int _maxTrajectoryBytes = 1024 * 1024;
 
@@ -1398,7 +1399,10 @@ class PrismEngineFfi {
   }
 
   static bool _isValidNonEmptyCString(String value) =>
-      value.isNotEmpty && !value.contains('\u0000');
+      value.isNotEmpty &&
+      value.length <= _maxCabiStringBytes &&
+      !value.contains('\u0000') &&
+      utf8.encode(value).length <= _maxCabiStringBytes;
 
   /// Returns `true` if the opened native library exports [symbolName].
   bool providesSymbol(String symbolName) =>
@@ -1452,6 +1456,9 @@ class PrismEngineFfi {
         !targetW.isFinite ||
         targetW <= 0.0) {
       return prismErrInvalidArg;
+    }
+    if (outJsonBuf != nullptr && bufLen == 0) {
+      return prismErrBufferTooSmall;
     }
     return _biometricsGenerateTrajectoryFn(
       seed,

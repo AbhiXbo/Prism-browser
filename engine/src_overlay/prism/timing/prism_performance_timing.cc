@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_performance_timing.h"
 
 #include <algorithm>
@@ -21,6 +22,12 @@ constexpr std::uint64_t kDomainSubframePhase = 0x505249534d5f5350ULL;
 
 constexpr std::uint64_t kMaxSafeBucketIndex = (1ULL << 53) - 2ULL;
 constexpr double kMaxJitterRatio = 0.45;
+constexpr double kMinPerfQuantumMs = 0.001;
+constexpr double kMaxPerfQuantumMs = 1000.0;
+constexpr double kMinAudioQuantumSec = 1e-5;
+constexpr double kMaxAudioQuantumSec = 10.0;
+constexpr std::uint32_t kMinAudioRenderQuantumFrames = 1U;
+constexpr std::uint32_t kMaxAudioRenderQuantumFrames = 65536U;
 constexpr double kDefaultRafRefreshHz = 60.0;
 constexpr double kMinRafRefreshHz = 1.0;
 constexpr double kMaxRafRefreshHz = 1000.0;
@@ -34,6 +41,15 @@ constexpr std::uint64_t kLimit64Bit8GbPlus = 4294705152ULL;
 constexpr std::uint64_t kLimit32Bit4Gb = 1090519040ULL;
 constexpr std::uint64_t kLimit32Bit8GbPlus = 1493172224ULL;
 constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+constexpr std::uint64_t kMinHeapBucketBytes = 65536ULL;
+constexpr std::uint64_t kMaxHeapBucketBytes = 64ULL * kMiB;
+
+constexpr std::uint64_t SaturatingAddU64(std::uint64_t a,
+                                         std::uint64_t b) noexcept {
+  return (a > std::numeric_limits<std::uint64_t>::max() - b)
+             ? std::numeric_limits<std::uint64_t>::max()
+             : (a + b);
+}
 
 constexpr std::uint64_t Rotl64(std::uint64_t x, int b) noexcept {
   return (x << b) | (x >> (64 - b));
@@ -194,7 +210,12 @@ double CoarsenLoafDurationMs(double raw_ms) noexcept {
   if (!std::isfinite(raw_ms) || raw_ms <= 0.0) return 0.0;
 
   constexpr double kLoafBucketMs = 5.0;
-  const double coarsened = std::round(raw_ms / kLoafBucketMs) * kLoafBucketMs;
+  const double scaled = raw_ms / kLoafBucketMs;
+  if (!std::isfinite(scaled) || scaled >= static_cast<double>(kMaxSafeBucketIndex)) {
+    return static_cast<double>(kMaxSafeBucketIndex) * kLoafBucketMs;
+  }
+
+  const double coarsened = std::round(scaled) * kLoafBucketMs;
   return (!std::isfinite(coarsened) || coarsened <= 0.0) ? 0.0 : coarsened;
 }
 
@@ -202,8 +223,14 @@ double CoarsenNavigationActivationMs(double raw_ms) noexcept {
   if (!std::isfinite(raw_ms) || raw_ms <= 0.0) return 0.0;
 
   constexpr double kNavigationActivationBucketMs = 5.0;
+  const double scaled = raw_ms / kNavigationActivationBucketMs;
+  if (!std::isfinite(scaled) || scaled >= static_cast<double>(kMaxSafeBucketIndex)) {
+    return static_cast<double>(kMaxSafeBucketIndex) * kNavigationActivationBucketMs;
+  }
+
+  const auto bucket = static_cast<std::uint64_t>(std::floor(scaled));
   const double coarsened =
-      std::floor(raw_ms / kNavigationActivationBucketMs) * kNavigationActivationBucketMs;
+      static_cast<double>(bucket) * kNavigationActivationBucketMs;
   return (!std::isfinite(coarsened) || coarsened <= 0.0) ? 0.0 : coarsened;
 }
 
@@ -211,8 +238,14 @@ double CoarsenSoftNavigationMs(double raw_ms) noexcept {
   if (!std::isfinite(raw_ms) || raw_ms <= 0.0) return 0.0;
 
   constexpr double kSoftNavigationBucketMs = 2.0;
+  const double scaled = raw_ms / kSoftNavigationBucketMs;
+  if (!std::isfinite(scaled) || scaled >= static_cast<double>(kMaxSafeBucketIndex)) {
+    return static_cast<double>(kMaxSafeBucketIndex) * kSoftNavigationBucketMs;
+  }
+
+  const auto bucket = static_cast<std::uint64_t>(std::floor(scaled));
   const double coarsened =
-      std::floor(raw_ms / kSoftNavigationBucketMs) * kSoftNavigationBucketMs;
+      static_cast<double>(bucket) * kSoftNavigationBucketMs;
   return (!std::isfinite(coarsened) || coarsened <= 0.0) ? 0.0 : coarsened;
 }
 
@@ -283,17 +316,30 @@ std::pair<int, int> ComputeLetterboxedViewport(int inner_width,
 
 MonotonicTimingClamper::MonotonicTimingClamper(const TimingConfig& config) noexcept
     : seed_(config.seed),
-      perf_quantum_ms_(SanitizePositive(config.perf_quantum_ms, 0.1)),
+      perf_quantum_ms_(std::clamp(
+          SanitizePositive(config.perf_quantum_ms, 0.1),
+          kMinPerfQuantumMs,
+          kMaxPerfQuantumMs)),
       perf_max_jitter_ms_(SanitizeJitter(config.perf_max_jitter_ms, perf_quantum_ms_)),
       preserve_zero_origin_(config.preserve_zero_origin) {
   const double sample_rate =
       std::clamp(SanitizePositive(config.audio_sample_rate_hz, 48000.0), 8000.0, 384000.0);
   const std::uint32_t frames =
-      (config.audio_render_quantum_frames == 0U) ? 128U : config.audio_render_quantum_frames;
+      (config.audio_render_quantum_frames == 0U)
+          ? 128U
+          : std::clamp(config.audio_render_quantum_frames,
+                       kMinAudioRenderQuantumFrames,
+                       kMaxAudioRenderQuantumFrames);
   const double render_quantum_sec = static_cast<double>(frames) / sample_rate;
-  const double min_floor_sec = SanitizePositive(config.audio_min_quantum_sec, 0.001);
+  const double min_floor_sec = std::clamp(
+      SanitizePositive(config.audio_min_quantum_sec, 0.001),
+      kMinAudioQuantumSec,
+      kMaxAudioQuantumSec);
 
-  audio_quantum_sec_ = std::max(render_quantum_sec, min_floor_sec);
+  audio_quantum_sec_ = std::clamp(
+      std::max(render_quantum_sec, min_floor_sec),
+      kMinAudioQuantumSec,
+      kMaxAudioQuantumSec);
   audio_max_jitter_sec_ = SanitizeJitter(config.audio_max_jitter_sec, audio_quantum_sec_);
 }
 
@@ -306,7 +352,8 @@ double MonotonicTimingClamper::EvaluateQuantized(
 
   const double scaled = raw_value / quantum;
   if (!std::isfinite(scaled) || scaled >= static_cast<double>(kMaxSafeBucketIndex)) {
-    return static_cast<double>(kMaxSafeBucketIndex) * quantum;
+    const double saturated = static_cast<double>(kMaxSafeBucketIndex) * quantum;
+    return std::isfinite(saturated) ? saturated : 0.0;
   }
 
   const auto bucket = static_cast<std::uint64_t>(std::floor(scaled));
@@ -330,12 +377,13 @@ double MonotonicTimingClamper::EvaluateQuantized(
           ? (HashToUnitDouble(SipHash24(seed_, jitter_domain, effective_bucket)) * max_jitter)
           : 0.0;
 
-  return (static_cast<double>(effective_bucket) * quantum) + micro_jitter;
+  const double result = (static_cast<double>(effective_bucket) * quantum) + micro_jitter;
+  return (!std::isfinite(result) || result <= 0.0) ? 0.0 : result;
 }
 
 double MonotonicTimingClamper::UpdateMonotonicFloor(
     std::atomic<std::uint64_t>& floor_bits, double candidate) noexcept {
-  if (!std::isfinite(candidate) || candidate < 0.0) candidate = 0.0;
+  if (!std::isfinite(candidate) || candidate <= 0.0) candidate = 0.0;
   std::uint64_t current_bits = floor_bits.load(std::memory_order_relaxed);
   for (;;) {
     const double current_val = std::bit_cast<double>(current_bits);
@@ -383,7 +431,8 @@ PerformanceMemorySynthesizer::PerformanceMemorySynthesizer(
     : seed_(config.seed),
       device_memory_gb_(config.device_memory_gb),
       os_bitness_(config.os_bitness),
-      heap_bucket_bytes_(std::max<std::uint64_t>(config.heap_bucket_bytes, 65536ULL)),
+      heap_bucket_bytes_(std::clamp<std::uint64_t>(
+          config.heap_bucket_bytes, kMinHeapBucketBytes, kMaxHeapBucketBytes)),
       js_heap_size_limit_(ComputeCoherentHeapSizeLimit(device_memory_gb_, os_bitness_)) {
   const std::uint64_t h_used = SipHash24(seed_, kDomainMemoryBaseline, 0ULL);
   const std::uint64_t h_head = SipHash24(seed_, kDomainMemoryBaseline, 1ULL);
@@ -394,6 +443,7 @@ PerformanceMemorySynthesizer::PerformanceMemorySynthesizer(
     case DeviceMemoryTierGb::k8Gb: tier_bonus_mib = 2ULL; break;
     case DeviceMemoryTierGb::k16Gb: tier_bonus_mib = 4ULL; break;
     case DeviceMemoryTierGb::k32Gb: tier_bonus_mib = 6ULL; break;
+    default: tier_bonus_mib = 2ULL; break;
   }
 
   const std::uint64_t raw_used =
@@ -429,15 +479,14 @@ PerformanceMemoryInfo PerformanceMemorySynthesizer::SynthesizeFromActual(
       static_cast<double>(4ULL * kMiB)));
 
   const std::uint64_t floored_used = std::max<std::uint64_t>(actual_used_bytes, baseline_used_bytes_);
-  const std::uint64_t shifted_used =
-      (floored_used > std::numeric_limits<std::uint64_t>::max() - profile_offset)
-          ? max_used
-          : (floored_used + profile_offset);
-  const std::uint64_t used =
-      std::clamp<std::uint64_t>(BucketizeBytes(shifted_used), heap_bucket_bytes_, max_used);
+  const std::uint64_t shifted_used = SaturatingAddU64(floored_used, profile_offset);
+  const std::uint64_t used = std::clamp<std::uint64_t>(
+      BucketizeBytes(shifted_used), std::min(heap_bucket_bytes_, max_used), max_used);
 
   const std::uint64_t min_total_for_used =
-      (used > limit - baseline_headroom_bytes_) ? limit : (used + baseline_headroom_bytes_);
+      (baseline_headroom_bytes_ >= limit || used > limit - baseline_headroom_bytes_)
+          ? limit
+          : (used + baseline_headroom_bytes_);
   const std::uint64_t candidate_total = std::max<std::uint64_t>(actual_total_bytes, min_total_for_used);
   const std::uint64_t total = std::clamp<std::uint64_t>(BucketizeBytes(candidate_total), used, max_total);
 
@@ -464,9 +513,13 @@ PerformanceMemoryInfo PerformanceMemorySynthesizer::SynthesizeDeterministic(
 
   const std::uint64_t limit = js_heap_size_limit_;
   const std::uint64_t used = std::clamp<std::uint64_t>(
-      BucketizeBytes(baseline_used_bytes_ + drift_bytes), heap_bucket_bytes_, limit);
+      BucketizeBytes(SaturatingAddU64(baseline_used_bytes_, drift_bytes)),
+      std::min(heap_bucket_bytes_, limit),
+      limit);
+  const std::uint64_t total_raw =
+      SaturatingAddU64(SaturatingAddU64(used, baseline_headroom_bytes_), extra_headroom);
   const std::uint64_t total = std::clamp<std::uint64_t>(
-      BucketizeBytes(used + baseline_headroom_bytes_ + extra_headroom), used, limit);
+      BucketizeBytes(total_raw), used, limit);
 
   return PerformanceMemoryInfo{
       .js_heap_size_limit = limit,

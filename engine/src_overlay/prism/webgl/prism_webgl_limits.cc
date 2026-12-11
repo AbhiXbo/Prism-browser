@@ -1,7 +1,8 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_webgl_limits.h"
 
 #include <algorithm>
-#include <cctype>
+#include <cmath>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -119,10 +120,30 @@ std::vector<std::string> MakeAdrenoWebGl2Extensions() {
   };
 }
 
+[[nodiscard]] constexpr bool IsValidOs(TargetOs os) noexcept {
+  switch (os) {
+    case TargetOs::kWindows:
+    case TargetOs::kMacOs:
+    case TargetOs::kLinux:
+    case TargetOs::kAndroid:
+      return true;
+  }
+  return false;
+}
+
+[[nodiscard]] constexpr bool IsValidAliasedRange(
+    const std::array<float, 2>& range) noexcept {
+  return std::isfinite(range[0]) && std::isfinite(range[1]) &&
+         range[0] > 0.0f && range[0] <= range[1];
+}
+
 std::string ToLowerAscii(std::string_view input) {
   std::string out;
   out.reserve(input.size());
-  for (unsigned char c : input) out.push_back(static_cast<char>(std::tolower(c)));
+  for (unsigned char c : input) {
+    out.push_back(
+        (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c));
+  }
   return out;
 }
 
@@ -188,6 +209,10 @@ TargetOs DefaultOsForPreset(GpuPreset preset) noexcept {
 
 CoherenceResult VerifyWebGlCoherence(TargetOs os, GpuPreset preset) {
   CoherenceResult result;
+  if (!IsValidOs(os)) {
+    AddError(result, "INVALID_TARGET_OS", "Unsupported or out-of-range TargetOs value.");
+    return result;
+  }
   switch (preset) {
     case GpuPreset::kAppleM3:
     case GpuPreset::kAppleM4:
@@ -206,10 +231,13 @@ CoherenceResult VerifyWebGlCoherence(TargetOs os, GpuPreset preset) {
     case GpuPreset::kNvidiaRtx4090:
     case GpuPreset::kAmdRx7800Xt:
     case GpuPreset::kIntelIrisXe:
-      if (os == TargetOs::kMacOs || os == TargetOs::kAndroid) {
+      if (os != TargetOs::kWindows && os != TargetOs::kLinux) {
         AddError(result, "OS_GPU_MISMATCH_DESKTOP_GPU",
                  std::string(ToString(preset)) + " is incoherent on " + std::string(ToString(os)) + ".");
       }
+      break;
+    default:
+      AddError(result, "INVALID_GPU_PRESET", "Unsupported or out-of-range GpuPreset value.");
       break;
   }
   return result;
@@ -311,7 +339,11 @@ std::optional<WebGlProfile> SynthesizeWebGlProfile(TargetOs os, GpuPreset preset
 }
 
 WebGlProfile GetDefaultWebGlProfile(GpuPreset preset) {
-  return *SynthesizeWebGlProfile(DefaultOsForPreset(preset), preset);
+  if (auto profile = SynthesizeWebGlProfile(DefaultOsForPreset(preset), preset);
+      profile.has_value()) {
+    return std::move(*profile);
+  }
+  return *SynthesizeWebGlProfile(TargetOs::kWindows, GpuPreset::kNvidiaRtx4070);
 }
 
 CoherenceResult VerifyWebGlCoherence(TargetOs os, const WebGlProfile& profile) {
@@ -324,6 +356,22 @@ CoherenceResult VerifyWebGlCoherence(TargetOs os, const WebGlProfile& profile) {
   }
   if (profile.limits.max_texture_size < 4096 || profile.limits.max_vertex_attribs < 16) {
     AddError(res, "UNREALISTIC_WEBGL_LIMITS", "WebGL hardware limits below modern baseline.");
+  }
+  if (profile.limits.max_renderbuffer_size < 0 ||
+      profile.limits.max_varying_vectors < 0 ||
+      profile.limits.max_combined_texture_image_units < 0 ||
+      profile.limits.max_cube_map_texture_size < 0 ||
+      profile.limits.max_3d_texture_size < 0 ||
+      profile.limits.max_array_texture_layers < 0 ||
+      profile.limits.max_samples < 0 ||
+      profile.limits.max_draw_buffers < 0 ||
+      profile.limits.max_color_attachments < 0) {
+    AddError(res, "NEGATIVE_WEBGL_LIMITS", "WebGL hardware limits must not be negative.");
+  }
+  if (!IsValidAliasedRange(profile.limits.aliased_line_width_range) ||
+      !IsValidAliasedRange(profile.limits.aliased_point_size_range)) {
+    AddError(res, "INVALID_WEBGL_ALIASED_RANGE",
+             "WebGL aliased line/point size ranges must be finite, positive, and ordered.");
   }
   return res;
 }

@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_webcodecs_hardware.h"
 
 #include <algorithm>
@@ -28,7 +29,7 @@ namespace {
 
 [[nodiscard]] std::optional<uint32_t> ParseUnsignedDecimal(
     std::string_view token) noexcept {
-  if (token.empty()) return std::nullopt;
+  if (token.empty() || token.data() == nullptr) return std::nullopt;
   for (char c : token) {
     if (c < '0' || c > '9') return std::nullopt;
   }
@@ -59,10 +60,17 @@ namespace {
   return value;
 }
 
+constexpr std::size_t kMaxCodecStringBytes = 256U;
+constexpr std::size_t kMaxCodecDotParts = 11U;
+
 [[nodiscard]] std::vector<std::string_view> SplitByDot(std::string_view input) {
   std::vector<std::string_view> parts;
   std::size_t start = 0;
   while (start <= input.size()) {
+    if (parts.size() >= kMaxCodecDotParts) {
+      parts.push_back(input.substr(start));
+      break;
+    }
     const std::size_t dot = input.find('.', start);
     if (dot == std::string_view::npos) {
       parts.push_back(input.substr(start));
@@ -305,7 +313,9 @@ constexpr uint64_t kPixels8K = 8192ULL * 4320ULL;
                               uint64_t max_px, double max_fps) noexcept {
   if (w > max_w || h > max_h) return false;
   if (static_cast<uint64_t>(w) * static_cast<uint64_t>(h) > max_px) return false;
-  if (fps > max_fps) return false;
+  if (!std::isfinite(fps) || !std::isfinite(max_fps) || fps <= 0.0 || fps > max_fps) {
+    return false;
+  }
   return true;
 }
 
@@ -322,6 +332,15 @@ void MixU64(uint64_t& h, uint64_t v) noexcept {
 }  // namespace
 
 HardwareProfile NormalizeHardwareProfile(HardwareProfile profile) noexcept {
+  if (profile.os != TargetOs::kWindows && profile.os != TargetOs::kMacOS &&
+      profile.os != TargetOs::kLinux) {
+    profile.os = TargetOs::kWindows;
+  }
+  if (profile.gpu_tier != GpuTier::kEntry &&
+      profile.gpu_tier != GpuTier::kMidrange &&
+      profile.gpu_tier != GpuTier::kHighEnd) {
+    profile.gpu_tier = GpuTier::kMidrange;
+  }
   if (!IsCoherentOsGpuPair(profile.os, profile.gpu_vendor)) {
     if (profile.os == TargetOs::kMacOS) {
       profile.gpu_vendor = GpuVendor::kApple;
@@ -334,7 +353,7 @@ HardwareProfile NormalizeHardwareProfile(HardwareProfile profile) noexcept {
 
 std::optional<ParsedVideoCodec> ParseVideoCodecString(std::string_view codec) {
   const std::string_view trimmed = TrimAsciiWhitespace(codec);
-  if (trimmed.empty()) return std::nullopt;
+  if (trimmed.empty() || trimmed.size() > kMaxCodecStringBytes) return std::nullopt;
   const auto parts = SplitByDot(trimmed);
   if (parts.empty()) return std::nullopt;
   if (parts[0] == "avc1" || parts[0] == "avc3") return ParseH264Codec(parts);
@@ -680,7 +699,7 @@ AudioEncoderSupport PrismWebCodecsHardwarePolicy::CheckAudioEncoderConfig(
     return out;
   }
   // AAC encoder: supported via OS media foundation on Windows/macOS, not on Linux.
-  if (profile_.os == TargetOs::kLinux) {
+  if (parsed->family != AudioCodecFamily::kAac || profile_.os == TargetOs::kLinux) {
     out.rejection_reason = RejectionReason::kUnsupportedCodecFamily;
     return out;
   }
@@ -807,7 +826,9 @@ namespace {
 }
 
 [[nodiscard]] std::optional<TargetOs> ParseOsFamily(std::string_view os_family) {
-  const std::string normalized = ToLowerAscii(TrimAsciiWhitespace(os_family));
+  const std::string_view trimmed = TrimAsciiWhitespace(os_family);
+  if (trimmed.empty() || trimmed.size() > 16U) return std::nullopt;
+  const std::string normalized = ToLowerAscii(trimmed);
   if (normalized == "windows" || normalized == "win" ||
       normalized == "win32" || normalized == "win64") {
     return TargetOs::kWindows;
@@ -834,7 +855,7 @@ enum class NormalizedVideoCodec : uint8_t {
 [[nodiscard]] NormalizedVideoCodec ParseHardwareVideoCodecName(
     std::string_view codec) {
   const std::string_view trimmed = TrimAsciiWhitespace(codec);
-  if (trimmed.empty()) {
+  if (trimmed.empty() || trimmed.size() > kMaxCodecStringBytes) {
     return NormalizedVideoCodec::kUnknown;
   }
   const std::string lower = ToLowerAscii(trimmed);

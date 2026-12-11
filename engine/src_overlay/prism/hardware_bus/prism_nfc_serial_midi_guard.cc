@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 // Prism Browser v18.0.0 (Wave 15) — Module #34: WebNFC / WebSerial / WebMIDI / WebXR Bus Isolation Guard
 
 #include "prism_nfc_serial_midi_guard.h"
@@ -8,8 +9,20 @@ namespace prism::hardware_bus {
 
 namespace {
 
+constexpr std::size_t kBusSurfaceCount = 4U;
+
 std::size_t SurfaceIndex(BusSurface s) noexcept {
   return static_cast<std::size_t>(s);
+}
+
+bool IsValidPolicyMode(BusPolicyMode mode) noexcept {
+  return mode == BusPolicyMode::kBlockAll ||
+         mode == BusPolicyMode::kVirtualizeEmpty ||
+         mode == BusPolicyMode::kAllowlistedOnly;
+}
+
+BusPolicyMode SanitizePolicyMode(BusPolicyMode mode) noexcept {
+  return IsValidPolicyMode(mode) ? mode : BusPolicyMode::kBlockAll;
 }
 
 std::string NormalizeOrigin(std::string_view origin) {
@@ -29,24 +42,34 @@ std::string NormalizeOrigin(std::string_view origin) {
 
 HardwareBusIsolationGuard::HardwareBusIsolationGuard(
     BusPolicyMode default_mode) noexcept {
+  const BusPolicyMode safe_mode = SanitizePolicyMode(default_mode);
   for (auto& p : policies_) {
-    p = default_mode;
+    p = safe_mode;
   }
 }
 
 void HardwareBusIsolationGuard::SetSurfacePolicy(BusSurface surface,
                                                  BusPolicyMode mode) noexcept {
-  policies_[SurfaceIndex(surface)] = mode;
+  const std::size_t idx = SurfaceIndex(surface);
+  if (idx >= kBusSurfaceCount) {
+    return;
+  }
+  policies_[idx] = SanitizePolicyMode(mode);
 }
 
 BusPolicyMode HardwareBusIsolationGuard::GetSurfacePolicy(
     BusSurface surface) const noexcept {
-  return policies_[SurfaceIndex(surface)];
+  const std::size_t idx = SurfaceIndex(surface);
+  if (idx >= kBusSurfaceCount) {
+    return BusPolicyMode::kBlockAll;
+  }
+  return policies_[idx];
 }
 
 void HardwareBusIsolationGuard::AllowOriginForProfile(
     std::string_view profile_id, std::string_view origin, BusSurface surface) {
-  if (profile_id.empty() || origin.empty()) {
+  if (profile_id.empty() || origin.empty() ||
+      SurfaceIndex(surface) >= kBusSurfaceCount) {
     return;
   }
   const std::string norm = NormalizeOrigin(origin);
@@ -77,6 +100,9 @@ HardwareBusDecision HardwareBusIsolationGuard::EvaluateRequest(
   if (profile_id.empty() || origin.empty()) {
     return {false, false, "denied_invalid_scope"};
   }
+  if (SurfaceIndex(surface) >= kBusSurfaceCount) {
+    return {false, false, "blocked_by_anti_fingerprint_policy"};
+  }
 
   const BusPolicyMode mode = GetSurfacePolicy(surface);
   if (mode == BusPolicyMode::kBlockAll) {
@@ -84,6 +110,9 @@ HardwareBusDecision HardwareBusIsolationGuard::EvaluateRequest(
   }
   if (mode == BusPolicyMode::kVirtualizeEmpty) {
     return {true, true, "virtualized_empty_bus"};
+  }
+  if (mode != BusPolicyMode::kAllowlistedOnly) {
+    return {false, false, "blocked_by_anti_fingerprint_policy"};
   }
 
   if (!has_user_gesture) {
@@ -103,6 +132,10 @@ std::vector<VirtualDeviceDescriptor> HardwareBusIsolationGuard::EnumerateDevices
     BusSurface surface) const {
   // Always return deterministic empty device list unless explicitly allowlisted,
   // preventing host serial/MIDI/NFC/XR hardware enumeration fingerprinting.
+  if (profile_id.empty() || origin.empty() ||
+      SurfaceIndex(surface) >= kBusSurfaceCount) {
+    return {};
+  }
   const BusPolicyMode mode = GetSurfacePolicy(surface);
   if (mode != BusPolicyMode::kAllowlistedOnly) {
     return {};

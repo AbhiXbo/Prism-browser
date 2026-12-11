@@ -537,7 +537,7 @@ void HttpServer::HandleClient(int fd) {
     out << "{"
         << "\"status\":\"ok\","
         << "\"daemon\":\"prismd-cpp20\","
-        << "\"version\":\"0.1.0-alpha.88\","
+        << "\"version\":\"0.1.0-alpha.90\","
         << "\"engine_version\":\"" << JsonEscape(prism_engine_version()) << "\","
         << "\"cpp20_modules\":" << prism_engine_module_count() << ","
         << "\"native_cpp_only\":true,"
@@ -1097,7 +1097,7 @@ void HttpServer::HandleClient(int fd) {
     return;
   }
   if (method == "GET" && path == "/api/v1/system/manifest") {
-    auto man = BuildDaemonReleaseManifest("0.1.0-alpha.88", store_, snapshots_, relays_,
+    auto man = BuildDaemonReleaseManifest("0.1.0-alpha.90", store_, snapshots_, relays_,
                                           ledger_, LoadBuiltinAnchors("tools/capture/samples"));
     SendHttpJson(fd, 200, "OK", DaemonReleaseManifestToJson(man));
     return;

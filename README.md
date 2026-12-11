@@ -1,10 +1,10 @@
-# Prism Browser (`v0.1.0-alpha.88`)
+# Prism Browser (`v0.1.0-alpha.90`)
 
 **Official Repository:** [https://github.com/riseofjambudvipa/Prism-browser](https://github.com/riseofjambudvipa/Prism-browser)
 
 Clean-room, open-source (**MIT OR Apache-2.0**) Anti-Detect Browser built on a permanently locked **2-Layer Native C++20 + Flutter Architecture**, with **zero JavaScript fingerprint injection**, **zero Python end-user runtime**, and **zero `app/web/` target**.
 
-> **Agent & Contributor Contract:** See [`AGENTS.md`](./AGENTS.md) (and [`GEMINI.md`](./GEMINI.md) for Gemini agents) and [`CHANGELOG.md`](./CHANGELOG.md) for `v0.1.0-alpha.88` release history and verified metrics.
+> **Agent & Contributor Contract:** See [`AGENTS.md`](./AGENTS.md) (and [`GEMINI.md`](./GEMINI.md) for Gemini agents) and [`CHANGELOG.md`](./CHANGELOG.md) for `v0.1.0-alpha.90` release history and verified metrics.
 
 ## Architecture
 
@@ -21,7 +21,7 @@ Clean-room, open-source (**MIT OR Apache-2.0**) Anti-Detect Browser built on a p
 
 3. **Layer 2B — Cross-Platform Profile Manager (`app/`) — Flutter (Dart)**
    - **Desktop**: Windows, Linux, and macOS (`dart:ffi` → `libprism_engine` with all **64** C-ABI symbols synced in `prism_engine_ffi.dart`, `prism_native_bridge.dart`, and `NativeEngineScreen` + loopback HTTP → `prismd`, **25** Dart files across **14** screens).
-   - **Mobile**: Android Kotlin (`PrismVpnBridge` + custom container launcher) and **iOS Swift Companion** (`PrismDaemonCompanionClient` profile and vault companion; strictly respects Apple WebKit platform rules and never claims patched Chromium/Gecko on iOS), synced to `v0.1.0-alpha.88` with full companion contract parity across Desktop, Android, and iOS.
+   - **Mobile**: Android Kotlin (`PrismVpnBridge` + custom container launcher) and **iOS Swift Companion** (`PrismDaemonCompanionClient` profile and vault companion; strictly respects Apple WebKit platform rules and never claims patched Chromium/Gecko on iOS), synced to `v0.1.0-alpha.90` with full companion contract parity across Desktop, Android, and iOS.
    - **Zero `app/web/`**: No browser-in-a-tab web target.
 
 4. **Real-Device Corpus & Dev/CI Tooling (`corpus/` + `tools/`)**
@@ -99,7 +99,7 @@ prism-browser/
 
 ## Documentation
 
-- [`CHANGELOG.md`](./CHANGELOG.md) — Verified `v0.1.0-alpha.88` release history and metrics
+- [`CHANGELOG.md`](./CHANGELOG.md) — Verified `v0.1.0-alpha.90` release history and metrics
 - [`docs/ENGINE_DEEP_RESEARCH_WAVE33.md`](./docs/ENGINE_DEEP_RESEARCH_WAVE33.md) & [`docs/ENGINE_DEEP_RESEARCH_WAVE34.md`](./docs/ENGINE_DEEP_RESEARCH_WAVE34.md) — Waves 33–34 dual-engine deep research notes
 - [`docs/BUILD_GUIDE.md`](./docs/BUILD_GUIDE.md) & [`docs/CROSS_PLATFORM_BUILD.md`](./docs/CROSS_PLATFORM_BUILD.md) — Engine, `prismd`, and Flutter build instructions
 - [`docs/PRISMD_API_REFERENCE.md`](./docs/PRISMD_API_REFERENCE.md) — Loopback HTTP/1.1 Control Plane API (`/api/v1/*`)

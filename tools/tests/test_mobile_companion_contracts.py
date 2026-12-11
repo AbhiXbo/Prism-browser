@@ -85,7 +85,7 @@ REQUIRED_PRIVACY_GUARD_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("getWasmMultiMemoryFpiAudit", "/api/v1/privacy/wasm-multi-memory-fpi-audit"),
 )
 
-EXPECTED_CONTRACT_PARITY_VERSION: str = "v0.1.0-alpha.88"
+EXPECTED_CONTRACT_PARITY_VERSION: str = "v0.1.0-alpha.90"
 EXPECTED_PRIVACY_ENDPOINT_COUNT: int = 63
 
 BINARY_EXTENSIONS: frozenset[str] = frozenset(

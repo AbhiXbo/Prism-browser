@@ -1,8 +1,10 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_media_devices.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -244,7 +246,12 @@ constexpr std::string_view TrimAsciiWhitespace(std::string_view sv) noexcept {
 
 std::string MediaDeviceInfo::ToJson() const {
   std::string out;
-  out.reserve(128 + device_id.size() + label.size() + group_id.size());
+  const std::size_t max_sz = std::numeric_limits<std::size_t>::max();
+  if (device_id.size() <= max_sz - 128U &&
+      label.size() <= max_sz - 128U - device_id.size() &&
+      group_id.size() <= max_sz - 128U - device_id.size() - label.size()) {
+    out.reserve(128U + device_id.size() + label.size() + group_id.size());
+  }
   out += "{\"deviceId\":\"";
   out += EscapeJsonString(device_id);
   out += "\",\"kind\":\"";
@@ -350,7 +357,10 @@ std::vector<HardwareSlot> GetPresetSlots(TargetOS os, uint32_t variant) {
 
 std::string SerializeDevicesToJson(const std::vector<MediaDeviceInfo>& devices) {
   std::string out;
-  out.reserve(devices.size() * 192 + 2);
+  if (devices.size() <=
+      (std::numeric_limits<std::size_t>::max() - 2U) / 192U) {
+    out.reserve(devices.size() * 192U + 2U);
+  }
   out += '[';
   for (std::size_t i = 0; i < devices.size(); ++i) {
     if (i > 0) {

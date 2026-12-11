@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_CANVAS_FARBLER_H_
 #define PRISM_CANVAS_FARBLER_H_
 
@@ -38,7 +39,7 @@ struct PixelBufferView {
   }
 
   [[nodiscard]] constexpr bool IsValid() const noexcept {
-    if (width == 0 || height == 0) return false;
+    if (data.data() == nullptr || data.empty() || width == 0 || height == 0) return false;
     constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
     if (static_cast<std::size_t>(width) > kMaxSize / 4u) return false;
     const std::size_t min_row_bytes = static_cast<std::size_t>(width) * 4u;
@@ -115,6 +116,7 @@ class CanvasFarbler {
   static constexpr std::uint64_t kFnv1aPrime = 0x00000100000001b3ULL;
 
   [[nodiscard]] static constexpr std::uint64_t Fnv1aUpdate(std::uint64_t hash, std::span<const std::uint8_t> bytes) noexcept {
+    if (bytes.data() == nullptr || bytes.empty()) return hash;
     for (const std::uint8_t b : bytes) {
       hash ^= static_cast<std::uint64_t>(b);
       hash *= kFnv1aPrime;

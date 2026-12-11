@@ -1,7 +1,9 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_INTL_COLLATOR_LOCALE_H_
 #define PRISM_INTL_COLLATOR_LOCALE_H_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>

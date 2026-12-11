@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_WEBCODECS_PRISM_WEBCODECS_HARDWARE_H_
 #define PRISM_WEBCODECS_PRISM_WEBCODECS_HARDWARE_H_
 
@@ -38,6 +39,14 @@ struct HardwareProfile {
 
 [[nodiscard]] constexpr bool IsCoherentOsGpuPair(TargetOs os,
                                                  GpuVendor vendor) noexcept {
+  const bool valid_os = (os == TargetOs::kWindows || os == TargetOs::kMacOS ||
+                         os == TargetOs::kLinux);
+  const bool valid_vendor =
+      (vendor == GpuVendor::kNvidia || vendor == GpuVendor::kAmd ||
+       vendor == GpuVendor::kApple || vendor == GpuVendor::kIntel);
+  if (!valid_os || !valid_vendor) {
+    return false;
+  }
   if (vendor == GpuVendor::kApple) {
     return os == TargetOs::kMacOS;
   }

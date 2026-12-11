@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_usb_hid_bluetooth.h"
 
 #include <algorithm>
@@ -15,6 +16,7 @@ namespace {
 constexpr std::size_t kMaxSanitizedStringLen = 64;
 constexpr std::size_t kMaxCollectionsPerHidDevice = 16;
 constexpr std::size_t kMaxServicesPerBluetoothDevice = 16;
+constexpr std::size_t kMaxVirtualDevices = 256;
 
 constexpr std::uint64_t Fnv1a64(std::string_view data,
                                 std::uint64_t seed = 14695981039346656037ULL) noexcept {
@@ -156,6 +158,9 @@ std::string_view DomExceptionName(DomExceptionCode code) noexcept {
 }
 
 bool IsPeripheralApiBlockedByDefault(const std::string& api_name) {
+  if (api_name.empty() || api_name.size() > 16U) {
+    return false;
+  }
   std::string normalized;
   normalized.reserve(api_name.size());
   for (unsigned char ch : api_name) {
@@ -189,7 +194,7 @@ PeripheralGateConfig PeripheralGateController::GetConfig() const {
 NavigatorPeripheralExposure PeripheralGateController::ComputeBaseExposure(
     PlatformClass platform, EngineProfile engine) noexcept {
   NavigatorPeripheralExposure exp{};
-  if (engine == EngineProfile::kWebKit || engine == EngineProfile::kGecko) {
+  if (engine != EngineProfile::kChromium) {
     return exp;
   }
   switch (platform) {
@@ -254,10 +259,13 @@ bool PeripheralGateController::ComputeDeterministicBluetoothAvailability(
 
 NavigatorPeripheralExposure PeripheralGateController::GetNavigatorExposure(
     const ExecutionContext& ctx) const {
-  const PeripheralGateConfig cfg = GetConfig();
-  if (cfg.policy == GatePolicy::kHideAllApis) return {};
-  if (cfg.enforce_secure_context && !ctx.is_secure_context) return {};
-  return ComputeBaseExposure(cfg.platform, cfg.engine);
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (config_.policy != GatePolicy::kCoherentEmpty &&
+      config_.policy != GatePolicy::kVirtualAllowlistOnly) {
+    return {};
+  }
+  if (config_.enforce_secure_context && !ctx.is_secure_context) return {};
+  return ComputeBaseExposure(config_.platform, config_.engine);
 }
 
 bool PeripheralGateController::IsApiExposed(PeripheralApi api, const ExecutionContext& ctx) const {
@@ -272,10 +280,10 @@ bool PeripheralGateController::IsApiExposed(PeripheralApi api, const ExecutionCo
 }
 
 bool PeripheralGateController::ShouldDispatchHardwareEvent(PeripheralApi api, const ExecutionContext& ctx) const {
-  const PeripheralGateConfig cfg = GetConfig();
-  if (cfg.block_hardware_events || !IsApiExposed(api, ctx)) return false;
-  if (cfg.enforce_permissions_policy && !IsPermissionsPolicyAllowed(api, ctx.permissions_policy)) return false;
-  return cfg.policy == GatePolicy::kVirtualAllowlistOnly;
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (config_.block_hardware_events || !IsApiExposed(api, ctx)) return false;
+  if (config_.enforce_permissions_policy && !IsPermissionsPolicyAllowed(api, ctx.permissions_policy)) return false;
+  return config_.policy == GatePolicy::kVirtualAllowlistOnly;
 }
 
 ApiResult<std::vector<UsbDeviceDescriptor>> PeripheralGateController::UsbGetDevices(const ExecutionContext& ctx) const {
@@ -298,17 +306,18 @@ ApiResult<std::vector<UsbDeviceDescriptor>> PeripheralGateController::UsbGetDevi
 }
 
 ApiResult<UsbDeviceDescriptor> PeripheralGateController::UsbRequestDevice(const ExecutionContext& ctx) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!IsApiExposed(PeripheralApi::kWebUsb, ctx)) {
     return ApiResult<UsbDeviceDescriptor>::Err(DomExceptionCode::kNotSupportedError, "WebUSB not exposed");
   }
-  const PeripheralGateConfig cfg = GetConfig();
-  if (cfg.require_user_gesture_for_prompts && !ctx.has_transient_user_activation) {
+  if (config_.require_user_gesture_for_prompts && !ctx.has_transient_user_activation) {
     return ApiResult<UsbDeviceDescriptor>::Err(DomExceptionCode::kSecurityError, "Must be handling a user gesture");
   }
   return ApiResult<UsbDeviceDescriptor>::Err(DomExceptionCode::kNotFoundError, "No device selected.");
 }
 
 ApiResult<std::vector<HidDeviceDescriptor>> PeripheralGateController::HidGetDevices(const ExecutionContext& ctx) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!IsApiExposed(PeripheralApi::kWebHid, ctx)) {
     return ApiResult<std::vector<HidDeviceDescriptor>>::Err(DomExceptionCode::kNotSupportedError, "WebHID not exposed");
   }
@@ -316,16 +325,18 @@ ApiResult<std::vector<HidDeviceDescriptor>> PeripheralGateController::HidGetDevi
 }
 
 ApiResult<std::vector<HidDeviceDescriptor>> PeripheralGateController::HidRequestDevice(const ExecutionContext& ctx) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!IsApiExposed(PeripheralApi::kWebHid, ctx)) {
     return ApiResult<std::vector<HidDeviceDescriptor>>::Err(DomExceptionCode::kNotSupportedError, "WebHID not exposed");
   }
-  if (GetConfig().require_user_gesture_for_prompts && !ctx.has_transient_user_activation) {
+  if (config_.require_user_gesture_for_prompts && !ctx.has_transient_user_activation) {
     return ApiResult<std::vector<HidDeviceDescriptor>>::Err(DomExceptionCode::kSecurityError, "Must be handling a user gesture");
   }
   return ApiResult<std::vector<HidDeviceDescriptor>>::Ok({});
 }
 
 ApiResult<std::vector<SerialPortDescriptor>> PeripheralGateController::SerialGetPorts(const ExecutionContext& ctx) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!IsApiExposed(PeripheralApi::kWebSerial, ctx)) {
     return ApiResult<std::vector<SerialPortDescriptor>>::Err(DomExceptionCode::kNotSupportedError, "WebSerial not exposed");
   }
@@ -333,24 +344,25 @@ ApiResult<std::vector<SerialPortDescriptor>> PeripheralGateController::SerialGet
 }
 
 ApiResult<SerialPortDescriptor> PeripheralGateController::SerialRequestPort(const ExecutionContext& ctx) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!IsApiExposed(PeripheralApi::kWebSerial, ctx)) {
     return ApiResult<SerialPortDescriptor>::Err(DomExceptionCode::kNotSupportedError, "WebSerial not exposed");
   }
-  if (GetConfig().require_user_gesture_for_prompts && !ctx.has_transient_user_activation) {
+  if (config_.require_user_gesture_for_prompts && !ctx.has_transient_user_activation) {
     return ApiResult<SerialPortDescriptor>::Err(DomExceptionCode::kSecurityError, "Must be handling a user gesture");
   }
   return ApiResult<SerialPortDescriptor>::Err(DomExceptionCode::kNotFoundError, "No port selected.");
 }
 
 ApiResult<bool> PeripheralGateController::BluetoothGetAvailability(const ExecutionContext& ctx) const {
-  const PeripheralGateConfig cfg = GetConfig();
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!IsApiExposed(PeripheralApi::kWebBluetooth, ctx)) {
     return ApiResult<bool>::Err(DomExceptionCode::kNotSupportedError, "WebBluetooth not exposed");
   }
-  if (cfg.enforce_permissions_policy && !ctx.permissions_policy.bluetooth_allowed) {
+  if (config_.enforce_permissions_policy && !ctx.permissions_policy.bluetooth_allowed) {
     return ApiResult<bool>::Ok(false);
   }
-  return ApiResult<bool>::Ok(ComputeDeterministicBluetoothAvailability(cfg));
+  return ApiResult<bool>::Ok(ComputeDeterministicBluetoothAvailability(config_));
 }
 
 ApiResult<std::vector<BluetoothDeviceDescriptor>> PeripheralGateController::BluetoothGetDevices(const ExecutionContext& ctx) const {
@@ -370,22 +382,27 @@ ApiResult<std::vector<BluetoothDeviceDescriptor>> PeripheralGateController::Blue
 }
 
 ApiResult<BluetoothDeviceDescriptor> PeripheralGateController::BluetoothRequestDevice(const ExecutionContext& ctx) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!IsApiExposed(PeripheralApi::kWebBluetooth, ctx)) {
     return ApiResult<BluetoothDeviceDescriptor>::Err(DomExceptionCode::kNotSupportedError, "WebBluetooth not exposed");
   }
-  if (GetConfig().require_user_gesture_for_prompts && !ctx.has_transient_user_activation) {
+  if (config_.require_user_gesture_for_prompts && !ctx.has_transient_user_activation) {
     return ApiResult<BluetoothDeviceDescriptor>::Err(DomExceptionCode::kSecurityError, "Must be handling a user gesture");
   }
   return ApiResult<BluetoothDeviceDescriptor>::Err(DomExceptionCode::kNotFoundError, "User cancelled the requestDevice() chooser.");
 }
 
 void PeripheralGateController::RegisterVirtualUsbDevice(std::string origin, const UsbDeviceDescriptor& device) {
+  if (origin.empty()) return;
   std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (virtual_usb_.size() >= kMaxVirtualDevices) return;
   virtual_usb_.push_back(VirtualUsbEntry{std::move(origin), SanitizeUsbDescriptor(device)});
 }
 
 void PeripheralGateController::RegisterVirtualBluetoothDevice(std::string origin, const BluetoothDeviceDescriptor& device) {
+  if (origin.empty()) return;
   std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (virtual_bluetooth_.size() >= kMaxVirtualDevices) return;
   virtual_bluetooth_.push_back(VirtualBluetoothEntry{std::move(origin), SanitizeBluetoothDescriptor(device, config_.profile_seed)});
 }
 

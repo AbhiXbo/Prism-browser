@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 // Prism Browser v17.0.0 (Wave 14)
 // Profile-Isolated Credential & Autofill Boundary Enforcement
 // Copyright (c) 2026 Prism Browser Project.
@@ -89,14 +90,53 @@ namespace {
   return true;
 }
 
-[[nodiscard]] bool IsLoopbackHost(std::string_view lower_host) noexcept {
-  return lower_host == "localhost" || lower_host == "127.0.0.1" ||
-         lower_host == "[::1]" || lower_host == "::1";
+constexpr std::size_t kMaxCredentialFieldBytes = 16384U;
+constexpr std::size_t kMaxVaultEntries = 65536U;
+constexpr std::size_t kMaxAuditEntriesCap = 65536U;
+constexpr std::size_t kMaxAuditFieldBytes = 256U;
+constexpr std::size_t kMaxFormFieldInspectBytes = 4096U;
+
+[[nodiscard]] bool EqualsIgnoreCaseAscii(std::string_view lhs,
+                                         std::string_view rhs) noexcept {
+  if (lhs.size() != rhs.size()) {
+    return false;
+  }
+  for (std::size_t i = 0U; i < lhs.size(); ++i) {
+    if (ToLowerAscii(lhs[i]) != ToLowerAscii(rhs[i])) {
+      return false;
+    }
+  }
+  return true;
 }
 
-[[nodiscard]] bool ContainsToken(std::string_view haystack_lower,
-                                 std::string_view needle_lower) noexcept {
-  return haystack_lower.find(needle_lower) != std::string_view::npos;
+[[nodiscard]] bool ContainsTokenIgnoreCaseAscii(
+    std::string_view haystack, std::string_view needle_lower) noexcept {
+  if (needle_lower.empty()) {
+    return true;
+  }
+  const std::size_t limit = std::min(haystack.size(), kMaxFormFieldInspectBytes);
+  if (limit < needle_lower.size()) {
+    return false;
+  }
+  const std::size_t max_start = limit - needle_lower.size();
+  for (std::size_t i = 0U; i <= max_start; ++i) {
+    bool match = true;
+    for (std::size_t j = 0U; j < needle_lower.size(); ++j) {
+      if (ToLowerAscii(haystack[i + j]) != needle_lower[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      return true;
+    }
+  }
+  return false;
+}
+
+[[nodiscard]] bool IsLoopbackHostIgnoreCase(std::string_view host) noexcept {
+  return EqualsIgnoreCaseAscii(host, "localhost") || host == "127.0.0.1" ||
+         host == "[::1]" || host == "::1";
 }
 
 [[nodiscard]] std::int64_t ResolveTimestampMs(
@@ -109,9 +149,11 @@ namespace {
 }
 
 [[nodiscard]] std::string SanitizeForAudit(std::string_view text) {
+  const std::string_view bounded =
+      text.substr(0U, std::min(text.size(), kMaxAuditFieldBytes));
   std::string out;
-  out.reserve(text.size());
-  for (char ch : text) {
+  out.reserve(bounded.size());
+  for (char ch : bounded) {
     const auto uc = static_cast<unsigned char>(ch);
     if (uc >= 0x20U && uc < 0x7FU && ch != '\n' && ch != '\r' && ch != '|') {
       out.push_back(ch);
@@ -182,18 +224,19 @@ SecureString& SecureString::operator=(SecureString&& other) noexcept {
 }
 
 void SecureString::Assign(std::string_view value) {
-  Clear();
+  std::vector<char> next;
   if (!value.empty()) {
-    buffer_.assign(value.begin(), value.end());
+    next.assign(value.begin(), value.end());
   }
+  Clear();
+  buffer_ = std::move(next);
 }
 
 void SecureString::Clear() noexcept {
   if (!buffer_.empty()) {
     SecureZeroMemory(buffer_.data(), buffer_.size());
-    buffer_.clear();
   }
-  buffer_.shrink_to_fit();
+  std::vector<char>().swap(buffer_);
 }
 
 std::string_view SecureString::View() const noexcept {
@@ -208,11 +251,10 @@ std::size_t SecureString::Size() const noexcept { return buffer_.size(); }
 bool SecureString::Empty() const noexcept { return buffer_.empty(); }
 
 std::uint16_t DefaultPortForScheme(std::string_view scheme) noexcept {
-  const std::string lower = ToLowerString(scheme);
-  if (lower == "https") {
+  if (EqualsIgnoreCaseAscii(scheme, "https")) {
     return 443U;
   }
-  if (lower == "http") {
+  if (EqualsIgnoreCaseAscii(scheme, "http")) {
     return 80U;
   }
   return 0U;
@@ -273,56 +315,62 @@ bool IsTrustworthyOrigin(const OriginScope& scope) noexcept {
   if (!scope.IsValid()) {
     return false;
   }
-  const OriginScope canonical = scope.Canonicalized();
-  if (canonical.origin_scheme == "https") {
+  if (EqualsIgnoreCaseAscii(scope.origin_scheme, "https")) {
     return true;
   }
-  if (canonical.origin_scheme == "http" &&
-      IsLoopbackHost(canonical.origin_host)) {
+  if (EqualsIgnoreCaseAscii(scope.origin_scheme, "http") &&
+      IsLoopbackHostIgnoreCase(scope.origin_host)) {
     return true;
   }
   return false;
 }
 
 FieldKind ClassifyFormField(const FormFieldDescriptor& field) noexcept {
-  const std::string input_type = ToLowerString(field.input_type);
-  const std::string ac = ToLowerString(field.autocomplete_attr);
-  const std::string name = ToLowerString(field.field_name);
+  const std::string_view input_type = field.input_type;
+  const std::string_view ac = field.autocomplete_attr;
+  const std::string_view name = field.field_name;
 
-  if (input_type == "password" || ac == "current-password" ||
-      ac == "new-password") {
+  if (EqualsIgnoreCaseAscii(input_type, "password") ||
+      EqualsIgnoreCaseAscii(ac, "current-password") ||
+      EqualsIgnoreCaseAscii(ac, "new-password")) {
     return FieldKind::kPassword;
   }
-  if (ac == "one-time-code") {
+  if (EqualsIgnoreCaseAscii(ac, "one-time-code")) {
     return FieldKind::kOtp;
   }
   if (field.declared_kind != FieldKind::kUnknown) {
     return field.declared_kind;
   }
-  if (ac == "username") {
+  if (EqualsIgnoreCaseAscii(ac, "username")) {
     return FieldKind::kUsername;
   }
-  if (ac == "email") {
+  if (EqualsIgnoreCaseAscii(ac, "email")) {
     return FieldKind::kEmail;
   }
-  if (input_type == "email") {
+  if (EqualsIgnoreCaseAscii(input_type, "email")) {
     return FieldKind::kEmail;
   }
-  if (ContainsToken(name, "password") || ContainsToken(name, "passwd") ||
-      ContainsToken(name, "pwd")) {
+  if (ContainsTokenIgnoreCaseAscii(name, "password") ||
+      ContainsTokenIgnoreCaseAscii(name, "passwd") ||
+      ContainsTokenIgnoreCaseAscii(name, "pwd")) {
     return FieldKind::kPassword;
   }
-  if (ContainsToken(name, "otp") || ContainsToken(name, "totp") ||
-      ContainsToken(name, "2fa") || ContainsToken(name, "mfa") ||
-      ContainsToken(name, "one_time_code") ||
-      ContainsToken(name, "verification_code")) {
+  if (ContainsTokenIgnoreCaseAscii(name, "otp") ||
+      ContainsTokenIgnoreCaseAscii(name, "totp") ||
+      ContainsTokenIgnoreCaseAscii(name, "2fa") ||
+      ContainsTokenIgnoreCaseAscii(name, "mfa") ||
+      ContainsTokenIgnoreCaseAscii(name, "one_time_code") ||
+      ContainsTokenIgnoreCaseAscii(name, "verification_code")) {
     return FieldKind::kOtp;
   }
-  if (ContainsToken(name, "email") || ContainsToken(name, "e-mail")) {
+  if (ContainsTokenIgnoreCaseAscii(name, "email") ||
+      ContainsTokenIgnoreCaseAscii(name, "e-mail")) {
     return FieldKind::kEmail;
   }
-  if (ContainsToken(name, "username") || ContainsToken(name, "user_name") ||
-      ContainsToken(name, "login") || ContainsToken(name, "userid")) {
+  if (ContainsTokenIgnoreCaseAscii(name, "username") ||
+      ContainsTokenIgnoreCaseAscii(name, "user_name") ||
+      ContainsTokenIgnoreCaseAscii(name, "login") ||
+      ContainsTokenIgnoreCaseAscii(name, "userid")) {
     return FieldKind::kUsername;
   }
   return FieldKind::kUnknown;
@@ -395,6 +443,8 @@ AutofillIsolationVault::AutofillIsolationVault(IsolationPolicy policy)
     : policy_(policy) {
   if (policy_.max_audit_entries == 0U) {
     policy_.max_audit_entries = 1U;
+  } else if (policy_.max_audit_entries > kMaxAuditEntriesCap) {
+    policy_.max_audit_entries = kMaxAuditEntriesCap;
   }
 }
 
@@ -404,6 +454,12 @@ bool AutofillIsolationVault::StoreCredential(CredentialEntry entry,
                                              std::int64_t timestamp_ms) {
   if (entry.record_id.empty() || !IsValidProfileId(entry.record_id) ||
       !entry.scope.IsValid()) {
+    return false;
+  }
+  if (entry.username.Size() > kMaxCredentialFieldBytes ||
+      entry.email.Size() > kMaxCredentialFieldBytes ||
+      entry.password.Size() > kMaxCredentialFieldBytes ||
+      entry.otp.Size() > kMaxCredentialFieldBytes) {
     return false;
   }
 
@@ -428,6 +484,9 @@ bool AutofillIsolationVault::StoreCredential(CredentialEntry entry,
     }
   }
 
+  if (entries_.size() >= kMaxVaultEntries) {
+    return false;
+  }
   const std::string profile = entry.scope.profile_id;
   const std::string origin = entry.scope.ToCanonicalOrigin();
   const std::string rec_id = entry.record_id;
@@ -442,6 +501,9 @@ bool AutofillIsolationVault::StoreCredential(CredentialEntry entry,
 bool AutofillIsolationVault::RemoveCredential(std::string_view profile_id,
                                               std::string_view record_id,
                                               std::int64_t timestamp_ms) {
+  if (profile_id.empty() || record_id.empty()) {
+    return false;
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   for (auto it = entries_.begin(); it != entries_.end(); ++it) {
     if (it->record_id == record_id && it->scope.profile_id == profile_id) {
@@ -464,6 +526,9 @@ bool AutofillIsolationVault::RemoveCredential(std::string_view profile_id,
 
 std::size_t AutofillIsolationVault::PurgeProfile(std::string_view profile_id,
                                                  std::int64_t timestamp_ms) {
+  if (profile_id.empty()) {
+    return 0U;
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   std::size_t removed = 0U;
   auto it = entries_.begin();
@@ -623,6 +688,9 @@ void AutofillIsolationVault::ClearAuditLog() {
 
 std::size_t AutofillIsolationVault::CountForProfile(
     std::string_view profile_id) const {
+  if (profile_id.empty()) {
+    return 0U;
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   std::size_t count = 0U;
   for (const auto& entry : entries_) {
@@ -648,9 +716,12 @@ void AutofillIsolationVault::AppendAuditLocked(
   rec.event_type = event_type;
   rec.status = status;
   rec.field_kind = field_kind;
-  rec.profile_id = std::string(profile_id);
-  rec.canonical_origin = std::string(canonical_origin);
-  rec.record_id = std::string(record_id);
+  rec.profile_id = std::string(
+      profile_id.substr(0U, std::min(profile_id.size(), kMaxAuditFieldBytes)));
+  rec.canonical_origin = std::string(canonical_origin.substr(
+      0U, std::min(canonical_origin.size(), kMaxAuditFieldBytes)));
+  rec.record_id = std::string(
+      record_id.substr(0U, std::min(record_id.size(), kMaxAuditFieldBytes)));
   rec.had_user_gesture = had_user_gesture;
   rec.reason_code = FillStatusToString(status);
   audit_log_.push_back(std::move(rec));

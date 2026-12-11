@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_clipboard_notifications.h"
 
 #include <algorithm>
@@ -68,7 +69,7 @@ constexpr std::string_view kProfileClipboardKey = "__prism_profile_clipboard__";
   if (needle.empty() || haystack.size() < needle.size()) {
     return false;
   }
-  for (std::size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+  for (std::size_t i = 0; i <= haystack.size() - needle.size(); ++i) {
     if (StartsWithIgnoreCaseAscii(haystack.substr(i), needle)) {
       return true;
     }
@@ -584,6 +585,11 @@ NotificationCreateResult PrismClipboardNotificationsController::CreateNotificati
                 "Notification permission has not been granted.");
   }
 
+  if (config_.notification_policy.max_active_notifications == 0) {
+    return fail(NotificationError::kQuotaExceeded,
+                "Active notification quota exceeded.");
+  }
+
   if (!request.tag.empty()) {
     active_notifications_.erase(
         std::remove_if(active_notifications_.begin(), active_notifications_.end(),
@@ -663,7 +669,15 @@ bool PrismClipboardNotificationsController::IsValidOrigin(std::string_view origi
   if (origin.empty() || origin == "null") {
     return false;
   }
-  return origin.find("://") != std::string_view::npos;
+  for (const char c : origin) {
+    if (IsAsciiControl(c) || IsAsciiWhitespace(c)) {
+      return false;
+    }
+  }
+  const std::size_t scheme_sep = origin.find("://");
+  return scheme_sep != std::string_view::npos &&
+         scheme_sep > 0U &&
+         scheme_sep + 3U < origin.size();
 }
 
 bool PrismClipboardNotificationsController::CheckRateLimit(
@@ -702,6 +716,11 @@ bool VerifyClipboardCustomFormatIsolation(const std::string& profile_a,
   // Strictly reject cross-profile clipboard reads.
   if (norm_profile_a != norm_profile_b) {
     return false;
+  }
+  for (const char c : norm_profile_a) {
+    if (IsAsciiControl(c)) {
+      return false;
+    }
   }
 
   for (const char c : mime_type) {

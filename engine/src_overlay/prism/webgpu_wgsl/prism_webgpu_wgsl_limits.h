@@ -61,6 +61,8 @@ enum class GpuFeatureName : uint8_t {
 
 inline constexpr std::size_t kGpuFeatureCount =
     static_cast<std::size_t>(GpuFeatureName::kCount);
+static_assert(kGpuFeatureCount <= 32,
+              "GpuSupportedFeatures 32-bit mask cannot hold more than 32 features");
 
 struct GpuAdapterInfo {
   std::string vendor;

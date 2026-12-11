@@ -1,7 +1,9 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_STORAGE_QUOTA_H_
 #define PRISM_STORAGE_QUOTA_H_
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -70,7 +72,14 @@ struct StorageUsageDetails {
   std::uint64_t service_worker_registrations_bytes = 0ULL;
 
   [[nodiscard]] constexpr std::uint64_t Total() const noexcept {
-    return indexed_db_bytes + caches_bytes + service_worker_registrations_bytes;
+    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+    const std::uint64_t partial =
+        (indexed_db_bytes > kMaxU64 - caches_bytes)
+            ? kMaxU64
+            : (indexed_db_bytes + caches_bytes);
+    return (partial > kMaxU64 - service_worker_registrations_bytes)
+               ? kMaxU64
+               : (partial + service_worker_registrations_bytes);
   }
 };
 

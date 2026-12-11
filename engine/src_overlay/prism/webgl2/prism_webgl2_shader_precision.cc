@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_webgl2_shader_precision.h"
 
 #include <array>
@@ -146,6 +147,17 @@ inline constexpr ProfileDescriptor kQualcommAdrenoAndroidProfile{
     "Qualcomm Adreno (Android)", kAdrenoStagePrecisions, kAdrenoStagePrecisions,
     CapabilityLimits{8, 8, 4, 2048, 2048, 16.0f}, kQualcommAdrenoAndroidExtensions,
 };
+
+[[nodiscard]] constexpr bool IsValidGpuProfile(GpuProfile profile) noexcept {
+  switch (profile) {
+    case GpuProfile::kNvidiaD3D11Windows:
+    case GpuProfile::kAppleMetalMacOS:
+    case GpuProfile::kAmdRadvLinux:
+    case GpuProfile::kQualcommAdrenoAndroid:
+      return true;
+  }
+  return false;
+}
 
 [[nodiscard]] const ProfileDescriptor& DescriptorFor(GpuProfile profile) noexcept {
   switch (profile) {
@@ -301,6 +313,9 @@ bool WebGL2ShaderPrecision::IsExtensionSupported(
 }
 
 bool WebGL2ShaderPrecision::ValidateCoherence() const noexcept {
+  if (!IsValidGpuProfile(profile_)) {
+    return false;
+  }
   const ProfileDescriptor& desc = DescriptorFor(profile_);
   if (!ValidateStagePrecisions(desc.vertex) ||
       !ValidateStagePrecisions(desc.fragment)) {
@@ -310,6 +325,7 @@ bool WebGL2ShaderPrecision::ValidateCoherence() const noexcept {
   if (lim.max_draw_buffers < 4 || lim.max_color_attachments < 4 ||
       lim.max_color_attachments < lim.max_draw_buffers || lim.max_samples < 4 ||
       lim.max_3d_texture_size < 256 || lim.max_array_texture_layers < 256 ||
+      !std::isfinite(lim.max_texture_max_anisotropy) ||
       lim.max_texture_max_anisotropy < 1.0f) {
     return false;
   }
@@ -398,6 +414,9 @@ bool VerifyTransformFeedbackTimingCoherence(double raw_ms,
   if (clamped > raw_ms && buckets >= 1.0) {
     buckets -= 1.0;
     clamped = buckets * kTransformFeedbackRfpGranularityMs;
+  }
+  if (!std::isfinite(clamped) || clamped > raw_ms) {
+    clamped = raw_ms;
   }
   if (clamped <= 0.0) {
     clamped = 0.0;

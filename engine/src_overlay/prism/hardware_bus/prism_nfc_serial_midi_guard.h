@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 // Prism Browser v18.0.0 (Wave 15) — Module #34: WebNFC / WebSerial / WebMIDI / WebXR Bus Isolation Guard
 // Copyright (c) 2026 Prism Browser Project. MIT/Apache-2.0 clean-room C++20.
 

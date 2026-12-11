@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism/webrtc/prism_webrtc_sdp.h"
 
 #include <algorithm>
@@ -6,6 +7,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
@@ -17,10 +19,20 @@ namespace {
 constexpr std::string_view kAttrCandidatePrefix = "a=candidate:";
 constexpr std::string_view kRawCandidatePrefix = "candidate:";
 
+constexpr void SaturatingIncrement(uint32_t& counter) noexcept {
+  if (counter < std::numeric_limits<uint32_t>::max()) {
+    ++counter;
+  }
+}
+
 constexpr uint64_t Fnv1a64(std::string_view data,
                            uint64_t basis = 14695981039346656037ULL) noexcept {
   uint64_t hash = basis;
-  for (unsigned char c : data) {
+  if (data.data() == nullptr) {
+    return hash;
+  }
+  for (char ch : data) {
+    const auto c = static_cast<unsigned char>(ch);
     hash ^= static_cast<uint64_t>(c);
     hash *= 1099511628211ULL;
   }
@@ -36,6 +48,8 @@ constexpr uint64_t SplitMix64Next(uint64_t& state) noexcept {
 
 bool EqualsIgnoreCase(std::string_view a, std::string_view b) noexcept {
   if (a.size() != b.size()) return false;
+  if (a.empty()) return true;
+  if (a.data() == nullptr || b.data() == nullptr) return false;
   for (size_t i = 0; i < a.size(); ++i) {
     if (std::tolower(static_cast<unsigned char>(a[i])) !=
         std::tolower(static_cast<unsigned char>(b[i]))) return false;
@@ -44,27 +58,27 @@ bool EqualsIgnoreCase(std::string_view a, std::string_view b) noexcept {
 }
 
 bool ParseIPv4(std::string_view addr, std::array<uint8_t, 4>& out) noexcept {
-  if (addr.empty() || addr.size() > 15) return false;
-  int octets = 0;
-  size_t pos = 0;
-  while (pos <= addr.size()) {
-    if (octets >= 4) return false;
+  if (addr.empty() || addr.data() == nullptr || addr.size() > 15u) return false;
+  size_t octets = 0u;
+  size_t pos = 0u;
+  while (pos < addr.size()) {
+    if (octets >= 4u) return false;
     size_t dot = addr.find('.', pos);
     std::string_view part = (dot == std::string_view::npos) ? addr.substr(pos) : addr.substr(pos, dot - pos);
-    if (part.empty() || part.size() > 3 || (part.size() > 1 && part[0] == '0')) return false;
+    if (part.empty() || part.size() > 3u || (part.size() > 1u && part[0] == '0')) return false;
     for (char c : part) {
       if (c < '0' || c > '9') return false;
     }
     int value = 0;
     auto [ptr, ec] = std::from_chars(part.data(), part.data() + part.size(), value);
     if (ec != std::errc{} || ptr != part.data() + part.size() || value < 0 || value > 255) return false;
-    out[static_cast<size_t>(octets)] = static_cast<uint8_t>(value);
+    out[octets] = static_cast<uint8_t>(value);
     ++octets;
     if (dot == std::string_view::npos) break;
-    pos = dot + 1;
+    pos = dot + 1u;
     if (pos == addr.size()) return false;
   }
-  return octets == 4;
+  return octets == 4u;
 }
 
 bool IsPrivateOrLocalIPv4(const std::array<uint8_t, 4>& octets) noexcept {
@@ -77,6 +91,7 @@ bool IsPrivateOrLocalIPv4(const std::array<uint8_t, 4>& octets) noexcept {
 }
 
 bool ParseIPv6(std::string_view addr, std::array<uint16_t, 8>& out) noexcept {
+  if (addr.empty() || addr.data() == nullptr) return false;
   if (size_t pct = addr.find('%'); pct != std::string_view::npos) addr = addr.substr(0, pct);
   if (addr.size() < 2 || addr.size() > 45 || addr.find(':') == std::string_view::npos) return false;
 
@@ -141,12 +156,13 @@ bool ParseIPv6(std::string_view addr, std::array<uint16_t, 8>& out) noexcept {
     }
   }
 
+  if (head_count > 8u || tail_count > 8u) return false;
   const size_t total = head_count + tail_count;
-  if (seen_double ? (total >= 8) : (total != 8)) return false;
+  if (seen_double ? (total >= 8u) : (total != 8u)) return false;
 
   out.fill(0);
   for (size_t i = 0; i < head_count; ++i) out[i] = head[i];
-  for (size_t i = 0; i < tail_count; ++i) out[8 - tail_count + i] = tail[i];
+  for (size_t i = 0; i < tail_count; ++i) out[8u - tail_count + i] = tail[i];
   return true;
 }
 
@@ -183,6 +199,7 @@ std::string JoinSpaces(const std::vector<std::string>& tokens) {
 std::string RewriteOriginOrConnectionLine(std::string_view line,
                                           const WebRtcSdpConfig& config,
                                           RewriteStats* stats) {
+  if (line.empty() || line.data() == nullptr) return {};
   const bool is_conn = line.starts_with("c=");
   const bool is_orig = line.starts_with("o=");
   if (!is_conn && !is_orig) return std::string(line);
@@ -224,7 +241,7 @@ std::string RewriteOriginOrConnectionLine(std::string_view line,
   for (size_t i = 0; i < tokens.size(); ++i) {
     rebuilt.push_back(i == addr_idx ? (replacement + std::string(suffix)) : std::string(tokens[i]));
   }
-  if (stats) ++stats->sdp_header_lines_rewritten;
+  if (stats) SaturatingIncrement(stats->sdp_header_lines_rewritten);
   return std::string(line.substr(0, 2)) + JoinSpaces(rebuilt);
 }
 
@@ -252,7 +269,7 @@ bool IsValidIPv6(std::string_view addr) noexcept {
 
 bool IsMdnsLocal(std::string_view addr) noexcept {
   constexpr std::string_view kLocalSuffix = ".local";
-  return addr.size() > kLocalSuffix.size() &&
+  return addr.data() != nullptr && addr.size() > kLocalSuffix.size() &&
          EqualsIgnoreCase(addr.substr(addr.size() - kLocalSuffix.size()), kLocalSuffix);
 }
 
@@ -327,12 +344,15 @@ std::string SynthesizeMdnsHostname(uint64_t session_seed, std::string_view key) 
                         static_cast<unsigned int>(hi & 0xFFFFU),
                         static_cast<unsigned int>((lo >> 48) & 0xFFFFU),
                         static_cast<unsigned long long>(lo & 0x0000FFFFFFFFFFFFULL));
-  return n > 0 ? std::string(buf.data(), static_cast<size_t>(n)) : "00000000-0000-4000-8000-000000000000.local";
+  return (n > 0 && static_cast<size_t>(n) < buf.size())
+             ? std::string(buf.data(), static_cast<size_t>(n))
+             : "00000000-0000-4000-8000-000000000000.local";
 }
 
 std::optional<std::string> RewriteCandidateLine(std::string_view line,
                                                 const WebRtcSdpConfig& config,
                                                 RewriteStats* stats) {
+  if (line.empty() || line.data() == nullptr) return std::string{};
   if (!config.enabled) return std::string(line);
   std::string_view prefix, body;
   if (line.starts_with(kAttrCandidatePrefix)) {
@@ -347,7 +367,7 @@ std::optional<std::string> RewriteCandidateLine(std::string_view line,
 
   auto tokens = SplitSpaces(body);
   if (tokens.size() < 8 || tokens[6] != "typ") return std::string(line);
-  if (stats) ++stats->candidates_seen;
+  if (stats) SaturatingIncrement(stats->candidates_seen);
 
   const std::string_view orig_addr = tokens[4];
   const std::string_view cand_type = tokens[7];
@@ -358,7 +378,7 @@ std::optional<std::string> RewriteCandidateLine(std::string_view line,
   if (cand_type == "host") {
     switch (config.host_mode) {
       case HostRewriteMode::kDropHost:
-        if (stats) ++stats->candidates_dropped;
+        if (stats) SaturatingIncrement(stats->candidates_dropped);
         return std::nullopt;
       case HostRewriteMode::kMdnsLocal:
         if (addr_kind == AddressKind::kIPv4 || addr_kind == AddressKind::kIPv6) {
@@ -377,7 +397,7 @@ std::optional<std::string> RewriteCandidateLine(std::string_view line,
             new_addr = config.synthetic_ula_ipv6;
             modified = (new_addr != orig_addr);
           } else {
-            if (stats) ++stats->candidates_dropped;
+            if (stats) SaturatingIncrement(stats->candidates_dropped);
             return std::nullopt;
           }
         }
@@ -390,7 +410,7 @@ std::optional<std::string> RewriteCandidateLine(std::string_view line,
           new_addr = config.proxy_exit_ipv6;
           modified = (new_addr != orig_addr);
         } else {
-          if (stats) ++stats->candidates_dropped;
+          if (stats) SaturatingIncrement(stats->candidates_dropped);
           return std::nullopt;
         }
         break;
@@ -401,7 +421,7 @@ std::optional<std::string> RewriteCandidateLine(std::string_view line,
         new_addr = config.proxy_exit_ipv4;
         modified = (new_addr != orig_addr);
       } else if (config.drop_unmatched_ipv4_srflx) {
-        if (stats) ++stats->candidates_dropped;
+        if (stats) SaturatingIncrement(stats->candidates_dropped);
         return std::nullopt;
       }
     } else if (addr_kind == AddressKind::kIPv6) {
@@ -409,7 +429,7 @@ std::optional<std::string> RewriteCandidateLine(std::string_view line,
         new_addr = config.proxy_exit_ipv6;
         modified = (new_addr != orig_addr);
       } else if (config.drop_unmatched_ipv6_srflx) {
-        if (stats) ++stats->candidates_dropped;
+        if (stats) SaturatingIncrement(stats->candidates_dropped);
         return std::nullopt;
       }
     }
@@ -421,15 +441,15 @@ std::optional<std::string> RewriteCandidateLine(std::string_view line,
 
   for (size_t i = 8; i < tokens.size();) {
     const std::string_view key = tokens[i];
-    const bool has_val = (i + 1 < tokens.size());
+    const bool has_val = (tokens.size() - i > 1u);
     if (config.strip_network_id && key == "network-id") {
-      if (stats) ++stats->network_id_stripped;
+      if (stats) SaturatingIncrement(stats->network_id_stripped);
       modified = true;
       i += has_val ? 2 : 1;
       continue;
     }
     if (config.strip_network_cost && key == "network-cost") {
-      if (stats) ++stats->network_cost_stripped;
+      if (stats) SaturatingIncrement(stats->network_cost_stripped);
       modified = true;
       i += has_val ? 2 : 1;
       continue;
@@ -441,7 +461,7 @@ std::optional<std::string> RewriteCandidateLine(std::string_view line,
       else if (rk == AddressKind::kIPv6 && nr != "::") nr = "::";
       if (nr != tokens[i + 1]) {
         modified = true;
-        if (stats) ++stats->raddr_sanitized;
+        if (stats) SaturatingIncrement(stats->raddr_sanitized);
       }
       out_tokens.emplace_back(key);
       out_tokens.push_back(std::move(nr));
@@ -467,12 +487,13 @@ std::optional<std::string> RewriteCandidateLine(std::string_view line,
       i += 1;
     }
   }
-  if (modified && stats) ++stats->candidates_rewritten;
+  if (modified && stats) SaturatingIncrement(stats->candidates_rewritten);
   return std::string(prefix) + JoinSpaces(out_tokens);
 }
 
 std::string RewriteSdp(std::string_view sdp, const WebRtcSdpConfig& config, RewriteStats* stats) {
-  if (!config.enabled || sdp.empty()) return std::string(sdp);
+  if (sdp.empty() || sdp.data() == nullptr) return std::string{};
+  if (!config.enabled) return std::string(sdp);
   if (sdp.find('\n') == std::string_view::npos && sdp.find('\r') == std::string_view::npos &&
       (sdp.starts_with(kAttrCandidatePrefix) || sdp.starts_with(kRawCandidatePrefix))) {
     return RewriteCandidateLine(sdp, config, stats).value_or(std::string{});

@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_screen_viewport.h"
 
 #include <algorithm>
@@ -24,6 +25,7 @@ constexpr double kDprMin = 0.5;
 constexpr double kDprMax = 4.0;
 constexpr double kResizeObserverBoxStepPx = 0.5;
 constexpr double kEpsilon = 1e-6;
+constexpr std::size_t kMaxMediaQueryBytes = 65536U;
 
 struct PresetSpec {
   DisplayPresetId id;
@@ -203,6 +205,21 @@ std::string ToLowerAscii(std::string_view s) {
   return out;
 }
 
+bool HasBalancedParens(std::string_view s) noexcept {
+  int depth = 0;
+  for (char c : s) {
+    if (c == '(') {
+      ++depth;
+    } else if (c == ')') {
+      --depth;
+      if (depth < 0) {
+        return false;
+      }
+    }
+  }
+  return depth == 0;
+}
+
 std::vector<std::string_view> SplitTopLevel(std::string_view s, char delim) {
   std::vector<std::string_view> parts;
   int depth = 0;
@@ -211,7 +228,9 @@ std::vector<std::string_view> SplitTopLevel(std::string_view s, char delim) {
     if (s[i] == '(') {
       ++depth;
     } else if (s[i] == ')') {
-      --depth;
+      if (depth > 0) {
+        --depth;
+      }
     } else if (s[i] == delim && depth == 0) {
       parts.push_back(Trim(s.substr(start, i - start)));
       start = i + 1;
@@ -249,11 +268,15 @@ std::optional<double> ParseCssLengthPx(std::string_view raw) {
   }
   if (raw.size() > 3 && raw.ends_with("rem")) {
     auto v = ParseDouble(raw.substr(0, raw.size() - 3));
-    return v ? std::optional<double>(*v * 16.0) : std::nullopt;
+    if (!v) return std::nullopt;
+    const double scaled = *v * 16.0;
+    return std::isfinite(scaled) ? std::optional<double>(scaled) : std::nullopt;
   }
   if (raw.size() > 2 && raw.ends_with("em")) {
     auto v = ParseDouble(raw.substr(0, raw.size() - 2));
-    return v ? std::optional<double>(*v * 16.0) : std::nullopt;
+    if (!v) return std::nullopt;
+    const double scaled = *v * 16.0;
+    return std::isfinite(scaled) ? std::optional<double>(scaled) : std::nullopt;
   }
   return std::nullopt;
 }
@@ -264,18 +287,24 @@ std::optional<double> ParseResolutionDppx(std::string_view raw) {
     return std::nullopt;
   }
   if (raw.size() > 4 && raw.ends_with("dppx")) {
-    return ParseDouble(raw.substr(0, raw.size() - 4));
+    auto v = ParseDouble(raw.substr(0, raw.size() - 4));
+    return (v && *v >= 0.0) ? v : std::nullopt;
   }
   if (raw.size() > 4 && raw.ends_with("dpcm")) {
     auto v = ParseDouble(raw.substr(0, raw.size() - 4));
-    return v ? std::optional<double>(*v * 2.54 / 96.0) : std::nullopt;
+    if (!v || *v < 0.0) return std::nullopt;
+    const double dppx = *v * 2.54 / 96.0;
+    return std::isfinite(dppx) ? std::optional<double>(dppx) : std::nullopt;
   }
   if (raw.size() > 3 && raw.ends_with("dpi")) {
     auto v = ParseDouble(raw.substr(0, raw.size() - 3));
-    return v ? std::optional<double>(*v / 96.0) : std::nullopt;
+    if (!v || *v < 0.0) return std::nullopt;
+    const double dppx = *v / 96.0;
+    return std::isfinite(dppx) ? std::optional<double>(dppx) : std::nullopt;
   }
   if (raw.size() > 1 && raw.ends_with("x")) {
-    return ParseDouble(raw.substr(0, raw.size() - 1));
+    auto v = ParseDouble(raw.substr(0, raw.size() - 1));
+    return (v && *v >= 0.0) ? v : std::nullopt;
   }
   return std::nullopt;
 }
@@ -295,7 +324,11 @@ std::optional<double> ParseRatio(std::string_view raw) {
   if (!num || !den || *num <= 0.0 || *den <= 0.0) {
     return std::nullopt;
   }
-  return *num / *den;
+  const double ratio = *num / *den;
+  if (!std::isfinite(ratio) || ratio <= 0.0) {
+    return std::nullopt;
+  }
+  return ratio;
 }
 
 bool MatchesPointer(PointerType actual, std::string_view expected,
@@ -347,6 +380,9 @@ enum class RangeOp : std::uint8_t {
 };
 
 bool CompareRange(double actual, double target, RangeOp op) noexcept {
+  if (!std::isfinite(actual) || !std::isfinite(target)) {
+    return false;
+  }
   switch (op) {
     case RangeOp::kEqual:
       return std::fabs(actual - target) <= kEpsilon;
@@ -389,11 +425,17 @@ bool EvaluateFeature(const ScreenViewportMetrics& m, std::string_view expr,
     if (expr == "prefers-color-scheme") {
       return true;
     }
-    if (expr == "width" || expr == "device-width") {
+    if (expr == "width") {
       return m.inner_width > 0;
     }
-    if (expr == "height" || expr == "device-height") {
+    if (expr == "device-width") {
+      return m.width > 0;
+    }
+    if (expr == "height") {
       return m.inner_height > 0;
+    }
+    if (expr == "device-height") {
+      return m.height > 0;
     }
     valid = false;
     return false;
@@ -527,7 +569,7 @@ bool EvaluateFeature(const ScreenViewportMetrics& m, std::string_view expr,
   }
   if (base == "-webkit-device-pixel-ratio") {
     auto dpr = ParseDouble(value);
-    if (!dpr) {
+    if (!dpr || *dpr < 0.0) {
       valid = false;
       return false;
     }
@@ -535,7 +577,7 @@ bool EvaluateFeature(const ScreenViewportMetrics& m, std::string_view expr,
   }
   if (base == "aspect-ratio") {
     auto ratio = ParseRatio(value);
-    if (!ratio || m.inner_height <= 0) {
+    if (!ratio || m.inner_width <= 0 || m.inner_height <= 0) {
       valid = false;
       return false;
     }
@@ -545,7 +587,7 @@ bool EvaluateFeature(const ScreenViewportMetrics& m, std::string_view expr,
   }
   if (base == "device-aspect-ratio") {
     auto ratio = ParseRatio(value);
-    if (!ratio || m.height <= 0) {
+    if (!ratio || m.width <= 0 || m.height <= 0) {
       valid = false;
       return false;
     }
@@ -575,7 +617,9 @@ std::vector<std::string_view> SplitByAnd(std::string_view q) {
     if (q[i] == '(') {
       ++depth;
     } else if (q[i] == ')') {
-      --depth;
+      if (depth > 0) {
+        --depth;
+      }
     } else if (depth == 0 && i + 3 <= q.size() && q.substr(i, 3) == "and") {
       const bool left_ok =
           (i > 0) &&
@@ -599,7 +643,7 @@ std::vector<std::string_view> SplitByAnd(std::string_view q) {
 bool EvaluateSingleMediaQuery(const ScreenViewportMetrics& m,
                               std::string_view query, bool& valid) {
   query = Trim(query);
-  if (query.empty()) {
+  if (query.empty() || !HasBalancedParens(query)) {
     valid = false;
     return false;
   }
@@ -626,7 +670,7 @@ bool EvaluateSingleMediaQuery(const ScreenViewportMetrics& m,
       return false;
     }
 
-    if (clause.front() == '(' && clause.back() == ')') {
+    if (clause.size() >= 2U && clause.front() == '(' && clause.back() == ')') {
       const std::string_view inner = clause.substr(1, clause.size() - 2);
       if (!EvaluateFeature(m, inner, valid)) {
         all_match = false;
@@ -717,10 +761,16 @@ ScreenViewportMetrics SynthesizeScreenViewport(DisplayPresetId preset,
   m.color_depth = kRequiredColorDepth;
   m.pixel_depth = kRequiredPixelDepth;
 
-  const std::int32_t chrome_top =
-      std::max<std::int32_t>(0, options.chrome_top_height.value_or(spec.default_chrome_top));
-  const std::int32_t chrome_horiz = std::max<std::int32_t>(
-      0, options.chrome_horizontal_frame.value_or(spec.default_chrome_horizontal));
+  const std::int32_t max_chrome_top = std::max<std::int32_t>(0, m.avail_height - 1);
+  const std::int32_t max_chrome_horiz = std::max<std::int32_t>(0, m.avail_width - 1);
+  const std::int32_t chrome_top = std::clamp<std::int32_t>(
+      options.chrome_top_height.value_or(spec.default_chrome_top),
+      0,
+      max_chrome_top);
+  const std::int32_t chrome_horiz = std::clamp<std::int32_t>(
+      options.chrome_horizontal_frame.value_or(spec.default_chrome_horizontal),
+      0,
+      max_chrome_horiz);
 
   if (spec.is_mobile) {
     m.outer_width = m.avail_width;
@@ -728,8 +778,12 @@ ScreenViewportMetrics SynthesizeScreenViewport(DisplayPresetId preset,
     m.screen_x = m.avail_left;
     m.screen_y = m.avail_top;
   } else {
-    const std::int32_t min_outer_w = std::min(m.avail_width, kMinViewportWidth + chrome_horiz);
-    const std::int32_t min_outer_h = std::min(m.avail_height, kMinViewportHeight + chrome_top);
+    const std::int32_t min_outer_w = static_cast<std::int32_t>(std::min<std::int64_t>(
+        m.avail_width,
+        static_cast<std::int64_t>(kMinViewportWidth) + chrome_horiz));
+    const std::int32_t min_outer_h = static_cast<std::int32_t>(std::min<std::int64_t>(
+        m.avail_height,
+        static_cast<std::int64_t>(kMinViewportHeight) + chrome_top));
     m.outer_width = std::clamp(options.target_outer_width.value_or(m.avail_width),
                                min_outer_w, m.avail_width);
     m.outer_height = std::clamp(options.target_outer_height.value_or(m.avail_height),
@@ -768,7 +822,13 @@ ScreenViewportMetrics SynthesizeScreenViewport(DisplayPresetId preset,
 MediaQueryResult EvaluateMatchMedia(const ScreenViewportMetrics& metrics,
                                     std::string_view query) {
   MediaQueryResult result;
-  result.media = std::string(Trim(query));
+  const std::string_view trimmed = Trim(query);
+  if (trimmed.size() > kMaxMediaQueryBytes) {
+    result.valid = false;
+    result.matches = false;
+    return result;
+  }
+  result.media = std::string(trimmed);
   const std::string lower = ToLowerAscii(result.media);
   if (lower.empty()) {
     result.valid = true;
@@ -799,10 +859,12 @@ CoherenceReport VerifyScreenCoherence(const ScreenViewportMetrics& m) {
   if (m.width <= 0 || m.height <= 0) {
     AddViolation(report, "NON_POSITIVE_SCREEN", "Screen dimensions must be positive.");
   }
-  if (m.avail_width <= 0 || m.avail_width > m.width) {
+  if (m.avail_left < 0 || m.avail_width <= 0 ||
+      static_cast<std::int64_t>(m.avail_left) + m.avail_width > m.width) {
     AddViolation(report, "AVAIL_WIDTH_BOUNDS", "availWidth must satisfy 0 < availWidth <= width.");
   }
-  if (m.avail_height <= 0 || m.avail_height > m.height) {
+  if (m.avail_top < 0 || m.avail_height <= 0 ||
+      static_cast<std::int64_t>(m.avail_top) + m.avail_height > m.height) {
     AddViolation(report, "AVAIL_HEIGHT_BOUNDS", "availHeight must satisfy 0 < availHeight <= height.");
   }
   if (!m.is_mobile && m.avail_height >= m.height) {
@@ -820,6 +882,16 @@ CoherenceReport VerifyScreenCoherence(const ScreenViewportMetrics& m) {
   }
   if (m.inner_height <= 0 || m.inner_height > m.outer_height) {
     AddViolation(report, "INNER_HEIGHT_BOUNDS", "innerHeight must satisfy 0 < innerHeight <= outerHeight.");
+  }
+  if (!std::isfinite(m.visual_viewport_width) || m.visual_viewport_width <= 0.0 ||
+      !std::isfinite(m.visual_viewport_height) || m.visual_viewport_height <= 0.0 ||
+      !std::isfinite(m.visual_viewport_scale) || m.visual_viewport_scale <= 0.0) {
+    AddViolation(report, "VISUAL_VIEWPORT_BOUNDS",
+                 "visualViewport dimensions and scale must be finite and positive.");
+  }
+  if (m.physical_width <= 0 || m.physical_height <= 0) {
+    AddViolation(report, "PHYSICAL_DIMENSION_BOUNDS",
+                 "Physical screen dimensions must be positive.");
   }
   if (m.color_depth != kRequiredColorDepth || m.pixel_depth != kRequiredPixelDepth) {
     AddViolation(report, "COLOR_DEPTH_MISMATCH",

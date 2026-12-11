@@ -7,9 +7,11 @@ import FlutterMacOS
 class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
-    let initialFrame = self.frame
+    var initialFrame = self.frame
+    initialFrame.size = NSSize(width: 1440, height: 900)
     self.contentViewController = flutterViewController
     self.setFrame(initialFrame, display: true)
+    self.center()
 
     self.title = "Prism Browser Studio"
     self.appearance = NSAppearance(named: .darkAqua)
@@ -21,7 +23,7 @@ class MainFlutterWindow: NSWindow {
     )
     self.titlebarAppearsTransparent = true
     self.styleMask.insert(.fullSizeContentView)
-    self.minSize = NSSize(width: 960, height: 640)
+    self.minSize = NSSize(width: 1100, height: 720)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 

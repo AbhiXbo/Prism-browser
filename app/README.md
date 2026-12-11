@@ -1,6 +1,6 @@
 # Prism Studio (`app/`)
 
-Cross-platform Flutter Profile Manager (`prism_studio`, `v0.1.0-alpha.9`, `MIT OR Apache-2.0`) for **Prism Browser**. Built with **zero third-party Dart dependencies** (Dart SDK + Flutter SDK only) and **zero Python runtime dependency**, communicating directly with the native C++20 Control Plane daemon (`daemon/prismd`) and `engine/ffi/libprism_engine` (`dart:ffi`).
+Cross-platform Flutter Profile Manager (`prism_studio`, `v0.1.0-alpha.90`, `MIT OR Apache-2.0`) for **Prism Browser**. Built with **zero third-party Dart dependencies** (Dart SDK + Flutter SDK only) and **zero Python runtime dependency**, communicating directly with the native C++20 Control Plane daemon (`daemon/prismd`) and `engine/ffi/libprism_engine` (`dart:ffi`).
 
 ## Platform Targets
 

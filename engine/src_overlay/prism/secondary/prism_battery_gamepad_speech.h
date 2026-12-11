@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_FINGERPRINT_BATTERY_GAMEPAD_SPEECH_H_
 #define PRISM_FINGERPRINT_BATTERY_GAMEPAD_SPEECH_H_
 

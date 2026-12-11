@@ -2,12 +2,50 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # Prism Browser native anti-detect overlay (clean-room, MIT OR Apache-2.0).
-# The browser startup hook in toolkit/xre loads profile_loader at XRE_mainInit;
-# the remaining overlay modules are compiled by the engine/ffi target and are
-# wired into individual engine subsystems incrementally.
+# Compiles all 35 C++20 overlay modules into libxul; toolkit/xre invokes
+# profile_loader at XRE_mainInit while individual engine subsystems wire into
+# the remaining modules.
 
 FINAL_LIBRARY = "xul"
 
+LOCAL_INCLUDES += [
+    "..",
+]
+
 UNIFIED_SOURCES += [
+    "audio/prism_audio_farbler.cc",
+    "autofill_vault/prism_autofill_isolation.cc",
+    "canvas/prism_canvas_farbler.cc",
+    "clipboard/prism_clipboard_notifications.cc",
+    "cursor_biometrics/prism_cursor_biometrics.cc",
+    "fonts/prism_fonts_metrics.cc",
+    "geolocation/prism_geolocation_coords.cc",
+    "hardware_bus/prism_nfc_serial_midi_guard.cc",
+    "intl/prism_intl_collator_locale.cc",
+    "keyboard_css/prism_keyboard_css_color.cc",
+    "math/prism_math_float_precision.cc",
+    "media/prism_media_devices.cc",
+    "peripheral/prism_usb_hid_bluetooth.cc",
+    "plugins/prism_pdf_plugin_mime.cc",
     "profile_loader/prism_profile_loader.cc",
+    "rects/prism_client_rects.cc",
+    "screen/prism_screen_viewport.cc",
+    "secondary/prism_battery_gamepad_speech.cc",
+    "sensors/prism_sensor_permission_api.cc",
+    "socks5_media_caps/prism_socks5_rfc1929_media_caps.cc",
+    "speech/prism_speech_voices_synth.cc",
+    "storage/prism_storage_quota.cc",
+    "timezone/prism_timezone_icu.cc",
+    "timing/prism_performance_timing.cc",
+    "tls/prism_tls_ja4_profile.cc",
+    "ua/prism_ua_metadata.cc",
+    "wasm_simd/prism_wasm_simd_threads.cc",
+    "webauthn_fido2/prism_webauthn_fido2_guard.cc",
+    "webcodecs/prism_webcodecs_hardware.cc",
+    "webgl/prism_webgl_limits.cc",
+    "webgl2/prism_webgl2_shader_precision.cc",
+    "webgpu/prism_webgpu_adapter.cc",
+    "webgpu_wgsl/prism_webgpu_wgsl_limits.cc",
+    "webrtc/prism_webrtc_sdp.cc",
+    "webrtc_codec/prism_webrtc_codec_caps.cc",
 ]

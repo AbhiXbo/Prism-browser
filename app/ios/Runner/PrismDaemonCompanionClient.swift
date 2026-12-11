@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Prism Browser Contributors.
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser iOS Companion Client — prismd contract parity: v0.1.0-alpha.88
+// Prism Browser iOS Companion Client — prismd contract parity: v0.1.0-alpha.90
 
 import Foundation
 
@@ -3756,14 +3756,14 @@ private final class LoopbackRedirectBlocker: NSObject, URLSessionTaskDelegate, @
 /// Clean-room, zero-third-party-dependency `Foundation.URLSession` companion
 /// client for the native C++20 `prismd` daemon (`http://127.0.0.1:17777`).
 ///
-/// Contract parity: `v0.1.0-alpha.88` (loopback-only host validation via
+/// Contract parity: `v0.1.0-alpha.90` (loopback-only host validation via
 /// `isLoopbackHost` and `LoopbackRedirectBlocker`).
 ///
 /// Designed for the iOS Profile, Vault, and Encrypted Sync Companion role
 /// (explicitly respecting Apple's iOS WebKit restriction).
 public final class PrismDaemonCompanionClient: @unchecked Sendable {
   public static let defaultBaseURL = URL(string: "http://127.0.0.1:17777")!
-  public static let contractParityVersion = "v0.1.0-alpha.88"
+  public static let contractParityVersion = "v0.1.0-alpha.90"
   public static let clientUserAgent = "prism-ios-companion/0.1.0-alpha.35"
   public static let defaultMaxResponseBytes = 16 * 1024 * 1024
 

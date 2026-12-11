@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser v0.1.0-alpha.88 — Live C++20 `prismd` Control Plane Store (8 verified applyable engine patches, 35 C++20 overlay modules, 64 C-ABI symbols, 177 `prismd` components, 410 real-device captures)
+// Prism Browser v0.1.0-alpha.90 — Live C++20 `prismd` Control Plane Store (8 verified applyable engine patches, 35 C++20 overlay modules, 64 C-ABI symbols, 177 `prismd` components, 410 real-device captures)
 // Zero third-party Dart dependencies (Dart SDK + Flutter SDK only).
 
 import 'dart:async';
@@ -521,7 +521,7 @@ class PrismQueryFilter {
 }
 
 class PrismStore extends ChangeNotifier {
-  static const String storeVersion = 'v0.1.0-alpha.88';
+  static const String storeVersion = 'v0.1.0-alpha.90';
   static const String defaultBaseUrl = 'http://127.0.0.1:17777';
 
   PrismStore({

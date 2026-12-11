@@ -1,4 +1,4 @@
-# Prism Browser v0.1.0-alpha.88 - R8/ProGuard rules (Android release)
+# Prism Browser v0.1.0-alpha.90 - R8/ProGuard rules (Android release)
 #
 # The Flutter embedding and the Prism native bridge classes are resolved
 # reflectively by the Flutter engine / Android framework, so they must survive

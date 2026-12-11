@@ -1,17 +1,34 @@
 # Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 # Common GN build args for Prism Chromium M159 (Zero JS Injection, 35 C++20 Modules)
+# Inlined into out/<dir>/args.gn by engine/build/build_prism_chromium.py.
 
+# Deterministic release build & toolchain settings
 is_debug = false
 is_official_build = true
+chrome_pgo_phase = 0
+use_remoteexec = false
+enable_precompiled_headers = false
 symbol_level = 0
 blink_symbol_level = 0
+treat_warnings_as_errors = true
+
+# Clean-room branding, open media stack, and zero CDM/NaCl runtime
+is_chrome_branded = false
 enable_nacl = false
 proprietary_codecs = false
 ffmpeg_branding = "Chromium"
+enable_library_cdms = false
+
+# Privacy hardening: disable Google API keys, reporting, mDNS, Safe Browsing, and remoting
 google_api_key = ""
 google_default_client_id = ""
 google_default_client_secret = ""
 use_official_google_api_keys = false
-treat_warnings_as_errors = true
+enable_reporting = false
+enable_mdns = false
+safe_browsing_mode = 0
+enable_remoting = false
+
+# Prism Browser native C++20 overlay (declared in //prism/BUILD.gn)
 prism_enable_native_profile_loader = true
 prism_cpp20_module_count = 35

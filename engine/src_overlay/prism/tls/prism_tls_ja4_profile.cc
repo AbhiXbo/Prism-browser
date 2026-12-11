@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_tls_ja4_profile.h"
 
 #include <algorithm>
@@ -6,9 +7,9 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <vector>
 
 namespace prism::tls {
@@ -38,14 +39,14 @@ class SplitMix64 {
 
 [[nodiscard]] constexpr uint32_t RotateRight32(uint32_t value,
                                                unsigned int bits) noexcept {
-  return (value >> bits) | (value << (32u - bits));
+  return std::rotr(value, static_cast<int>(bits & 31u));
 }
 
 [[nodiscard]] constexpr bool IsPrime(uint32_t n) noexcept {
   if (n < 2u) {
     return false;
   }
-  for (uint32_t d = 2u; d * d <= n; ++d) {
+  for (uint32_t d = 2u; d <= n / d; ++d) {
     if (n % d == 0u) {
       return false;
     }
@@ -57,7 +58,9 @@ template <size_t N>
 [[nodiscard]] constexpr std::array<uint32_t, N> FirstNPrimes() noexcept {
   std::array<uint32_t, N> primes{};
   size_t found = 0u;
-  for (uint32_t candidate = 2u; found < N; ++candidate) {
+  for (uint32_t candidate = 2u;
+       found < N && candidate < std::numeric_limits<uint32_t>::max();
+       ++candidate) {
     if (IsPrime(candidate)) {
       primes[found++] = candidate;
     }
@@ -66,11 +69,17 @@ template <size_t N>
 }
 
 [[nodiscard]] constexpr uint32_t FractionalRoot32(double root) noexcept {
+  if (!(root > 0.0)) {
+    return 0u;
+  }
   const double frac = root - static_cast<double>(static_cast<uint64_t>(root));
   return static_cast<uint32_t>(frac * 4294967296.0);
 }
 
 [[nodiscard]] constexpr double ConstexprSqrt(double x) noexcept {
+  if (!(x > 0.0)) {
+    return 0.0;
+  }
   double g = x;
   for (int i = 0; i < 64; ++i) {
     g = 0.5 * (g + x / g);
@@ -79,6 +88,9 @@ template <size_t N>
 }
 
 [[nodiscard]] constexpr double ConstexprCbrt(double x) noexcept {
+  if (!(x > 0.0)) {
+    return 0.0;
+  }
   double g = x;
   for (int i = 0; i < 64; ++i) {
     g = (2.0 * g + x / (g * g)) / 3.0;
@@ -112,20 +124,34 @@ template <size_t N>
       BuildSha256RoundConstants();
   std::array<uint32_t, 8> state = BuildSha256InitialState();
 
+  if (data.data() == nullptr && !data.empty()) {
+    data = {};
+  }
+  constexpr size_t kMaxSafeBytes =
+      (std::numeric_limits<size_t>::max() - 128u) <
+              (std::numeric_limits<uint64_t>::max() / 8ULL)
+          ? (std::numeric_limits<size_t>::max() - 128u)
+          : static_cast<size_t>(std::numeric_limits<uint64_t>::max() / 8ULL);
+  if (data.size() > kMaxSafeBytes) {
+    return {};
+  }
+
   const uint64_t bit_len = static_cast<uint64_t>(data.size()) * 8ULL;
   const size_t rem = data.size() % 64u;
   const size_t pad_len = (rem < 56u) ? (56u - rem) : (120u - rem);
 
   std::vector<uint8_t> padded;
   padded.reserve(data.size() + pad_len + 8u);
-  padded.insert(padded.end(), data.begin(), data.end());
+  if (!data.empty()) {
+    padded.insert(padded.end(), data.begin(), data.end());
+  }
   padded.push_back(0x80u);
   padded.insert(padded.end(), pad_len - 1u, 0x00u);
   for (int shift = 56; shift >= 0; shift -= 8) {
     padded.push_back(static_cast<uint8_t>((bit_len >> shift) & 0xffu));
   }
 
-  for (size_t offset = 0; offset < padded.size(); offset += 64u) {
+  for (size_t offset = 0; offset + 64u <= padded.size(); offset += 64u) {
     std::array<uint32_t, 64> w{};
     for (size_t i = 0; i < 16u; ++i) {
       const size_t idx = offset + i * 4u;
@@ -214,7 +240,9 @@ template <size_t N>
   if (values.empty()) {
     return out;
   }
-  out.reserve(values.size() * 5u - 1u);
+  if (values.size() <= (std::numeric_limits<size_t>::max() / 5u)) {
+    out.reserve(values.size() * 5u - 1u);
+  }
   for (size_t i = 0; i < values.size(); ++i) {
     if (i > 0u) {
       out.push_back(',');
@@ -225,6 +253,9 @@ template <size_t N>
 }
 
 [[nodiscard]] std::string Sha256Prefix12(std::string_view input) {
+  if (input.empty() || input.data() == nullptr) {
+    return Sha256Hex({}).substr(0u, 12u);
+  }
   const std::span<const uint8_t> bytes(
       reinterpret_cast<const uint8_t*>(input.data()), input.size());
   return Sha256Hex(bytes).substr(0u, 12u);
@@ -806,8 +837,14 @@ constexpr void Fnv1aUpdateU64Le(std::uint64_t& hash, std::uint64_t value) noexce
 }
 
 inline constexpr std::size_t kMaxEchHostnameLength = 253u;
+inline constexpr std::size_t kMaxKeyShareCsvLength = 1024u;
+inline constexpr std::size_t kMaxKeyShareTokenLength = 32u;
+inline constexpr std::size_t kMaxQuicParamsCsvLength = 4096u;
 
 [[nodiscard]] constexpr bool HasAsciiControlByte(std::string_view value) noexcept {
+  if (value.data() == nullptr) {
+    return !value.empty();
+  }
   for (const char ch : value) {
     const auto c = static_cast<unsigned char>(ch);
     if (c < 0x20u || c == 0x7fu) {
@@ -910,15 +947,16 @@ bool IsAlpsProtocolAllowed(std::string_view alpn) noexcept {
 
 bool IsEchConfigCachePartitionValid(std::string_view profile_id,
                                     std::string_view hostname) noexcept {
-  if (profile_id.empty() || hostname.empty() ||
-      hostname.size() > kMaxEchHostnameLength) {
+  if (profile_id.empty() || profile_id.data() == nullptr ||
+      profile_id.size() > kMaxProfileIdLength || hostname.empty() ||
+      hostname.data() == nullptr || hostname.size() > kMaxEchHostnameLength) {
     return false;
   }
   return !HasAsciiControlByte(profile_id) && !HasAsciiControlByte(hostname);
 }
 
 bool VerifyTlsKeyShareGroupOrder(const std::string& groups_csv) {
-  if (groups_csv.empty()) {
+  if (groups_csv.empty() || groups_csv.size() > kMaxKeyShareCsvLength) {
     return false;
   }
 
@@ -942,7 +980,9 @@ bool VerifyTlsKeyShareGroupOrder(const std::string& groups_csv) {
       --tok_end;
     }
 
-    if (tok_start == tok_end) {
+    if (tok_start == tok_end ||
+        (tok_end - tok_start) > kMaxKeyShareTokenLength ||
+        parsed_groups.size() >= 4u) {
       return false;
     }
 
@@ -993,7 +1033,8 @@ bool VerifyTlsKeyShareGroupOrder(const std::string& groups_csv) {
 }
 
 bool ValidateQuicTransportParamsOrder(std::string_view params_csv) noexcept {
-  if (params_csv.empty()) {
+  if (params_csv.empty() || params_csv.data() == nullptr ||
+      params_csv.size() > kMaxQuicParamsCsvLength) {
     return false;
   }
 

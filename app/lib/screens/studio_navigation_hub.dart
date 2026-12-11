@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // app/lib/screens/studio_navigation_hub.dart
-// Prism Browser v0.1.0 — Unified Material 3 Studio Navigation Hub (C++20 prismd)
+// Prism Browser v0.1.0-alpha.90 — Unified Material 3 Studio Navigation Hub (C++20 prismd)
 // Zero third-party Dart dependencies (Flutter SDK & Dart core only).
 
 import 'dart:async';
@@ -96,7 +96,7 @@ class StudioNavigationHub extends StatefulWidget {
 }
 
 class _StudioNavigationHubState extends State<StudioNavigationHub> {
-  static const String _releaseVersion = 'v0.1.0';
+  static const String _releaseVersion = 'v0.1.0-alpha.90';
 
   late StudioWorkspace _current;
   late final PrismApiClient _apiClient;

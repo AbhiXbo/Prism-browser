@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// flutter_studio/test/prism_studio_widget_test.dart
-// Prism Browser v0.0.1-alpha-b06 — Widget Tests for PrismStudioApp & StudioNavigationHub
+// app/test/prism_studio_widget_test.dart
+// Prism Browser v0.1.0-alpha.90 — Widget Tests for PrismStudioApp, StudioNavigationHub,
+// Obsidian Dark/Light Theme, Command Palette, Live prismd Health Badge, and 12 Workspaces.
 // Zero third-party Dart dependencies (Flutter SDK & flutter_test only).
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:prism_studio/main.dart';
+import 'package:prism_studio/screens/studio_shell_screen.dart';
+import 'package:prism_studio/theme/prism_theme.dart';
+import 'package:prism_studio/widgets/command_palette_dialog.dart';
 
 Future<void> _sendCtrlDigit(
   WidgetTester tester,
@@ -52,8 +56,18 @@ void main() {
     'diagnostics_screen',
   ];
 
-  group('PrismStudioTheme', () {
-    test('builds Material 3 light and dark themes with expected brightness', () {
+  const List<String> expectedEnterpriseWorkspaces = <String>[
+    'Fleet & Reputation',
+    'Automation & Agents',
+    'Backups & Sync',
+    'Migrator & Pool',
+    'Policy & Mesh',
+    'Recorder & SSO',
+    'SIEM & CDP Shield',
+  ];
+
+  group('PrismStudioTheme — Obsidian Dark/Light Tokens', () {
+    test('builds Material 3 Obsidian dark and light themes with PrismColors tokens', () {
       final ThemeData lightTheme = PrismStudioTheme.build(Brightness.light);
       final ThemeData darkTheme = PrismStudioTheme.build(Brightness.dark);
 
@@ -62,12 +76,25 @@ void main() {
       expect(lightTheme.colorScheme.brightness, equals(Brightness.light));
       expect(darkTheme.useMaterial3, isTrue);
       expect(darkTheme.colorScheme.brightness, equals(Brightness.dark));
+
+      final PrismColors? lightColors = lightTheme.extension<PrismColors>();
+      final PrismColors? darkColors = darkTheme.extension<PrismColors>();
+      expect(lightColors, isNotNull);
+      expect(darkColors, isNotNull);
+      expect(darkColors!.canvas, equals(PrismColors.dark.canvas));
+      expect(darkColors.sidebar, equals(PrismColors.dark.sidebar));
+      expect(darkColors.card, equals(PrismColors.dark.card));
+      expect(darkColors.border, equals(PrismColors.dark.border));
+      expect(lightColors!.canvas, equals(PrismColors.light.canvas));
+      expect(lightColors.sidebar, equals(PrismColors.light.sidebar));
+      expect(lightColors.card, equals(PrismColors.light.card));
+      expect(lightColors.border, equals(PrismColors.light.border));
     });
   });
 
-  group('PrismStudioApp & StudioNavigationHub — Adaptive 5-Tab Navigation', () {
+  group('PrismStudioApp & StudioNavigationHub — Adaptive Shell & 12 Workspaces', () {
     testWidgets(
-      'desktop viewport (>= 840px) renders NavigationRail with 5 primary tabs and switches cleanly',
+      'desktop viewport (>= 840px) renders custom Studio Header Bar without AppBar, 5 primary tabs, and switches cleanly',
       (WidgetTester tester) async {
         _configureViewport(tester, const Size(1280, 800));
 
@@ -85,7 +112,9 @@ void main() {
         expect(find.byType(StudioNavigationHub), findsOneWidget);
         expect(find.byType(NavigationRail), findsOneWidget);
         expect(find.byType(NavigationBar), findsNothing);
+        // Custom Studio Header Bar replaces Material AppBar on desktop.
         expect(find.byType(AppBar), findsNothing);
+        expect(find.text(expectedAppBarTitles[0]), findsAtLeastNWidgets(1));
 
         final NavigationRail initialRail = tester.widget<NavigationRail>(
           find.byType(NavigationRail),
@@ -132,6 +161,7 @@ void main() {
           );
           expect(rail.selectedIndex, equals(i));
           expect(stack.index, equals(i));
+          expect(find.text(expectedAppBarTitles[i]), findsAtLeastNWidgets(1));
         }
 
         await tester.tap(
@@ -147,14 +177,43 @@ void main() {
           equals(0),
         );
         expect(
-          tester.widget<IndexedStack>(find.byKey(const ValueKey<String>('studio_tab_stack'))).index,
+          tester
+              .widget<IndexedStack>(
+                find.byKey(const ValueKey<String>('studio_tab_stack')),
+              )
+              .index,
           equals(0),
         );
       },
     );
 
     testWidgets(
-      'mobile viewport (< 840px) renders NavigationBar + AppBar with 5 primary tabs and updates titles',
+      'desktop Studio Header Bar exposes All 12 Workspaces sheet with all 7 enterprise workspaces reachable',
+      (WidgetTester tester) async {
+        _configureViewport(tester, const Size(1280, 800));
+
+        await tester.pumpWidget(const PrismStudioApp());
+        await tester.pump();
+
+        expect(find.byIcon(Icons.apps_rounded), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.apps_rounded));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Enterprise Workspaces'), findsOneWidget);
+        expect(
+          expectedShortLabels.length + expectedEnterpriseWorkspaces.length,
+          equals(12),
+        );
+
+        for (final String workspaceTitle in expectedEnterpriseWorkspaces) {
+          expect(find.text(workspaceTitle), findsOneWidget);
+        }
+      },
+    );
+
+    testWidgets(
+      'mobile viewport (< 840px) renders NavigationBar + AppBar with 5 primary tabs, updates titles, and exposes Enterprise Workspaces',
       (WidgetTester tester) async {
         _configureViewport(tester, const Size(420, 860));
 
@@ -164,6 +223,13 @@ void main() {
         expect(find.byType(NavigationBar), findsOneWidget);
         expect(find.byType(NavigationRail), findsNothing);
         expect(find.byType(AppBar), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byIcon(Icons.apps_rounded),
+          ),
+          findsOneWidget,
+        );
         expect(
           find.descendant(
             of: find.byType(AppBar),
@@ -251,9 +317,94 @@ void main() {
     );
   });
 
+  group('Command Palette Dialog & Live prismd Health Badge', () {
+    testWidgets(
+      'CommandPaletteDialog lists workspace tabs, filters queries, and selects target tab',
+      (WidgetTester tester) async {
+        _configureViewport(tester, const Size(1280, 800));
+        int? selectedTab;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: PrismStudioTheme.build(Brightness.dark),
+            home: Scaffold(
+              body: Builder(
+                builder: (BuildContext context) => Center(
+                  child: FilledButton(
+                    onPressed: () {
+                      CommandPaletteDialog.show(
+                        context,
+                        currentTabIndex: 0,
+                        onSelectTab: (int index) => selectedTab = index,
+                      );
+                    },
+                    child: const Text('Open Command Palette'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        await tester.tap(find.text('Open Command Palette'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.byType(CommandPaletteDialog), findsOneWidget);
+        expect(find.text('Prism Browser Command Palette'), findsOneWidget);
+        expect(find.text('Profiles — Browser Profiles'), findsOneWidget);
+        expect(find.text('Health — Diagnostics'), findsOneWidget);
+
+        await tester.enterText(find.byType(TextField), 'Vault');
+        await tester.pump();
+        expect(find.text('Vault — Security Vault & TOTP'), findsOneWidget);
+
+        await tester.tap(find.text('Vault — Security Vault & TOTP'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(selectedTab, equals(3));
+        expect(find.byType(CommandPaletteDialog), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'StudioShellScreen displays live prismd health badge and opens CommandPaletteDialog from search button',
+      (WidgetTester tester) async {
+        _configureViewport(tester, const Size(1280, 800));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: PrismStudioTheme.build(Brightness.dark),
+            home: const StudioShellScreen(),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(StudioShellScreen), findsOneWidget);
+        expect(find.byType(ActionChip), findsOneWidget);
+        expect(
+          find.byWidgetPredicate(
+            (Widget w) =>
+                w is Tooltip &&
+                (w.message?.contains('prismd') ?? false),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byIcon(Icons.search));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.byType(CommandPaletteDialog), findsOneWidget);
+      },
+    );
+  });
+
   group('PrismStudioApp — Theme Cycling', () {
     testWidgets(
-      'cycles ThemeMode through system -> dark -> light -> system via NavigationRail button',
+      'cycles ThemeMode through system -> dark -> light -> system on desktop',
       (WidgetTester tester) async {
         _configureViewport(tester, const Size(1280, 800));
 
@@ -264,70 +415,31 @@ void main() {
           tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
           equals(ThemeMode.system),
         );
-        expect(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.byIcon(Icons.brightness_auto_outlined),
-          ),
-          findsOneWidget,
-        );
+        expect(find.byIcon(Icons.brightness_auto_outlined), findsOneWidget);
 
-        await tester.tap(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.byIcon(Icons.brightness_auto_outlined),
-          ),
-        );
+        await tester.tap(find.byIcon(Icons.brightness_auto_outlined));
         await tester.pump();
         expect(
           tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
           equals(ThemeMode.dark),
         );
-        expect(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.byIcon(Icons.dark_mode_outlined),
-          ),
-          findsOneWidget,
-        );
+        expect(find.byIcon(Icons.dark_mode_outlined), findsOneWidget);
 
-        await tester.tap(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.byIcon(Icons.dark_mode_outlined),
-          ),
-        );
+        await tester.tap(find.byIcon(Icons.dark_mode_outlined));
         await tester.pump();
         expect(
           tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
           equals(ThemeMode.light),
         );
-        expect(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.byIcon(Icons.light_mode_outlined),
-          ),
-          findsOneWidget,
-        );
+        expect(find.byIcon(Icons.light_mode_outlined), findsOneWidget);
 
-        await tester.tap(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.byIcon(Icons.light_mode_outlined),
-          ),
-        );
+        await tester.tap(find.byIcon(Icons.light_mode_outlined));
         await tester.pump();
         expect(
           tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
           equals(ThemeMode.system),
         );
-        expect(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.byIcon(Icons.brightness_auto_outlined),
-          ),
-          findsOneWidget,
-        );
+        expect(find.byIcon(Icons.brightness_auto_outlined), findsOneWidget);
       },
     );
 
@@ -382,6 +494,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
+            theme: PrismStudioTheme.build(Brightness.light),
             home: StudioNavigationHub(
               themeMode: ThemeMode.light,
               initialIndex: 3,
@@ -397,16 +510,15 @@ void main() {
           equals(3),
         );
         expect(
-          tester.widget<IndexedStack>(find.byKey(const ValueKey<String>('studio_tab_stack'))).index,
+          tester
+              .widget<IndexedStack>(
+                find.byKey(const ValueKey<String>('studio_tab_stack')),
+              )
+              .index,
           equals(3),
         );
 
-        await tester.tap(
-          find.descendant(
-            of: find.byType(NavigationRail),
-            matching: find.byIcon(Icons.light_mode_outlined),
-          ),
-        );
+        await tester.tap(find.byIcon(Icons.light_mode_outlined));
         await tester.pump();
         expect(cycleCount, equals(1));
       },

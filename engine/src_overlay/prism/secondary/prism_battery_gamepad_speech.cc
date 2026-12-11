@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_battery_gamepad_speech.h"
 
 #include <algorithm>
@@ -5,6 +6,7 @@
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <numbers>
 #include <sstream>
 #include <utility>
@@ -15,6 +17,8 @@ namespace {
 constexpr uint64_t kBatteryDomainSalt = 0x9E3779B97F4A7C15ULL;
 constexpr double kMobileBatteryFloor = 0.05;
 constexpr double kDischargeTimeQuantumSec = 60.0;
+constexpr double kMaxElapsedSeconds = 1.0e9;
+constexpr std::size_t kMaxLocaleTagLength = 256U;
 
 class SplitMix64 {
  public:
@@ -40,6 +44,7 @@ class SplitMix64 {
 };
 
 std::string EscapeJsString(std::string_view input) {
+  static constexpr char kHex[] = "0123456789abcdef";
   std::string out;
   out.reserve(input.size() + 4);
   for (unsigned char ch : input) {
@@ -60,11 +65,10 @@ std::string EscapeJsString(std::string_view input) {
         out += "\\t";
         break;
       default:
-        if (ch < 0x20) {
-          std::ostringstream hex;
-          hex << "\\u" << std::hex << std::setw(4) << std::setfill('0')
-              << static_cast<int>(ch);
-          out += hex.str();
+        if (ch < 0x20U) {
+          out += "\\u00";
+          out.push_back(kHex[(ch >> 4U) & 0x0FU]);
+          out.push_back(kHex[ch & 0x0FU]);
         } else {
           out.push_back(static_cast<char>(ch));
         }
@@ -82,6 +86,7 @@ std::string FormatJsDouble(double value) {
     return "NaN";
   }
   std::ostringstream oss;
+  oss.imbue(std::locale::classic());
   oss << std::setprecision(6) << value;
   return oss.str();
 }
@@ -151,10 +156,16 @@ ProfileConfig ProfileConfig::MakeCoherent(uint64_t seed,
 
 std::string BatteryStatus::ToJsObjectLiteral() const {
   std::ostringstream oss;
+  oss.imbue(std::locale::classic());
   oss << "{charging:" << (charging ? "true" : "false")
       << ",chargingTime:" << FormatJsDouble(charging_time)
-      << ",dischargingTime:" << FormatJsDouble(discharging_time)
-      << ",level:" << std::fixed << std::setprecision(2) << level << "}";
+      << ",dischargingTime:" << FormatJsDouble(discharging_time) << ",level:";
+  if (std::isfinite(level)) {
+    oss << std::fixed << std::setprecision(2) << level;
+  } else {
+    oss << FormatJsDouble(level);
+  }
+  oss << "}";
   return oss.str();
 }
 
@@ -184,7 +195,8 @@ BatterySpoofer::BatterySpoofer(uint64_t profile_seed,
 BatteryStatus BatterySpoofer::EvaluateAt(double elapsed_seconds) const {
   constexpr double kInf = std::numeric_limits<double>::infinity();
 
-  if (form_factor_ == DeviceFormFactor::kDesktop) {
+  if (form_factor_ == DeviceFormFactor::kDesktop ||
+      !(ripple_omega_ > 0.0) || !(base_drain_per_sec_ > 0.0)) {
     return BatteryStatus{
         .charging = true,
         .charging_time = 0.0,
@@ -194,25 +206,33 @@ BatteryStatus BatterySpoofer::EvaluateAt(double elapsed_seconds) const {
   }
 
   const double t = (std::isfinite(elapsed_seconds) && elapsed_seconds > 0.0)
-                       ? elapsed_seconds
+                       ? std::min(elapsed_seconds, kMaxElapsedSeconds)
                        : 0.0;
+  const double angle = ripple_omega_ * t + ripple_phase_;
   const double ripple_integral =
       (ripple_amplitude_ / ripple_omega_) *
-      (std::sin(ripple_omega_ * t + ripple_phase_) - std::sin(ripple_phase_));
+      (std::sin(angle) - std::sin(ripple_phase_));
   const double drained = base_drain_per_sec_ * (t + ripple_integral);
 
-  const double raw_level =
-      std::clamp(initial_level_ - drained, kMobileBatteryFloor, 1.0);
+  const double candidate_level = initial_level_ - drained;
+  const double raw_level = std::isfinite(candidate_level)
+                               ? std::clamp(candidate_level,
+                                            kMobileBatteryFloor, 1.0)
+                               : kMobileBatteryFloor;
   const double quantized_level = std::round(raw_level * 100.0) / 100.0;
 
-  const double instantaneous_drain =
-      base_drain_per_sec_ *
-      (1.0 + ripple_amplitude_ * std::cos(ripple_omega_ * t + ripple_phase_));
+  double instantaneous_drain =
+      base_drain_per_sec_ * (1.0 + ripple_amplitude_ * std::cos(angle));
+  if (!std::isfinite(instantaneous_drain) || instantaneous_drain <= 0.0) {
+    instantaneous_drain = base_drain_per_sec_;
+  }
   const double raw_remaining_sec = quantized_level / instantaneous_drain;
   const double quantized_remaining_sec =
-      std::max(kDischargeTimeQuantumSec,
-               std::round(raw_remaining_sec / kDischargeTimeQuantumSec) *
-                   kDischargeTimeQuantumSec);
+      std::isfinite(raw_remaining_sec)
+          ? std::max(kDischargeTimeQuantumSec,
+                     std::round(raw_remaining_sec / kDischargeTimeQuantumSec) *
+                         kDischargeTimeQuantumSec)
+          : kDischargeTimeQuantumSec;
 
   return BatteryStatus{
       .charging = false,
@@ -233,7 +253,7 @@ GamepadSpoofer::GamepadSpoofer(GamepadSpoofPolicy policy) : policy_(policy) {}
 GamepadSlotArray GamepadSpoofer::GetGamepads(
     const GamepadSlotArray* host_gamepads) const {
   GamepadSlotArray empty{};
-  if (policy_ == GamepadSpoofPolicy::kEmptyFourSlots ||
+  if (policy_ != GamepadSpoofPolicy::kPassthrough ||
       host_gamepads == nullptr) {
     return empty;
   }
@@ -241,7 +261,7 @@ GamepadSlotArray GamepadSpoofer::GetGamepads(
 }
 
 bool GamepadSpoofer::ShouldSuppressConnectionEvents() const noexcept {
-  return policy_ == GamepadSpoofPolicy::kEmptyFourSlots;
+  return policy_ != GamepadSpoofPolicy::kPassthrough;
 }
 
 std::size_t GamepadSpoofer::ConnectedCount(
@@ -257,6 +277,7 @@ std::size_t GamepadSpoofer::ConnectedCount(
 
 std::string GamepadSpoofer::ToJsArrayLiteral(const GamepadSlotArray& slots) {
   std::ostringstream oss;
+  oss.imbue(std::locale::classic());
   oss << '[';
   for (std::size_t i = 0; i < slots.size(); ++i) {
     if (i > 0) {
@@ -292,7 +313,7 @@ std::string GamepadSpoofer::ToJsArrayLiteral(const GamepadSlotArray& slots) {
 
 std::string SpeechSynthesisSpoofer::NormalizeLocaleTag(
     std::string_view locale) {
-  if (locale.empty()) {
+  if (locale.empty() || locale.size() > kMaxLocaleTagLength) {
     return "en-US";
   }
 
@@ -499,6 +520,7 @@ SpeechSynthesisSpoofer::SpeechSynthesisSpoofer(OperatingSystem os,
 
 std::string SpeechSynthesisSpoofer::ToJsArrayLiteral() const {
   std::ostringstream oss;
+  oss.imbue(std::locale::classic());
   oss << '[';
   for (std::size_t i = 0; i < voices_.size(); ++i) {
     if (i > 0) {

@@ -1,10 +1,11 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_speech_voices_synth.h"
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -58,12 +59,17 @@ class SplitMix64 {
   return seed ^ (plat * 0xD6E8FEB86659FD93ULL) ^ domain_tag;
 }
 
-[[nodiscard]] char AsciiToLower(char c) noexcept {
-  return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+[[nodiscard]] constexpr bool IsAsciiSpace(char c) noexcept {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' ||
+         c == '\v';
 }
 
-[[nodiscard]] char AsciiToUpper(char c) noexcept {
-  return static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+[[nodiscard]] constexpr char AsciiToLower(char c) noexcept {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+[[nodiscard]] constexpr char AsciiToUpper(char c) noexcept {
+  return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
 }
 
 [[nodiscard]] std::string ToLowerCopy(std::string_view s) {
@@ -209,10 +215,10 @@ constexpr std::array<StaticVoiceTemplate, 10> kIosVoices = {{
 
 ParsedLocale ParseAndNormalizeLocale(std::string_view raw_locale) {
   ParsedLocale parsed;
-  while (!raw_locale.empty() && std::isspace(static_cast<unsigned char>(raw_locale.front()))) {
+  while (!raw_locale.empty() && IsAsciiSpace(raw_locale.front())) {
     raw_locale.remove_prefix(1);
   }
-  while (!raw_locale.empty() && std::isspace(static_cast<unsigned char>(raw_locale.back()))) {
+  while (!raw_locale.empty() && IsAsciiSpace(raw_locale.back())) {
     raw_locale.remove_suffix(1);
   }
   if (raw_locale.empty()) return parsed;
@@ -249,7 +255,9 @@ std::string NormalizeLocaleTag(std::string_view raw_locale) {
 }
 
 bool LocaleExactMatch(std::string_view lhs, std::string_view rhs) {
-  return NormalizeLocaleTag(lhs) == NormalizeLocaleTag(rhs);
+  const std::string n1 = NormalizeLocaleTag(lhs);
+  const std::string n2 = NormalizeLocaleTag(rhs);
+  return !n1.empty() && n1 == n2;
 }
 
 bool LocaleLanguageMatch(std::string_view lhs, std::string_view rhs) {
@@ -298,7 +306,7 @@ void ApplyDefaultVoiceSelection(
     const std::vector<std::string>& accepted_locales) {
   for (auto& v : voices) v.is_default = false;
   if (const auto idx = SelectDefaultVoiceIndex(voices, primary_locale, accepted_locales);
-      idx.has_value()) {
+      idx.has_value() && *idx < voices.size()) {
     voices[*idx].is_default = true;
   }
 }
@@ -397,7 +405,10 @@ void SpeechVoicesSynthesizer::RebuildCatalog() {
 void SpeechVoicesSynthesizer::BeginAsyncLoad(std::uint64_t now_ms) {
   if (state_ != ReadinessState::kUninitialized) return;
   state_ = ReadinessState::kLoading;
-  ready_at_ms_ = now_ms + ready_delay_ms_;
+  constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+  ready_at_ms_ = (ready_delay_ms_ > kMaxU64 - now_ms)
+                     ? kMaxU64
+                     : (now_ms + ready_delay_ms_);
 }
 
 bool SpeechVoicesSynthesizer::AdvanceClock(std::uint64_t now_ms) {
@@ -488,7 +499,9 @@ void SpeechVoicesSynthesizer::TransitionToReadyAndNotify() {
 
 void SpeechVoicesSynthesizer::DispatchVoicesChanged() {
   ++voices_changed_dispatch_count_;
-  if (on_voices_changed_) on_voices_changed_();
+  if (const auto on_changed = on_voices_changed_; on_changed) {
+    on_changed();
+  }
   const auto snapshot = listeners_;
   for (const auto& entry : snapshot) {
     if (entry.callback) entry.callback();

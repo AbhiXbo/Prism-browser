@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_canvas_farbler.h"
 
 #include <algorithm>
@@ -54,6 +55,7 @@ constexpr std::array<std::uint8_t, 8> ToLeBytes64(std::uint64_t v) noexcept {
 }
 
 constexpr std::uint64_t Fnv1aUpdateString(std::uint64_t hash, std::string_view text) noexcept {
+  if (text.data() == nullptr || text.empty()) return hash;
   for (const char ch : text) {
     hash ^= static_cast<std::uint64_t>(static_cast<std::uint8_t>(ch));
     hash *= CanvasFarbler::kFnv1aPrime;
@@ -91,11 +93,12 @@ std::string BufferDigest::ToHex() const {
 }
 
 FarbleKey CanvasFarbler::DeriveKey(std::uint64_t profile_seed, std::string_view origin, std::uint32_t width, std::uint32_t height) noexcept {
+  const std::string_view safe_origin = origin.data() == nullptr ? std::string_view{} : origin;
   std::uint64_t h = kFnv1aOffsetBasis;
   h = Fnv1aUpdateString(h, kKeyDomainTag);
   h = Fnv1aUpdate(h, ToLeBytes64(profile_seed));
-  h = Fnv1aUpdate(h, ToLeBytes64(static_cast<std::uint64_t>(origin.size())));
-  h = Fnv1aUpdateString(h, origin);
+  h = Fnv1aUpdate(h, ToLeBytes64(static_cast<std::uint64_t>(safe_origin.size())));
+  h = Fnv1aUpdateString(h, safe_origin);
   h = Fnv1aUpdate(h, ToLeBytes32(width));
   h = Fnv1aUpdate(h, ToLeBytes32(height));
   const std::uint64_t k0 = SplitMix64(h ^ profile_seed);
@@ -112,7 +115,7 @@ FarbleStats CanvasFarbler::FarbleInPlace(MutablePixelBufferView buffer, const Fa
   FarbleStats stats{};
   if (!buffer.IsValid()) return stats;
   const std::size_t stride = buffer.EffectiveStride();
-  const std::uint64_t period = static_cast<std::uint64_t>(config_.sample_period);
+  const std::uint64_t period = config_.sample_period == 0u ? 1ULL : static_cast<std::uint64_t>(config_.sample_period);
   stats.total_pixels = static_cast<std::uint64_t>(buffer.width) * static_cast<std::uint64_t>(buffer.height);
 
   for (std::uint32_t y = 0; y < buffer.height; ++y) {
@@ -223,6 +226,9 @@ CrossOriginReport CanvasFarbler::VerifyCrossOriginUnlinkability(PixelBufferView 
 
 bool VerifyCanvasColorSpaceCoherence(const std::string& os_family,
                                      const std::string& color_space) {
+  if (os_family.empty() || color_space.empty()) {
+    return false;
+  }
   const bool is_display_p3_os =
       AsciiEqualsIgnoreCase(os_family, "macos") ||
       AsciiEqualsIgnoreCase(os_family, "windows") ||
@@ -294,7 +300,10 @@ double ClampTextMetricsSubpixelPx(double raw_px) noexcept {
   constexpr double kMaxAbsPx = 65536.0;
   const double clamped = std::clamp(raw_px, -kMaxAbsPx, kMaxAbsPx);
   const double quantized = std::round(clamped * 4.0) * 0.25;
-  return quantized == 0.0 ? 0.0 : quantized;
+  if (!std::isfinite(quantized) || quantized == 0.0) {
+    return 0.0;
+  }
+  return std::clamp(quantized, -kMaxAbsPx, kMaxAbsPx);
 }
 
 double ClampShadowBlurRadiusPx(double raw_radius_px) noexcept {
@@ -304,7 +313,10 @@ double ClampShadowBlurRadiusPx(double raw_radius_px) noexcept {
   constexpr double kMaxShadowBlurRadiusPx = 64.0;
   const double clamped = std::min(raw_radius_px, kMaxShadowBlurRadiusPx);
   const double quantized = std::floor(clamped * 2.0) * 0.5;
-  return quantized == 0.0 ? 0.0 : quantized;
+  if (!std::isfinite(quantized) || quantized <= 0.0) {
+    return 0.0;
+  }
+  return std::clamp(quantized, 0.0, kMaxShadowBlurRadiusPx);
 }
 
 }  // namespace prism::canvas

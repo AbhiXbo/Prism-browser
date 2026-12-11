@@ -131,8 +131,8 @@ class TestPrismdSystemManifestAndProxyAudit(unittest.TestCase):
 
                     self.assertEqual(
                         manifest.get("version"),
-                        "0.1.0-alpha.88",
-                        f"Expected version == '0.1.0-alpha.88': {manifest}",
+                        "0.1.0-alpha.90",
+                        f"Expected version == '0.1.0-alpha.90': {manifest}",
                     )
                     self.assertEqual(
                         manifest.get("architecture"),

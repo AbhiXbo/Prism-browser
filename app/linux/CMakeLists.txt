@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Prism Browser Contributors.
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Prism Browser Studio v0.1.0-alpha.88 — Linux Desktop Runner CMake Configuration
+# Prism Browser Studio v0.1.0-alpha.90 — Linux Desktop Runner CMake Configuration
 #
 # Native C-ABI engine shared library (`libprism_engine.so`) is bundled into
 # `${INSTALL_BUNDLE_LIB_DIR}` (`bundle/lib/`) and resolved at runtime via a
@@ -11,7 +11,7 @@ project(prism_studio VERSION 0.1.0 LANGUAGES CXX)
 
 set(BINARY_NAME "prism_studio")
 set(APPLICATION_ID "org.prismbrowser.studio")
-set(PRISM_RELEASE_VERSION "v0.1.0-alpha.88")
+set(PRISM_RELEASE_VERSION "v0.1.0-alpha.90")
 
 cmake_policy(SET CMP0063 NEW)
 

@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_WEBRTC_CODEC_PRISM_WEBRTC_CODEC_CAPS_H_
 #define PRISM_WEBRTC_CODEC_PRISM_WEBRTC_CODEC_CAPS_H_
 

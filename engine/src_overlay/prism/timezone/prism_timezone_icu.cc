@@ -1,10 +1,12 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_timezone_icu.h"
 
 #include <array>
-#include <cstdlib>
 
 namespace prism::timezone {
 namespace {
+
+constexpr std::size_t kMaxTimezoneIdLength = 128;
 
 struct AliasEntry {
   std::string_view alias;
@@ -85,6 +87,9 @@ std::span<const TimezoneEntry> GetBuiltinTimezones() noexcept {
 }
 
 std::string_view CanonicalizeTimezoneId(std::string_view tz_id) noexcept {
+  if (tz_id.empty() || tz_id.size() > kMaxTimezoneIdLength) {
+    return {};
+  }
   if (const auto* entry = FindCanonicalEntry(tz_id); entry != nullptr) {
     return entry->iana_id;
   }
@@ -158,9 +163,13 @@ std::optional<std::string> FormatUtcOffsetIso8601(std::string_view tz,
   }
   const int32_t offset = *utc_offset;
   const char sign = (offset < 0) ? '-' : '+';
-  const int32_t abs_min = std::abs(offset);
-  const int32_t hours = abs_min / 60;
-  const int32_t mins = abs_min % 60;
+  const int64_t abs_min =
+      (offset < 0) ? -static_cast<int64_t>(offset) : static_cast<int64_t>(offset);
+  if (abs_min > 23 * 60 + 59) {
+    return std::nullopt;
+  }
+  const int32_t hours = static_cast<int32_t>(abs_min / 60);
+  const int32_t mins = static_cast<int32_t>(abs_min % 60);
 
   std::string out(6, '0');
   out[0] = sign;

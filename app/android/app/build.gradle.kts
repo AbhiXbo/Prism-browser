@@ -35,11 +35,11 @@ android {
         applicationId = "org.prismbrowser.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 88
-        versionName = "0.1.0-alpha.88"
+        versionCode = 90
+        versionName = "0.1.0-alpha.90"
         multiDexEnabled = true
 
-        buildConfigField("String", "PRISM_RELEASE_VERSION", "\"0.1.0-alpha.88\"")
+        buildConfigField("String", "PRISM_RELEASE_VERSION", "\"0.1.0-alpha.90\"")
         buildConfigField("String", "PRISM_METHOD_CHANNEL", "\"org.prismbrowser.studio/native\"")
     }
 

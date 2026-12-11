@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 """Prism Browser v0.0.1-alpha-b01 — Unified 35-Module C++20 Overlay Patcher (Chromium M144–M159)."""
 
 from __future__ import annotations

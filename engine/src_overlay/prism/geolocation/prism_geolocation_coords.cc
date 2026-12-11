@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_geolocation_coords.h"
 
 #include <algorithm>
@@ -63,14 +64,16 @@ struct OffsetMeters {
     std::uint64_t seed,
     double sigma_meters,
     double max_radius_meters) noexcept {
-  if (sigma_meters <= 0.0 || max_radius_meters <= 0.0) {
+  if (!std::isfinite(sigma_meters) || !std::isfinite(max_radius_meters) ||
+      sigma_meters <= 0.0 || max_radius_meters <= 0.0) {
     return {};
   }
 
   const double u1 = UniformOpenClosed01(SplitMix64(seed));
   const double u2 = UniformOpenClosed01(SplitMix64(seed + 1ULL));
 
-  const double r_raw = sigma_meters * std::sqrt(-2.0 * std::log(u1));
+  const double neg_two_log_u1 = std::max(0.0, -2.0 * std::log(u1));
+  const double r_raw = sigma_meters * std::sqrt(neg_two_log_u1);
   const double r = std::min(r_raw, max_radius_meters);
   const double theta = 2.0 * std::numbers::pi * u2;
 
@@ -81,12 +84,20 @@ struct OffsetMeters {
 }
 
 [[nodiscard]] double SmoothStep(double t) noexcept {
+  if (!std::isfinite(t)) {
+    return 0.0;
+  }
   const double c = std::clamp(t, 0.0, 1.0);
   return c * c * (3.0 - 2.0 * c);
 }
 
 [[nodiscard]] std::uint64_t QuantizeCoordForSeed(double deg) noexcept {
-  const auto scaled = static_cast<std::int64_t>(std::llround(deg * 100'000.0));
+  if (!std::isfinite(deg)) {
+    return 0ULL;
+  }
+  const double bounded = std::clamp(deg, -180.0, 180.0);
+  const auto scaled =
+      static_cast<std::int64_t>(std::llround(bounded * 100'000.0));
   return static_cast<std::uint64_t>(scaled);
 }
 
@@ -95,21 +106,30 @@ void ApplyMetersOffset(double base_lat,
                        OffsetMeters offset,
                        double& out_lat,
                        double& out_lon) noexcept {
-  const double dlat_deg = (offset.north / kEarthRadiusMeters) * kRadToDeg;
-  const double new_lat = ClampLatitude(base_lat + dlat_deg);
+  const double safe_base_lat = ClampLatitude(base_lat);
+  const double safe_base_lon = NormalizeLongitude(base_lon);
+  const double safe_north = std::isfinite(offset.north) ? offset.north : 0.0;
+  const double safe_east = std::isfinite(offset.east) ? offset.east : 0.0;
+
+  const double dlat_deg = (safe_north / kEarthRadiusMeters) * kRadToDeg;
+  const double new_lat = ClampLatitude(safe_base_lat + dlat_deg);
 
   const double cos_lat =
       std::max(std::cos(new_lat * kDegToRad), kMinCosLatitude);
   const double dlon_deg =
-      (offset.east / (kEarthRadiusMeters * cos_lat)) * kRadToDeg;
-  const double new_lon = NormalizeLongitude(base_lon + dlon_deg);
+      (safe_east / (kEarthRadiusMeters * cos_lat)) * kRadToDeg;
+  const double new_lon = NormalizeLongitude(safe_base_lon + dlon_deg);
 
   out_lat = new_lat;
   out_lon = new_lon;
 }
 
 [[nodiscard]] double RoundToTenths(double value) noexcept {
-  return std::round(value * 10.0) / 10.0;
+  if (!std::isfinite(value)) {
+    return 0.0;
+  }
+  const double rounded = std::round(value * 10.0) / 10.0;
+  return rounded == 0.0 ? 0.0 : rounded;
 }
 
 [[nodiscard]] double DefaultAccuracyForDevice(DeviceClass device_class) noexcept {
@@ -135,7 +155,8 @@ double ClampLatitude(double latitude) noexcept {
   if (std::isinf(latitude)) {
     return std::signbit(latitude) ? -90.0 : 90.0;
   }
-  return std::clamp(latitude, -90.0, 90.0);
+  const double clamped = std::clamp(latitude, -90.0, 90.0);
+  return clamped == 0.0 ? 0.0 : clamped;
 }
 
 double NormalizeLongitude(double longitude) noexcept {
@@ -146,10 +167,13 @@ double NormalizeLongitude(double longitude) noexcept {
     return longitude == 0.0 ? 0.0 : longitude;
   }
   double wrapped = std::fmod(longitude + 180.0, 360.0);
+  if (!std::isfinite(wrapped)) {
+    return 0.0;
+  }
   if (wrapped < 0.0) {
     wrapped += 360.0;
   }
-  wrapped -= 180.0;
+  wrapped = std::clamp(wrapped - 180.0, -180.0, 180.0);
   if (wrapped == -180.0 && longitude > 0.0) {
     return 180.0;
   }
@@ -319,7 +343,8 @@ GeolocationPosition GeolocationSynthesizer::Synthesize(
                             kMaxAccuracyMeters);
 
   if (final_alt.has_value()) {
-    pos.altitude = RoundToTenths(*final_alt);
+    pos.altitude = std::clamp(RoundToTenths(*final_alt), kMinAltitudeMeters,
+                              kMaxAltitudeMeters);
     pos.altitudeAccuracy =
         std::clamp(RoundToTenths(final_alt_acc), kMinAltitudeAccuracyMeters,
                    kMaxAltitudeAccuracyMeters);

@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_client_rects.h"
 
 #include <algorithm>
@@ -65,10 +66,17 @@ inline constexpr double kHalfDeltaScale = 0.499999;
     dh = std::clamp(u_height * half_bound, min_dh, half_bound);
   }
 
-  return DomRect::FromXYWH(NormalizeZero(base_left + dx),
-                           NormalizeZero(base_top + dy),
-                           NormalizeZero(base_width + dw),
-                           NormalizeZero(base_height + dh));
+  const double next_left = NormalizeZero(base_left + dx);
+  const double next_top = NormalizeZero(base_top + dy);
+  const double next_width = NormalizeZero(std::max(0.0, base_width + dw));
+  const double next_height = NormalizeZero(std::max(0.0, base_height + dh));
+
+  const DomRect candidate =
+      DomRect::FromXYWH(next_left, next_top, next_width, next_height);
+  if (!IsFiniteRect(candidate)) {
+    return DomRect::FromXYWH(base_left, base_top, base_width, base_height);
+  }
+  return candidate;
 }
 
 void SetFailure(std::string* out, std::string_view msg) {
@@ -94,21 +102,23 @@ uint64_t DeriveFarbleSeed(const FarbleKey& key, uint64_t domain_tag) noexcept {
   const std::size_t len = key.origin.size();
   std::size_t offset = 0;
 
-  while (offset + sizeof(uint64_t) <= len) {
-    uint64_t chunk = 0;
-    std::memcpy(&chunk, data + offset, sizeof(uint64_t));
-    state = SplitMix64::Mix64(state ^ chunk);
-    offset += sizeof(uint64_t);
-  }
-
-  if (offset < len) {
-    uint64_t tail = 0;
-    for (std::size_t i = 0; offset + i < len; ++i) {
-      tail |= static_cast<uint64_t>(
-                  static_cast<unsigned char>(data[offset + i]))
-              << (8U * i);
+  if (data != nullptr && len > 0U) {
+    while (offset + sizeof(uint64_t) <= len) {
+      uint64_t chunk = 0;
+      std::memcpy(&chunk, data + offset, sizeof(uint64_t));
+      state = SplitMix64::Mix64(state ^ chunk);
+      offset += sizeof(uint64_t);
     }
-    state = SplitMix64::Mix64(state ^ tail);
+
+    if (offset < len) {
+      uint64_t tail = 0;
+      for (std::size_t i = 0; offset + i < len; ++i) {
+        tail |= static_cast<uint64_t>(
+                    static_cast<unsigned char>(data[offset + i]))
+                << (8U * i);
+      }
+      state = SplitMix64::Mix64(state ^ tail);
+    }
   }
 
   state = SplitMix64::Mix64(state ^ static_cast<uint64_t>(len));

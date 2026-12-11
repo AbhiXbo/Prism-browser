@@ -20,7 +20,6 @@ daemon/prismd.exe
 daemon/prism_engine.dll
 build/
 dist/
-
 # Compiled C++20 test binaries
 daemon/tests/test_*
 !daemon/tests/test_*.cc

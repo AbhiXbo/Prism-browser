@@ -17,6 +17,8 @@ namespace {
 #endif
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+constexpr int kMinWindowWidth = 1100;
+constexpr int kMinWindowHeight = 720;
 
 /// Registry key for app theme preference.
 ///
@@ -197,6 +199,21 @@ Win32Window::MessageHandler(HWND hwnd,
 
       return 0;
     }
+
+    case WM_GETMINMAXINFO: {
+      auto* min_max_info = reinterpret_cast<MINMAXINFO*>(lparam);
+      if (min_max_info != nullptr) {
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+        double scale_factor = dpi > 0 ? (dpi / 96.0) : 1.0;
+        min_max_info->ptMinTrackSize.x =
+            static_cast<LONG>(Scale(kMinWindowWidth, scale_factor));
+        min_max_info->ptMinTrackSize.y =
+            static_cast<LONG>(Scale(kMinWindowHeight, scale_factor));
+      }
+      return 0;
+    }
+
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {

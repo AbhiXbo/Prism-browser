@@ -3,86 +3,149 @@
 
 #include "prism_profile_loader.h"
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
-#include <sstream>
+#include <system_error>
 
 namespace prism {
 
 namespace {
 
+constexpr std::size_t kMaxProfilePathBytes = 4096U;
+constexpr std::size_t kMaxProfileFileBytes = 1024U * 1024U;
+constexpr std::uint64_t kMinCpuCores = 1ULL;
+constexpr std::uint64_t kMaxCpuCores = 256ULL;
+constexpr double kMinDeviceMemoryGb = 0.25;
+constexpr double kMaxDeviceMemoryGb = 1024.0;
+constexpr std::uint64_t kMinScreenDimension = 200ULL;
+constexpr std::uint64_t kMaxScreenDimension = 16384ULL;
+constexpr double kMinDpr = 0.5;
+constexpr double kMaxDpr = 4.0;
+
 std::mutex g_profile_mutex;
 std::shared_ptr<const PrismRuntimeProfile> g_active_profile;
 
-std::string LowerAscii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (char c : s) {
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+bool EqualsIgnoreCaseAscii(std::string_view a, std::string_view b) noexcept {
+  if (a.size() != b.size()) {
+    return false;
   }
-  return out;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const int ca = std::tolower(static_cast<unsigned char>(a[i]));
+    const int cb = std::tolower(static_cast<unsigned char>(b[i]));
+    if (ca != cb) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValidProfilePath(std::string_view path) noexcept {
+  if (path.empty() || path.size() > kMaxProfilePathBytes) {
+    return false;
+  }
+  bool has_non_space = false;
+  std::size_t seg_start = 0;
+  for (std::size_t i = 0; i <= path.size(); ++i) {
+    if (i < path.size()) {
+      const unsigned char ch = static_cast<unsigned char>(path[i]);
+      if (ch < 0x20U || ch == 0x7FU) {
+        return false;
+      }
+      if (!std::isspace(ch)) {
+        has_non_space = true;
+      }
+    }
+    if (i == path.size() || path[i] == '/' || path[i] == '\\') {
+      const std::string_view seg = path.substr(seg_start, i - seg_start);
+      if (seg == "..") {
+        return false;
+      }
+      seg_start = i + 1U;
+    }
+  }
+  return has_non_space;
+}
+
+std::optional<std::size_t> FindJsonKeyValueStart(std::string_view json,
+                                                 std::string_view key) {
+  const std::string needle = "\"" + std::string(key) + "\"";
+  std::size_t search_from = 0;
+  while (search_from < json.size()) {
+    const std::size_t pos = json.find(needle, search_from);
+    if (pos == std::string_view::npos) {
+      return std::nullopt;
+    }
+    std::size_t cursor = pos + needle.size();
+    while (cursor < json.size() &&
+           std::isspace(static_cast<unsigned char>(json[cursor])) != 0) {
+      ++cursor;
+    }
+    if (cursor < json.size() && json[cursor] == ':') {
+      ++cursor;
+      while (cursor < json.size() &&
+             std::isspace(static_cast<unsigned char>(json[cursor])) != 0) {
+        ++cursor;
+      }
+      return cursor;
+    }
+    search_from = pos + needle.size();
+  }
+  return std::nullopt;
 }
 
 std::optional<std::string> ExtractJsonString(std::string_view json,
                                              std::string_view key) {
-  const std::string needle = "\"" + std::string(key) + "\"";
-  std::size_t pos = json.find(needle);
-  if (pos == std::string_view::npos) {
+  auto start_opt = FindJsonKeyValueStart(json, key);
+  if (!start_opt) {
     return std::nullopt;
   }
-  pos = json.find(':', pos + needle.size());
-  if (pos == std::string_view::npos) {
-    return std::nullopt;
-  }
-  ++pos;
-  while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) {
-    ++pos;
-  }
+  std::size_t pos = *start_opt;
   if (pos >= json.size() || json[pos] != '"') {
     return std::nullopt;
   }
   ++pos;
   std::string out;
   while (pos < json.size() && json[pos] != '"') {
-    if (json[pos] == '\\' && pos + 1 < json.size()) {
+    if (json[pos] == '\\') {
+      if (pos + 1U >= json.size()) {
+        return std::nullopt;
+      }
       ++pos;
     }
     out.push_back(json[pos++]);
+  }
+  if (pos >= json.size() || json[pos] != '"') {
+    return std::nullopt;
   }
   return out;
 }
 
 std::optional<double> ExtractJsonNumber(std::string_view json,
                                         std::string_view key) {
-  const std::string needle = "\"" + std::string(key) + "\"";
-  std::size_t pos = json.find(needle);
-  if (pos == std::string_view::npos) {
+  auto start_opt = FindJsonKeyValueStart(json, key);
+  if (!start_opt) {
     return std::nullopt;
   }
-  pos = json.find(':', pos + needle.size());
-  if (pos == std::string_view::npos) {
-    return std::nullopt;
-  }
-  ++pos;
-  while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) {
-    ++pos;
-  }
-  const std::size_t start = pos;
+  const std::size_t start = *start_opt;
+  std::size_t pos = start;
   while (pos < json.size() &&
-         (std::isdigit(static_cast<unsigned char>(json[pos])) ||
+         (std::isdigit(static_cast<unsigned char>(json[pos])) != 0 ||
           json[pos] == '.' || json[pos] == '-' || json[pos] == '+')) {
     ++pos;
   }
   if (pos == start) {
     return std::nullopt;
   }
-  std::string tok(json.substr(start, pos - start));
+  const std::string tok(json.substr(start, pos - start));
   char* end_ptr = nullptr;
   const double v = std::strtod(tok.c_str(), &end_ptr);
-  if (end_ptr != tok.c_str() + tok.size()) {
+  if (end_ptr != tok.c_str() + tok.size() || !std::isfinite(v)) {
     return std::nullopt;
   }
   return v;
@@ -90,21 +153,14 @@ std::optional<double> ExtractJsonNumber(std::string_view json,
 
 std::optional<std::uint64_t> ExtractJsonUint64(std::string_view json,
                                                std::string_view key) {
-  const std::string needle = "\"" + std::string(key) + "\"";
-  std::size_t pos = json.find(needle);
-  if (pos == std::string_view::npos) {
+  auto start_opt = FindJsonKeyValueStart(json, key);
+  if (!start_opt) {
     return std::nullopt;
   }
-  pos = json.find(':', pos + needle.size());
-  if (pos == std::string_view::npos) {
-    return std::nullopt;
-  }
-  ++pos;
-  while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) {
-    ++pos;
-  }
-  const std::size_t start = pos;
-  while (pos < json.size() && std::isdigit(static_cast<unsigned char>(json[pos]))) {
+  const std::size_t start = *start_opt;
+  std::size_t pos = start;
+  while (pos < json.size() &&
+         std::isdigit(static_cast<unsigned char>(json[pos])) != 0) {
     ++pos;
   }
   if (pos == start) {
@@ -122,46 +178,74 @@ std::optional<std::uint64_t> ExtractJsonUint64(std::string_view json,
 
 std::optional<std::string> PrismProfileLoader::ResolveProfilePath(
     int argc, const char* const* argv) {
-  for (int i = 1; i < argc; ++i) {
-    if (!argv[i]) {
-      continue;
-    }
-    std::string_view arg(argv[i]);
-    if (arg.starts_with(kCliSwitchPrefix)) {
-      std::string_view val = arg.substr(kCliSwitchPrefix.size());
-      if (!val.empty()) {
-        return std::string(val);
+  if (argc > 1 && argv != nullptr) {
+    for (int i = 1; i < argc; ++i) {
+      if (argv[i] == nullptr) {
+        continue;
+      }
+      const std::string_view arg(argv[i]);
+      if (arg.starts_with(kCliSwitchPrefix)) {
+        const std::string_view val = arg.substr(kCliSwitchPrefix.size());
+        if (IsValidProfilePath(val)) {
+          return std::string(val);
+        }
       }
     }
   }
   const char* env = std::getenv("PRISM_PROFILE_PATH");
-  if (env && env[0] != '\0') {
-    return std::string(env);
+  if (env != nullptr) {
+    const std::string_view env_path(env);
+    if (IsValidProfilePath(env_path)) {
+      return std::string(env_path);
+    }
   }
   return std::nullopt;
 }
 
 std::string PrismProfileLoader::BuildChildProcessSwitch(
     std::string_view profile_path) {
-  return std::string(kCliSwitchPrefix) + std::string(profile_path);
+  if (!IsValidProfilePath(profile_path)) {
+    return {};
+  }
+  std::string result;
+  result.reserve(kCliSwitchPrefix.size() + profile_path.size());
+  result.append(kCliSwitchPrefix);
+  result.append(profile_path);
+  return result;
 }
 
 OsFamily PrismProfileLoader::ParseOsFamily(std::string_view value) noexcept {
-  const std::string low = LowerAscii(value);
-  if (low == "windows" || low == "win") return OsFamily::kWindows;
-  if (low == "macos" || low == "darwin" || low == "mac") return OsFamily::kMacOS;
-  if (low == "linux") return OsFamily::kLinux;
-  if (low == "android") return OsFamily::kAndroid;
-  if (low == "ios") return OsFamily::kIOS;
+  if (EqualsIgnoreCaseAscii(value, "windows") ||
+      EqualsIgnoreCaseAscii(value, "win")) {
+    return OsFamily::kWindows;
+  }
+  if (EqualsIgnoreCaseAscii(value, "macos") ||
+      EqualsIgnoreCaseAscii(value, "darwin") ||
+      EqualsIgnoreCaseAscii(value, "mac")) {
+    return OsFamily::kMacOS;
+  }
+  if (EqualsIgnoreCaseAscii(value, "linux")) {
+    return OsFamily::kLinux;
+  }
+  if (EqualsIgnoreCaseAscii(value, "android")) {
+    return OsFamily::kAndroid;
+  }
+  if (EqualsIgnoreCaseAscii(value, "ios")) {
+    return OsFamily::kIOS;
+  }
   return OsFamily::kUnknown;
 }
 
 WebRtcPolicy PrismProfileLoader::ParseWebRtcPolicy(
     std::string_view value) noexcept {
-  const std::string low = LowerAscii(value);
-  if (low == "disabled") return WebRtcPolicy::kDisabled;
-  if (low == "proxy_only") return WebRtcPolicy::kProxyOnly;
-  if (low == "altered" || low == "disable_non_proxied_udp") {
+  if (EqualsIgnoreCaseAscii(value, "disabled")) {
+    return WebRtcPolicy::kDisabled;
+  }
+  if (EqualsIgnoreCaseAscii(value, "proxy_only")) {
+    return WebRtcPolicy::kProxyOnly;
+  }
+  if (EqualsIgnoreCaseAscii(value, "altered") ||
+      EqualsIgnoreCaseAscii(value, "disable_non_proxied_udp")) {
     return WebRtcPolicy::kDisableNonProxiedUdp;
   }
   return WebRtcPolicy::kDefault;
@@ -170,6 +254,10 @@ WebRtcPolicy PrismProfileLoader::ParseWebRtcPolicy(
 ProfileLoadResult PrismProfileLoader::ParseJson(std::string_view json_text,
                                                 std::string_view source_label) {
   ProfileLoadResult res;
+  if (json_text.empty() || json_text.size() > kMaxProfileFileBytes) {
+    res.error_message = "profile JSON empty or exceeds size limit";
+    return res;
+  }
   if (json_text.find('{') == std::string_view::npos) {
     res.error_message = "invalid JSON object";
     return res;
@@ -200,31 +288,51 @@ ProfileLoadResult PrismProfileLoader::ParseJson(std::string_view json_text,
     prof->webrtc_policy = *v;
     prof->webrtc_policy_enum = ParseWebRtcPolicy(*v);
   }
-  if (auto v = ExtractJsonUint64(json_text, "cpu_cores")) {
-    prof->cpu_cores = static_cast<std::uint32_t>(*v);
-  } else if (auto v2 = ExtractJsonUint64(json_text, "hardware_concurrency")) {
-    prof->cpu_cores = static_cast<std::uint32_t>(*v2);
+
+  auto cores = ExtractJsonUint64(json_text, "cpu_cores");
+  if (!cores) {
+    cores = ExtractJsonUint64(json_text, "hardware_concurrency");
   }
-  if (auto v = ExtractJsonNumber(json_text, "device_memory_gb")) {
-    prof->device_memory_gb = *v;
-  } else if (auto v2 = ExtractJsonNumber(json_text, "device_memory")) {
-    prof->device_memory_gb = *v2;
+  if (cores && *cores > 0ULL) {
+    prof->cpu_cores = static_cast<std::uint32_t>(
+        std::clamp(*cores, kMinCpuCores, kMaxCpuCores));
   }
-  if (auto v = ExtractJsonUint64(json_text, "screen_width")) {
-    prof->screen_width = static_cast<std::uint32_t>(*v);
-  } else if (auto v2 = ExtractJsonUint64(json_text, "width")) {
-    prof->screen_width = static_cast<std::uint32_t>(*v2);
+
+  auto mem_gb = ExtractJsonNumber(json_text, "device_memory_gb");
+  if (!mem_gb) {
+    mem_gb = ExtractJsonNumber(json_text, "device_memory");
   }
-  if (auto v = ExtractJsonUint64(json_text, "screen_height")) {
-    prof->screen_height = static_cast<std::uint32_t>(*v);
-  } else if (auto v2 = ExtractJsonUint64(json_text, "height")) {
-    prof->screen_height = static_cast<std::uint32_t>(*v2);
+  if (mem_gb && std::isfinite(*mem_gb) && *mem_gb > 0.0) {
+    prof->device_memory_gb =
+        std::clamp(*mem_gb, kMinDeviceMemoryGb, kMaxDeviceMemoryGb);
   }
-  if (auto v = ExtractJsonNumber(json_text, "dpr")) {
-    prof->dpr = *v;
-  } else if (auto v2 = ExtractJsonNumber(json_text, "device_pixel_ratio")) {
-    prof->dpr = *v2;
+
+  auto width = ExtractJsonUint64(json_text, "screen_width");
+  if (!width) {
+    width = ExtractJsonUint64(json_text, "width");
   }
+  if (width && *width > 0ULL) {
+    prof->screen_width = static_cast<std::uint32_t>(
+        std::clamp(*width, kMinScreenDimension, kMaxScreenDimension));
+  }
+
+  auto height = ExtractJsonUint64(json_text, "screen_height");
+  if (!height) {
+    height = ExtractJsonUint64(json_text, "height");
+  }
+  if (height && *height > 0ULL) {
+    prof->screen_height = static_cast<std::uint32_t>(
+        std::clamp(*height, kMinScreenDimension, kMaxScreenDimension));
+  }
+
+  auto dpr = ExtractJsonNumber(json_text, "dpr");
+  if (!dpr) {
+    dpr = ExtractJsonNumber(json_text, "device_pixel_ratio");
+  }
+  if (dpr && std::isfinite(*dpr) && *dpr > 0.0) {
+    prof->dpr = std::clamp(*dpr, kMinDpr, kMaxDpr);
+  }
+
   if (auto v = ExtractJsonUint64(json_text, "canvas_seed")) {
     prof->canvas_seed = *v;
   } else if (auto v2 = ExtractJsonUint64(json_text, "canvas_noise_seed")) {
@@ -248,14 +356,49 @@ ProfileLoadResult PrismProfileLoader::ParseJson(std::string_view json_text,
 
 ProfileLoadResult PrismProfileLoader::LoadFromFile(const std::string& file_path) {
   ProfileLoadResult res;
-  std::ifstream ifs(file_path);
+  if (!IsValidProfilePath(file_path)) {
+    res.error_message = "invalid profile file path";
+    return res;
+  }
+
+  std::error_code ec;
+  const std::filesystem::path fs_path(file_path);
+  const std::filesystem::file_status st = std::filesystem::status(fs_path, ec);
+  if (ec || !std::filesystem::exists(st)) {
+    res.error_message = "cannot open profile file: " + file_path;
+    return res;
+  }
+  if (!std::filesystem::is_regular_file(st)) {
+    res.error_message = "profile path is not a regular file: " + file_path;
+    return res;
+  }
+
+  const std::uintmax_t fsize = std::filesystem::file_size(fs_path, ec);
+  if (ec || fsize > kMaxProfileFileBytes) {
+    res.error_message = "profile file exceeds maximum allowed size";
+    return res;
+  }
+
+  std::ifstream ifs(fs_path, std::ios::in | std::ios::binary);
   if (!ifs.is_open()) {
     res.error_message = "cannot open profile file: " + file_path;
     return res;
   }
-  std::ostringstream oss;
-  oss << ifs.rdbuf();
-  return ParseJson(oss.str(), file_path);
+
+  std::string buffer(kMaxProfileFileBytes + 1U, '\0');
+  ifs.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+  if (ifs.bad()) {
+    res.error_message = "I/O error reading profile file: " + file_path;
+    return res;
+  }
+  const std::streamsize read_count = ifs.gcount();
+  if (read_count < 0 ||
+      static_cast<std::size_t>(read_count) > kMaxProfileFileBytes) {
+    res.error_message = "profile file exceeds maximum allowed size";
+    return res;
+  }
+  buffer.resize(static_cast<std::size_t>(read_count));
+  return ParseJson(buffer, file_path);
 }
 
 ProfileLoadResult PrismProfileLoader::InitializeFromFile(

@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_BROWSER_UA_PRISM_UA_METADATA_H_
 #define PRISM_BROWSER_UA_PRISM_UA_METADATA_H_
 

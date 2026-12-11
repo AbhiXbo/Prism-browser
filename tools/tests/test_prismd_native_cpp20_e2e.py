@@ -1,4 +1,4 @@
-"""Prism Browser v0.1.0-alpha.88 — Live Native C++20 `prismd` & Phase 2 E2E Suite."""
+"""Prism Browser v0.1.0-alpha.90 — Live Native C++20 `prismd` & Phase 2 E2E Suite."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ class TestPrismNativeCpp20E2E(unittest.TestCase):
         r = subprocess.run([str(PRISMD), "--self-test"], capture_output=True, text=True, check=True)
         rep = json.loads(r.stdout)
         self.assertEqual(rep["daemon"], "prismd-cpp20")
-        self.assertEqual(rep["version"], "0.1.0-alpha.88")
+        self.assertEqual(rep["version"], "0.1.0-alpha.90")
         self.assertEqual(rep["self_test"], "PASS")
         self.assertEqual(rep["cpp20_modules"], 35)
         self.assertEqual(rep["crypto"], "AES-256-GCM")
@@ -119,7 +119,7 @@ class TestPrismNativeCpp20E2E(unittest.TestCase):
                 c.request("GET", "/api/v1/health")
                 h = json.loads(c.getresponse().read().decode())
                 self.assertEqual(h["daemon"], "prismd-cpp20")
-                self.assertEqual(h["version"], "0.1.0-alpha.88")
+                self.assertEqual(h["version"], "0.1.0-alpha.90")
                 self.assertTrue(h["native_cpp_only"])
                 self.assertFalse(h["js_injection"])
                 self.assertFalse(h["python_runtime_required"])

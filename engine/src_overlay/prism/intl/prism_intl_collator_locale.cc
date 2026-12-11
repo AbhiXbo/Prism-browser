@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_intl_collator_locale.h"
 
 #include <algorithm>
@@ -19,6 +20,11 @@ struct LocaleDescriptor {
   DateTimeFormatMetadata date_time_format;
   CollatorMetadata collator;
 };
+
+constexpr std::size_t kMaxBcp47InputLength = 256;
+constexpr std::size_t kMaxBcp47Subtags = 16;
+constexpr std::size_t kMaxAcceptLanguageHeaderLength = 4096;
+constexpr std::size_t kMaxAcceptLanguageEntries = 64;
 
 constexpr std::string_view kNarrowNoBreakSpace = "\xE2\x80\xAF";
 
@@ -135,7 +141,8 @@ bool IsValidIanaAreaLocationTimezone(std::string_view timezone) noexcept {
 }
 
 const LocaleDescriptor& DescriptorFor(SupportedLocale locale) noexcept {
-  return kLocaleRegistry[static_cast<std::size_t>(locale)];
+  const auto idx = static_cast<std::size_t>(locale);
+  return kLocaleRegistry[idx < kSupportedLocaleCount ? idx : 0U];
 }
 
 std::optional<double> ParseRfc9110QValue(std::string_view raw) noexcept {
@@ -181,6 +188,7 @@ bool IsValidHourCycle(std::string_view hc) noexcept {
 }  // namespace
 
 std::optional<std::string> CanonicalizeBcp47Tag(std::string_view raw_tag) {
+  if (raw_tag.empty() || raw_tag.size() > kMaxBcp47InputLength) return std::nullopt;
   const std::string_view trimmed = TrimOws(raw_tag);
   if (trimmed.empty()) return std::nullopt;
 
@@ -192,6 +200,7 @@ std::optional<std::string> CanonicalizeBcp47Tag(std::string_view raw_tag) {
     const std::string_view part = trimmed.substr(start, sep - start);
     if (part.empty() || part.size() > 8) return std::nullopt;
     for (char c : part) if (!IsAsciiAlnum(c)) return std::nullopt;
+    if (subtags.size() >= kMaxBcp47Subtags) return std::nullopt;
     subtags.push_back(part);
     if (sep == trimmed.size()) break;
     start = sep + 1;
@@ -307,6 +316,9 @@ std::optional<LocaleProfile> SynthesizeLocaleProfile(
 
 std::optional<std::vector<AcceptLanguageEntry>> ParseAcceptLanguageHeader(
     std::string_view header) {
+  if (header.empty() || header.size() > kMaxAcceptLanguageHeaderLength) {
+    return std::nullopt;
+  }
   const std::string_view trimmed_header = TrimOws(header);
   if (trimmed_header.empty()) return std::nullopt;
   std::vector<AcceptLanguageEntry> entries;
@@ -340,6 +352,7 @@ std::optional<std::vector<AcceptLanguageEntry>> ParseAcceptLanguageHeader(
       q_value = *parsed_q;
       has_explicit_q = true;
     }
+    if (entries.size() >= kMaxAcceptLanguageEntries) return std::nullopt;
     entries.push_back(AcceptLanguageEntry{std::move(tag_str), q_value, has_explicit_q});
     if (comma == trimmed_header.size()) break;
     start = comma + 1;
@@ -354,6 +367,12 @@ ParityResult VerifyLocaleHeaderParity(const LocaleProfile& profile,
       profile.navigator_language != profile.navigator_languages.front() ||
       !IsValidHourCycle(profile.date_time_format.hour_cycle)) {
     return ParityResult{ParityError::kInvalidProfile, "Invalid LocaleProfile."};
+  }
+  if (accept_language_header.empty()) {
+    return ParityResult{ParityError::kEmptyHeader, "Accept-Language header is empty."};
+  }
+  if (accept_language_header.size() > kMaxAcceptLanguageHeaderLength) {
+    return ParityResult{ParityError::kMalformedHeader, "Accept-Language header exceeds maximum length."};
   }
   if (TrimOws(accept_language_header).empty()) {
     return ParityResult{ParityError::kEmptyHeader, "Accept-Language header is empty."};
@@ -385,6 +404,7 @@ ParityResult VerifyLocaleHeaderParity(const LocaleProfile& profile,
     }
     const double expected_q = static_cast<double>(ExpectedChromiumQTenths(i)) / 10.0;
     if ((i == 0 && entries[i].has_explicit_q) || (i > 0 && !entries[i].has_explicit_q) ||
+        !std::isfinite(entries[i].q_value) ||
         std::fabs(entries[i].q_value - expected_q) > 1e-9) {
       return ParityResult{ParityError::kQValueScheduleMismatch, "q-value schedule mismatch."};
     }
@@ -401,7 +421,7 @@ std::string NormalizeCanonicalBcp47Locale(const std::string& raw_locale) {
 
 bool VerifyLocaleTimezoneCoherence(const std::string& locale,
                                    const std::string& timezone) {
-  if (locale.empty()) return false;
+  if (locale.empty() || locale.size() > kMaxBcp47InputLength) return false;
   for (char c : locale) {
     if (IsControlOrNonAscii(c)) return false;
   }

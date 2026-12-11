@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_wasm_simd_threads.h"
 
 #include <algorithm>
@@ -56,6 +57,7 @@ constexpr uint64_t SplitMix64Mix(uint64_t z) noexcept {
 }
 
 void Fnv1aUpdateBytes(uint64_t& hash, const uint8_t* data, size_t size) noexcept {
+  if (data == nullptr || size == 0U) return;
   for (size_t i = 0; i < size; ++i) {
     hash ^= static_cast<uint64_t>(data[i]);
     hash *= kFnv1a64Prime;
@@ -120,9 +122,14 @@ WasmCapabilityEnvelope BuildNormalizedEnvelope(
     ProfileTier tier,
     const OriginContext& origin,
     const HostHardwareHints& host_hints) noexcept {
-  const TierDefaults defaults = GetTierDefaults(tier);
+  const ProfileTier effective_tier =
+      (tier == ProfileTier::kStrict || tier == ProfileTier::kBalanced ||
+       tier == ProfileTier::kCompat)
+          ? tier
+          : ProfileTier::kStrict;
+  const TierDefaults defaults = GetTierDefaults(effective_tier);
   WasmCapabilityEnvelope env{};
-  env.tier = tier;
+  env.tier = effective_tier;
   env.deterministic_origin_id =
       DeriveDeterministicOriginId(origin.origin_key, origin.session_nonce);
 
@@ -144,9 +151,9 @@ WasmCapabilityEnvelope BuildNormalizedEnvelope(
   env.simd.canonicalize_nan_payloads = true;
   env.simd.virtual_cache_line_bytes = kCanonicalVirtualCacheLineBytes;
 
-  if (tier == ProfileTier::kStrict) {
+  if (effective_tier == ProfileTier::kStrict) {
     env.simd.relaxed_simd_mode = RelaxedSimdMode::kDisabled;
-  } else if (tier == ProfileTier::kBalanced) {
+  } else if (effective_tier == ProfileTier::kBalanced) {
     if (origin.is_allowlisted_trusted_origin &&
         origin.engine_supports_canonical_relaxed_simd_emulation &&
         env.simd.simd128_enabled) {
@@ -154,7 +161,7 @@ WasmCapabilityEnvelope BuildNormalizedEnvelope(
     } else {
       env.simd.relaxed_simd_mode = RelaxedSimdMode::kDisabled;
     }
-  } else {
+  } else if (effective_tier == ProfileTier::kCompat) {
     if (origin.engine_supports_canonical_relaxed_simd_emulation && env.simd.simd128_enabled) {
       env.simd.relaxed_simd_mode = RelaxedSimdMode::kCanonicalEmulatedOnly;
     } else if (origin.is_allowlisted_trusted_origin &&
@@ -335,7 +342,7 @@ std::optional<int64_t> QuantizeAtomicsWaitTimeoutUs(
   const int64_t quantum = static_cast<int64_t>(std::max<uint32_t>(policy.wait_timeout_quantum_us, 1U));
   const int64_t max_val = std::numeric_limits<int64_t>::max();
   if (raw > max_val - (quantum - 1)) return (max_val / quantum) * quantum;
-  return ((raw + quantum - 1) / quantum) * quantum;
+  return ((raw + (quantum - 1)) / quantum) * quantum;
 }
 
 uint32_t CanonicalizeFloat32NaN(uint32_t raw_bits) noexcept {

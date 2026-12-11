@@ -3,7 +3,7 @@
 <!--
   Copyright (c) 2026 Prism Browser Contributors.
   SPDX-License-Identifier: MIT OR Apache-2.0
-  Prism Browser Studio v0.1.0-alpha.88 — macOS App Bundle Metadata
+  Prism Browser Studio v0.1.0-alpha.90 — macOS App Bundle Metadata
 
   Native C-ABI engine shared library (`libprism_engine.dylib`) is bundled inside
   `Contents/Frameworks/` and resolved via `@executable_path/../Frameworks/libprism_engine.dylib`
@@ -28,7 +28,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>0.1.0-alpha.88</string>
+	<string>0.1.0-alpha.90</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSAppTransportSecurity</key>
@@ -49,6 +49,6 @@
 	<key>PrismEngineLibraryBundlePath</key>
 	<string>@executable_path/../Frameworks/libprism_engine.dylib</string>
 	<key>PrismReleaseVersion</key>
-	<string>v0.1.0-alpha.88</string>
+	<string>v0.1.0-alpha.90</string>
 </dict>
 </plist>

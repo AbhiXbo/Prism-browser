@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser v0.1.0-alpha.88 — Live Native FFI & C++20 prismd Diagnostics Screen
+// Prism Browser v0.1.0-alpha.90 — Live Native FFI & C++20 prismd Diagnostics Screen
 // Zero third-party Dart dependencies (Flutter SDK + dart:ffi + dart:io + dart:convert).
 
 import 'dart:convert';
@@ -317,7 +317,8 @@ class DiagnosticsScreen extends StatefulWidget {
 
 class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   static const int _expectedModuleCount = 35;
-  static const String _targetReleaseTag = 'v0.1.0-alpha.88';
+  static const int _expectedCAbiSymbols = 64;
+  static const String _targetReleaseTag = 'v0.1.0-alpha.90';
   static const int _expectedChromiumPatches = 715;
   static const int _expectedGeckoPatches = 710;
   static const int _expectedTotalPatches = 1425;
@@ -325,7 +326,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   static const int _expectedRealDeviceCaptures = 358;
   static const int _expectedCpp20DaemonSuites = 118;
   static const String _overlayCoverageSummary =
-      'WebRTC/Sensor/Intl/Media C++20 overlay coverage';
+      '35 hardened C++20 overlay modules · 64 C-ABI symbols (WebRTC/Sensor/Intl/Media)';
   static const List<String> _hardwareBusSurfaces = <String>[
     'webnfc',
     'webserial',
@@ -435,7 +436,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
           _DiagCheck(
             id: 'FFI-02',
             layer: 'Native FFI',
-            name: 'C++20 Module Count ($_expectedModuleCount expected)',
+            name: 'C++20 Overlay Modules & C-ABI ($_expectedModuleCount modules · $_expectedCAbiSymbols C-ABI symbols)',
             status: _DiagStatus.offline,
             detail: 'Skipped — native $defaultName is offline.',
           ),
@@ -499,8 +500,8 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
           name: 'C++20 Module Count',
           status: countOk ? _DiagStatus.pass : _DiagStatus.warn,
           detail: countOk
-              ? '$moduleCount / $_expectedModuleCount native C++20 modules active'
-              : 'Reported $moduleCount modules (expected $_expectedModuleCount)',
+              ? '$moduleCount / $_expectedModuleCount hardened C++20 overlay modules active ($_expectedCAbiSymbols C-ABI symbols)'
+              : 'Reported $moduleCount modules (expected $_expectedModuleCount · $_expectedCAbiSymbols C-ABI symbols)',
         ),
       );
     } catch (e) {
@@ -1372,7 +1373,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
       );
     }
 
-    // API-14: /api/v1/engines/patch-summary (v0.1.0-alpha.88 engine readiness)
+    // API-14: /api/v1/engines/patch-summary (v0.1.0-alpha.90 engine readiness)
     if (!enginePatchOut.ok) {
       checks.add(
         _DiagCheck(
@@ -3540,6 +3541,8 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
         'library': _ffiResult?.librarySource ?? PrismEngineFfi.defaultLibraryName(),
         'version': _ffiResult?.version,
         'module_count': _ffiResult?.moduleCount,
+        'expected_module_count': _expectedModuleCount,
+        'expected_c_abi_symbols': _expectedCAbiSymbols,
         'hardware_bus_blocked': _ffiResult?.hardwareBusResults ?? <String, bool>{},
         'webauthn_isolated': _ffiResult?.webAuthnIsolated,
         'error': _ffiResult?.error,
@@ -3627,6 +3630,8 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
       },
       'release_readiness': <String, dynamic>{
         'target_release': _targetReleaseTag,
+        'expected_overlay_modules': _expectedModuleCount,
+        'expected_c_abi_symbols': _expectedCAbiSymbols,
         'expected_chromium_patches': _expectedChromiumPatches,
         'expected_gecko_patches': _expectedGeckoPatches,
         'expected_total_patches': _expectedTotalPatches,
@@ -4166,7 +4171,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
       'prismd Components: $_expectedPrismdComponents',
       'Real-Device Captures: $_expectedRealDeviceCaptures',
       'C++20 Daemon Suites: $_expectedCpp20DaemonSuites',
-      'C++20 Overlay: WebRTC · Sensor · Intl · Media',
+      'C++20 Overlay: $_expectedModuleCount hardened modules · $_expectedCAbiSymbols C-ABI symbols',
       'WebGPU Timestamp Guard: 0382/0377',
       shaderOut.ok
           ? 'GPU Coherence: ${webgpuShaderReady ? "READY" : "CHECK"} ($gpuAnchors anchors)'
@@ -6014,7 +6019,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
         ? 'Probing ${PrismEngineFfi.defaultLibraryName()}…'
         : _ffiResult!.available
             ? 'v${_ffiResult!.version ?? "unknown"} · '
-                '${_ffiResult!.moduleCount ?? 0} C++20 modules · '
+                '${_ffiResult!.moduleCount ?? 0}/$_expectedModuleCount hardened C++20 overlay modules · $_expectedCAbiSymbols C-ABI symbols · '
                 '${_ffiResult!.hardwareBusResults.values.where((bool b) => b).length}/'
                 '${_hardwareBusSurfaces.length} bus guards blocked · '
                 'WebAuthn isolation ${_ffiResult!.webAuthnIsolated == true ? "verified" : "failed"}'

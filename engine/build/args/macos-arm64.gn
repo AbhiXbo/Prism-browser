@@ -1,5 +1,9 @@
+# Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
+# Prism Browser v0.1.0-alpha.89 — Chromium M159 macOS arm64 GN args (Zero JS Injection)
+
 import("//prism/build/args/common.gni")
 target_os = "mac"
 target_cpu = "arm64"
-use_lld = true
 is_clang = true
+use_lld = true
+enable_dsyms = false

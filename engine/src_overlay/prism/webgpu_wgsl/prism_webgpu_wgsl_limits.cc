@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -49,11 +48,39 @@ void HashString(uint64_t& h, std::string_view str) noexcept {
   }
 }
 
+constexpr bool IsValidOsPlatform(OsPlatform os) noexcept {
+  switch (os) {
+    case OsPlatform::kWindows10:
+    case OsPlatform::kWindows11:
+    case OsPlatform::kMacOS:
+    case OsPlatform::kLinux:
+      return true;
+  }
+  return false;
+}
+
+constexpr bool IsValidGpuHardwareTier(GpuHardwareTier tier) noexcept {
+  switch (tier) {
+    case GpuHardwareTier::kNvidiaRtx:
+    case GpuHardwareTier::kNvidiaGtx:
+    case GpuHardwareTier::kAmdRadeonRx:
+    case GpuHardwareTier::kAppleM1:
+    case GpuHardwareTier::kAppleM2:
+    case GpuHardwareTier::kAppleM3:
+    case GpuHardwareTier::kAppleM4:
+    case GpuHardwareTier::kIntelIrisXe:
+      return true;
+  }
+  return false;
+}
+
 std::string ToLowerAscii(std::string_view str) {
   std::string out;
   out.reserve(str.size());
   for (char c : str) {
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    const unsigned char uc = static_cast<unsigned char>(c);
+    out.push_back(
+        (uc >= 'A' && uc <= 'Z') ? static_cast<char>(uc + ('a' - 'A')) : c);
   }
   return out;
 }
@@ -198,6 +225,9 @@ std::string_view ToSpecFeatureName(GpuFeatureName feature) noexcept {
 }
 
 bool IsCoherentOsGpuPair(OsPlatform os, GpuHardwareTier tier) noexcept {
+  if (!IsValidOsPlatform(os) || !IsValidGpuHardwareTier(tier)) {
+    return false;
+  }
   return (os == OsPlatform::kMacOS) ? IsAppleSilicon(tier) : !IsAppleSilicon(tier);
 }
 
@@ -402,7 +432,8 @@ float NormalizeWgslF32(float value, const WgslPrecisionProfile& precision) noexc
     return std::bit_cast<float>(0x7FC00000u);  // canonical quiet NaN
   }
   if (exp == 0u && frac != 0u && precision.f32_subnormals == SubnormalMode::kFlushToZero) {
-    return std::bit_cast<float>(bits & 0x80000000u);
+    bits &= 0x80000000u;
+    value = std::bit_cast<float>(bits);
   }
   if (precision.normalize_negative_zero && bits == 0x80000000u) {
     return 0.0f;
@@ -479,6 +510,10 @@ ShaderSubgroupCoherenceResult VerifyShaderSubgroupCoherence(
   const WgslPrecisionProfile eff = precision ? *precision : WgslPrecisionProfile{};
   res.f32_tier = ClassifyF32DeterminismTier(eff);
 
+  if (os.has_value() && !IsValidOsPlatform(*os)) {
+    res.reason = "Unsupported or out-of-range OS platform";
+    return res;
+  }
   if (gpu_vendor.empty()) {
     res.reason = "GPU vendor must not be empty";
     return res;

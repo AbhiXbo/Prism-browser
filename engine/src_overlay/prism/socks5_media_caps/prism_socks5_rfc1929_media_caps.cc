@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 Prism Browser Authors. All rights reserved.
 // Prism Browser v16.0.0 (Wave 13)
 
@@ -19,6 +20,14 @@ void SecureWipeString(std::string& value) noexcept {
   }
   value.clear();
   value.shrink_to_fit();
+}
+
+void SecureWipeBytes(std::vector<std::uint8_t>& value) noexcept {
+  if (!value.empty()) {
+    volatile std::uint8_t* ptr = value.data();
+    for (std::size_t i = 0; i < value.size(); ++i) ptr[i] = 0;
+  }
+  value.clear();
 }
 
 [[nodiscard]] bool ContainsCI(std::string_view hay, std::string_view needle) noexcept {
@@ -126,7 +135,7 @@ Socks5AuthError ValidateSocks5GreetingSelection(std::span<const std::uint8_t> re
 Socks5AuthError EncodeRfc1929AuthRequest(const Socks5Credentials& credentials,
                                          std::vector<std::uint8_t>& out_frame,
                                          bool allow_empty_password) {
-  out_frame.clear();
+  SecureWipeBytes(out_frame);
   const auto err = credentials.Validate(allow_empty_password);
   if (err != Socks5AuthError::kNone) return err;
   out_frame.reserve(3U + credentials.username.size() + credentials.password.size());
@@ -155,7 +164,9 @@ Socks5AuthError DecodeRfc1929AuthRequest(std::span<const std::uint8_t> frame,
   if (frame.size() > expected) return Socks5AuthError::kTrailingBytes;
   out_request.version = frame[0];
   out_request.username.assign(reinterpret_cast<const char*>(frame.data() + 2U), ulen);
-  out_request.password.assign(reinterpret_cast<const char*>(frame.data() + plen_off + 1U), plen);
+  if (plen > 0U) {
+    out_request.password.assign(reinterpret_cast<const char*>(frame.data() + plen_off + 1U), plen);
+  }
   return Socks5AuthError::kNone;
 }
 
@@ -201,8 +212,10 @@ Socks5SafeAuditEvent BuildSafeAuditEvent(const Rfc1929ValidationResult& result,
 }
 
 std::string FormatSafeAuditEvent(const Socks5SafeAuditEvent& event) {
+  const char* name =
+      (event.event_name != nullptr) ? event.event_name : "SOCKS5_AUTH_UNKNOWN";
   std::ostringstream oss;
-  oss << event.event_name << " err=" << ToString(event.error)
+  oss << name << " err=" << ToString(event.error)
       << " ver=" << static_cast<unsigned>(event.wire_version)
       << " status=" << static_cast<unsigned>(event.wire_status)
       << " bytes=" << event.frame_bytes;
@@ -241,16 +254,18 @@ MediaCapabilitiesDecodingInfo EvaluateDecodingInfo(
     const VideoDecodingConfig& config) noexcept {
   MediaCapabilitiesDecodingInfo info{};
   if (!config.host_decoder_supported || config.codec == VideoCodec::kUnknown ||
-      config.width == 0 || config.height == 0 || config.framerate <= 0.0) {
+      config.width == 0 || config.height == 0 ||
+      !std::isfinite(config.framerate) || config.framerate <= 0.0) {
     return info;
   }
   info.supported = true;
   const GpuTier tier = ResolveEffectiveGpuTier(profile);
   const bool hw = DefaultTierSupportsHwCodec(profile.os, tier, config.codec);
   if (tier == GpuTier::kSoftwareOrVirtual) {
-    const std::uint64_t px_sec = static_cast<std::uint64_t>(config.width) * config.height *
-                                 static_cast<std::uint64_t>(config.framerate);
-    info.smooth = (px_sec <= 1920ULL * 1080ULL * 60ULL);
+    constexpr double kMaxSoftwarePixelsPerSec = 1920.0 * 1080.0 * 60.0;
+    const double px_sec = static_cast<double>(config.width) *
+                          static_cast<double>(config.height) * config.framerate;
+    info.smooth = std::isfinite(px_sec) && (px_sec <= kMaxSoftwarePixelsPerSec);
     info.power_efficient = false;
     return info;
   }
@@ -279,12 +294,29 @@ DisplayLayoutError NormalizeHeadlessDisplayLayout(
   std::size_t primary_count = 0;
   for (std::size_t i = 0; i < raw_displays.size(); ++i) {
     const auto& d = raw_displays[i];
-    if (d.width <= 0 || d.height <= 0) return DisplayLayoutError::kInvalidDimensions;
+    if (d.width <= 0 || d.height <= 0 ||
+        d.width > kMaxDisplayCoord || d.height > kMaxDisplayCoord) {
+      return DisplayLayoutError::kInvalidDimensions;
+    }
     if (d.left < kMinDisplayCoord || d.left > kMaxDisplayCoord ||
         d.top < kMinDisplayCoord || d.top > kMaxDisplayCoord) {
       return DisplayLayoutError::kInvalidCoordinates;
     }
-    if (d.device_pixel_ratio < 1.0 || d.device_pixel_ratio > 8.0) {
+    if (d.avail_width < 0 || d.avail_height < 0) {
+      return DisplayLayoutError::kInvalidWorkArea;
+    }
+    const std::int64_t eff_avail_w = (d.avail_width > 0) ? d.avail_width : d.width;
+    const std::int64_t eff_avail_h = (d.avail_height > 0) ? d.avail_height : d.height;
+    const std::int64_t eff_avail_l = d.avail_left.value_or(d.left);
+    const std::int64_t eff_avail_t = d.avail_top.value_or(d.top);
+    if (eff_avail_w > d.width || eff_avail_h > d.height ||
+        eff_avail_l < d.left || eff_avail_t < d.top ||
+        eff_avail_l + eff_avail_w > static_cast<std::int64_t>(d.left) + d.width ||
+        eff_avail_t + eff_avail_h > static_cast<std::int64_t>(d.top) + d.height) {
+      return DisplayLayoutError::kInvalidWorkArea;
+    }
+    if (!std::isfinite(d.device_pixel_ratio) ||
+        d.device_pixel_ratio < 1.0 || d.device_pixel_ratio > 8.0) {
       return DisplayLayoutError::kInvalidScaleFactor;
     }
     if (d.color_depth != 24 && d.color_depth != 30) {
@@ -335,6 +367,7 @@ DisplayLayoutError NormalizeHeadlessDisplayLayout(
     for (std::size_t i = 0; i < out_layout.displays.size(); ++i) {
       for (std::size_t j = i + 1; j < out_layout.displays.size(); ++j) {
         if (DisplaysOverlap(out_layout.displays[i], out_layout.displays[j])) {
+          out_layout = NormalizedDisplayLayout{};
           return DisplayLayoutError::kOverlappingDisplays;
         }
       }

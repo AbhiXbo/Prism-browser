@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 Prism Browser Authors. All rights reserved.
 // Prism Browser v16.0.0 (Wave 13) — RFC 1929 SOCKS5 Auth, MediaCapabilities
 // OS x GPU Coherence, and Headless Multi-Display Geometry Normalization.

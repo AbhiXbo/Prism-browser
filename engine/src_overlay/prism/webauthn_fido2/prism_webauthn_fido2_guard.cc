@@ -1,14 +1,33 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 // Prism Browser v18.0.0 (Wave 15) — Module #33: Isolated Virtual WebAuthn / CTAP2 Authenticator Guard
 
 #include "prism_webauthn_fido2_guard.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace prism::webauthn_fido2 {
 
 namespace {
 
 constexpr char kHexChars[] = "0123456789abcdef";
+constexpr std::size_t kMaxProfileIdBytes = 128U;
+constexpr std::size_t kMaxRpIdBytes = 255U;
+constexpr std::size_t kMaxTokenFieldBytes = 512U;
+constexpr std::size_t kMaxStoredCredentials = 16384U;
+
+[[nodiscard]] bool IsValidTokenField(std::string_view value) noexcept {
+  if (value.size() > kMaxTokenFieldBytes) {
+    return false;
+  }
+  for (char c : value) {
+    const auto uc = static_cast<unsigned char>(c);
+    if (uc < 0x20U || uc >= 0x7FU || c == '|') {
+      return false;
+    }
+  }
+  return true;
+}
 
 std::string LowerAscii(std::string_view s) {
   std::string out;
@@ -49,11 +68,23 @@ std::string WebAuthnFido2Guard::ToHex64(std::uint64_t v) {
 
 bool WebAuthnFido2Guard::IsValidScope(std::string_view profile_id,
                                       std::string_view rp_id) noexcept {
-  if (profile_id.empty() || rp_id.empty()) {
+  if (profile_id.empty() || profile_id.size() > kMaxProfileIdBytes ||
+      rp_id.empty() || rp_id.size() > kMaxRpIdBytes) {
+    return false;
+  }
+  for (char c : profile_id) {
+    const auto uc = static_cast<unsigned char>(c);
+    if (uc <= 0x20U || uc >= 0x7FU || c == '|') {
+      return false;
+    }
+  }
+  if (rp_id.front() == '.' || rp_id.back() == '.') {
     return false;
   }
   for (char c : rp_id) {
-    if (c == '/' || c == '\\' || c == ' ' || c == ':') {
+    const auto uc = static_cast<unsigned char>(c);
+    if (uc <= 0x20U || uc >= 0x7FU || c == '/' || c == '\\' || c == ':' ||
+        c == '|' || c == '?' || c == '#' || c == '@') {
       return false;
     }
   }
@@ -79,7 +110,9 @@ std::array<std::uint8_t, 16> WebAuthnFido2Guard::DeriveProfileAaguid(
 MakeCredentialResult WebAuthnFido2Guard::MakeCredential(
     const MakeCredentialRequest& req) {
   MakeCredentialResult res;
-  if (!IsValidScope(req.profile_id, req.rp_id) || req.user_handle_hex.empty()) {
+  if (!IsValidScope(req.profile_id, req.rp_id) || req.user_handle_hex.empty() ||
+      !IsValidTokenField(req.user_handle_hex) ||
+      !IsValidTokenField(req.client_data_hash_hex)) {
     res.status = CtapStatus::kDeniedInvalidScope;
     return res;
   }
@@ -89,6 +122,12 @@ MakeCredentialResult WebAuthnFido2Guard::MakeCredential(
   }
   if (req.uv_policy == UserVerificationPolicy::kRequired && !req.user_verified) {
     res.status = CtapStatus::kDeniedUserVerificationRequired;
+    return res;
+  }
+
+  if (store_.size() >= kMaxStoredCredentials ||
+      creation_nonce_ == std::numeric_limits<std::uint64_t>::max()) {
+    res.status = CtapStatus::kDeniedInvalidScope;
     return res;
   }
 
@@ -128,7 +167,9 @@ MakeCredentialResult WebAuthnFido2Guard::MakeCredential(
 GetAssertionResult WebAuthnFido2Guard::GetAssertion(
     const GetAssertionRequest& req) {
   GetAssertionResult res;
-  if (!IsValidScope(req.profile_id, req.rp_id)) {
+  if (!IsValidScope(req.profile_id, req.rp_id) ||
+      !IsValidTokenField(req.credential_id_hex) ||
+      !IsValidTokenField(req.client_data_hash_hex)) {
     res.status = CtapStatus::kDeniedInvalidScope;
     return res;
   }
@@ -176,7 +217,9 @@ GetAssertionResult WebAuthnFido2Guard::GetAssertion(
     return res;
   }
 
-  matched->sign_count += 1;
+  if (matched->sign_count < std::numeric_limits<std::uint32_t>::max()) {
+    matched->sign_count += 1U;
+  }
   const std::string sig_input = matched->credential_id_hex + "|" + rp_norm + "|" +
                                 req.client_data_hash_hex + "|" +
                                 std::to_string(matched->sign_count);
@@ -204,11 +247,18 @@ std::size_t WebAuthnFido2Guard::CountCredentialsForProfile(
 }
 
 std::size_t WebAuthnFido2Guard::PurgeProfile(std::string_view profile_id) noexcept {
+  if (profile_id.empty()) {
+    return 0U;
+  }
   const std::size_t before = store_.size();
   store_.erase(
       std::remove_if(store_.begin(), store_.end(),
-                     [profile_id](const VirtualCredentialRecord& r) {
-                       return r.profile_id == profile_id;
+                     [profile_id](VirtualCredentialRecord& r) {
+                       if (r.profile_id == profile_id) {
+                         r.key_material_tag = 0ULL;
+                         return true;
+                       }
+                       return false;
                      }),
       store_.end());
   return before - store_.size();

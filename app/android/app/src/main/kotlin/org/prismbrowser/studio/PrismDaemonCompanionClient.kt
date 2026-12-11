@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets
  * Clean-room, zero-third-party-dependency HTTP/1.1 companion client for the
  * native C++20 `prismd` local control plane daemon (`127.0.0.1:17777`).
  *
- * Contract parity: `prismd` `v0.1.0-alpha.88`.
+ * Contract parity: `prismd` `v0.1.0-alpha.90`.
  *
  * Uses only the Kotlin standard library, `java.net.HttpURLConnection`, and the
  * Android platform `org.json` parser.
@@ -4161,7 +4161,7 @@ class PrismDaemonCompanionClient(
         const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000
         const val DEFAULT_READ_TIMEOUT_MS = 10_000
         const val DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-        const val CONTRACT_PARITY_VERSION = "v0.1.0-alpha.88"
+        const val CONTRACT_PARITY_VERSION = "v0.1.0-alpha.90"
         const val CLIENT_USER_AGENT = "prism-android-companion/0.1.0-alpha.35"
 
         const val PATH_HEALTH = "/api/v1/health"

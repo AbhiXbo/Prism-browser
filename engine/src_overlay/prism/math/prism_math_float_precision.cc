@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Prism Browser Authors. All rights reserved.
 // Prism Browser v11.0.0 (Wave 8) - Deterministic ULP-Normalized Math Module
 //
@@ -60,7 +61,10 @@ constexpr double kQuietNaN = FromBits(kCanonicalQuietNaNBits);
 }
 
 [[nodiscard]] double ScalePow2(double x, std::int32_t n) noexcept {
-  if (!IsFinite(x) || IsZero(x) || n == 0) {
+  if (!IsFinite(x)) {
+    return CanonicalizeNaN(x);
+  }
+  if (IsZero(x) || n == 0) {
     return x;
   }
   constexpr double kPow2Pos1023 = FromBits(0x7fe0000000000000ULL);
@@ -728,10 +732,8 @@ double RefSinh(double x) noexcept {
   if (ax < 1.0) {
     // High accuracy near zero via Taylor series for small |x| or exp(x) - exp(-x).
     const double e_pos = RefExp(ax);
-    const double e_neg = 1.0 / e_pos;
     const double t = e_pos - 1.0;
     const double res = 0.5 * (t + t / (t + 1.0));
-    (void)e_neg;
     return CopySign(res, x);
   }
   if (ax < 22.0) {
@@ -901,6 +903,9 @@ std::uint64_t UlpDistance(double a, double b) noexcept {
   if (!IsFinite(a) || !IsFinite(b)) {
     return std::numeric_limits<std::uint64_t>::max();
   }
+  if (IsZero(a) && IsZero(b)) {
+    return 0ULL;
+  }
   auto to_ordered = [](double v) noexcept -> std::uint64_t {
     const std::uint64_t bits = ToBits(v);
     if ((bits & kSignMask) != 0ULL) {
@@ -915,6 +920,9 @@ std::uint64_t UlpDistance(double a, double b) noexcept {
 
 OsLibmProfile ParseProfileName(std::string_view name,
                                OsLibmProfile fallback) noexcept {
+  if (name.empty() || name.size() > 64) {
+    return fallback;
+  }
   if (EqualsIgnoreCase(name, "linux-glibc") || EqualsIgnoreCase(name, "linux") ||
       EqualsIgnoreCase(name, "glibc")) {
     return OsLibmProfile::kLinuxGlibc;

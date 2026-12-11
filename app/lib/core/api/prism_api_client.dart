@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser v0.1.0-alpha.88 — Unified Flutter Control Plane Client for C++20 `prismd` (/api/v1/*) (8 verified applyable engine patches, 35 C++20 overlay modules, 64 C-ABI symbols, 177 `prismd` components, 410 real-device captures)
+// Prism Browser v0.1.0-alpha.90 — Unified Flutter Control Plane Client for C++20 `prismd` (/api/v1/*) (8 verified applyable engine patches, 35 C++20 overlay modules, 64 C-ABI symbols, 177 `prismd` components, 410 real-device captures)
 // Zero third-party dependencies (dart:async + dart:convert + dart:io HttpClient).
 
 import 'dart:async';
@@ -92,7 +92,7 @@ class PrismApiClient {
   });
 
   /// Release version of the Prism Browser control-plane client.
-  static const String clientVersion = 'v0.1.0-alpha.88';
+  static const String clientVersion = 'v0.1.0-alpha.90';
 
   /// Maximum response payload size accepted from `prismd` (16 MiB).
   static const int maxResponseBytes = 16 * 1024 * 1024;

@@ -1,8 +1,10 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_webrtc_codec_caps.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace prism::webrtc_codec {
@@ -305,6 +307,17 @@ bool IsProfileCoherent(TargetOs os, GpuVendor gpu) noexcept {
 }
 
 ProfileConfig NormalizeProfile(ProfileConfig config) noexcept {
+  switch (config.os) {
+    case TargetOs::kWindows:
+    case TargetOs::kMacOS:
+    case TargetOs::kLinux:
+    case TargetOs::kAndroid:
+    case TargetOs::kIOS:
+      break;
+    default:
+      config.os = TargetOs::kWindows;
+      break;
+  }
   if (!IsProfileCoherent(config.os, config.gpu)) {
     config.gpu = DefaultGpuForOs(config.os);
   }
@@ -401,8 +414,14 @@ double CoarsenIceCandidatePairRttMs(double raw_ms) noexcept {
   if (!std::isfinite(raw_ms) || raw_ms <= 0.0) {
     return 0.0;
   }
-  return std::round(raw_ms / kIceCandidatePairRttBucketMs) *
-         kIceCandidatePairRttBucketMs;
+  const double coarsened = std::round(raw_ms / kIceCandidatePairRttBucketMs) *
+                           kIceCandidatePairRttBucketMs;
+  if (!std::isfinite(coarsened)) {
+    const double floored = std::floor(raw_ms / kIceCandidatePairRttBucketMs) *
+                           kIceCandidatePairRttBucketMs;
+    return std::isfinite(floored) ? floored : std::numeric_limits<double>::max();
+  }
+  return coarsened;
 }
 
 std::uint32_t ClampRtpClockRateHz(std::uint32_t raw_hz) noexcept {

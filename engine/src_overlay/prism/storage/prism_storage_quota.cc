@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_storage_quota.h"
 
 #include <algorithm>
@@ -5,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -37,12 +39,17 @@ class SplitMix64 {
     if (max_val <= min_val) {
       return min_val;
     }
-    const std::uint64_t span = (max_val - min_val) + 1ULL;
+    const std::uint64_t diff = max_val - min_val;
+    if (diff == std::numeric_limits<std::uint64_t>::max()) {
+      return Next();
+    }
+    const std::uint64_t span = diff + 1ULL;
     return min_val + (Next() % span);
   }
 
   template <std::size_t N>
   constexpr std::size_t PickIndex(const std::array<std::uint64_t, N>&) noexcept {
+    static_assert(N > 0U, "PickIndex requires non-empty array");
     return static_cast<std::size_t>(Next() % N);
   }
 
@@ -84,6 +91,9 @@ void Fnv1a64UpdateField(std::uint64_t& hash, std::string_view field) noexcept {
 
 constexpr std::uint64_t AlignDown(std::uint64_t value,
                                   std::uint64_t alignment) noexcept {
+  if (alignment == 0ULL) {
+    return value;
+  }
   return (value / alignment) * alignment;
 }
 
@@ -206,10 +216,14 @@ double QuantizeDownlinkMbps(double raw_mbps) noexcept {
 }
 
 std::uint32_t QuantizeRttMs(std::uint32_t raw_rtt_ms) noexcept {
+  constexpr std::uint32_t kMaxRttMs = 3000U;
+  if (raw_rtt_ms >= kMaxRttMs) {
+    return kMaxRttMs;
+  }
   const std::uint32_t rounded =
       ((raw_rtt_ms + (kChromiumRttStepMs / 2U)) / kChromiumRttStepMs) *
       kChromiumRttStepMs;
-  return std::min(rounded, 3000U);
+  return std::min(rounded, kMaxRttMs);
 }
 
 StorageEstimate SynthesizeStorageEstimate(
@@ -237,7 +251,12 @@ StorageEstimate SynthesizeStorageEstimate(
   if (target_usage > 0ULL) {
     const std::uint64_t idb = static_cast<std::uint64_t>(static_cast<double>(target_usage) * 0.55);
     const std::uint64_t caches = static_cast<std::uint64_t>(static_cast<double>(target_usage) * 0.40);
-    const std::uint64_t sw = target_usage - idb - caches;
+    const std::uint64_t idb_plus_caches =
+        (idb > std::numeric_limits<std::uint64_t>::max() - caches)
+            ? std::numeric_limits<std::uint64_t>::max()
+            : (idb + caches);
+    const std::uint64_t sw =
+        (idb_plus_caches <= target_usage) ? (target_usage - idb_plus_caches) : 0ULL;
     estimate.usage_details.indexed_db_bytes = idb;
     estimate.usage_details.caches_bytes = caches;
     estimate.usage_details.service_worker_registrations_bytes = sw;
@@ -306,8 +325,13 @@ PerformanceMemory SynthesizePerformanceMemory(
   const double baseline_total_mb = class_base_mb + ram_scale + cpu_scale + rng.RangeDouble(0.0, 18.0);
 
   constexpr std::uint64_t kHeapBucketBytes = 65'536ULL;
+  constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+  const std::uint64_t baseline_bytes =
+      static_cast<std::uint64_t>(baseline_total_mb * static_cast<double>(kMiB));
   const std::uint64_t raw_total =
-      static_cast<std::uint64_t>(baseline_total_mb * static_cast<double>(kMiB)) + active_workload_bytes;
+      (active_workload_bytes > kMaxU64 - baseline_bytes)
+          ? kMaxU64
+          : (baseline_bytes + active_workload_bytes);
   const std::uint64_t total = std::clamp<std::uint64_t>(
       AlignDown(raw_total, kHeapBucketBytes),
       8ULL * kMiB,
@@ -362,7 +386,14 @@ CoherenceReport VerifyStorageNetworkCoherence(
                "quota_bytes deviates from Chromium 60% ratio.");
     }
   }
-  if (storage.usage_bytes > storage.quota_bytes ||
+  constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+  const bool usage_details_overflow =
+      (storage.usage_details.indexed_db_bytes >
+       kMaxU64 - storage.usage_details.caches_bytes) ||
+      ((storage.usage_details.indexed_db_bytes +
+        storage.usage_details.caches_bytes) >
+       kMaxU64 - storage.usage_details.service_worker_registrations_bytes);
+  if (usage_details_overflow || storage.usage_bytes > storage.quota_bytes ||
       storage.usage_details.Total() != storage.usage_bytes) {
     AddIssue(report, IssueSeverity::kError, "STORAGE_USAGE_INCOHERENT",
              "usage_bytes inconsistent with quota or usage_details.");
@@ -582,6 +613,11 @@ std::string StripControlBytes(std::string_view input) {
 
 std::string BuildFpiStorageAccessPartitionKey(const std::string& top_site,
                                               const std::string& embed_origin) {
+  constexpr std::size_t kMaxPartitionKeyComponentBytes = 4096U;
+  if (top_site.size() > kMaxPartitionKeyComponentBytes ||
+      embed_origin.size() > kMaxPartitionKeyComponentBytes) {
+    return {};
+  }
   const std::string clean_top = StripControlBytes(top_site);
   const std::string clean_embed = StripControlBytes(embed_origin);
   if (clean_top.empty() || clean_embed.empty()) {

@@ -1,13 +1,22 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism/ua/prism_ua_metadata.h"
 
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace prism::ua {
 namespace {
+
+constexpr std::size_t kMaxVersionStringLength = 256;
+constexpr std::size_t kMaxStructuredStringLength = 4096;
+constexpr std::size_t kMaxListEntries = 64;
+constexpr std::size_t kMaxLocaleInputLength = 256;
+constexpr std::size_t kMaxOsFieldLength = 128;
 
 constexpr std::array<std::string_view, 11> kGreaseChars = {
     " ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_",
@@ -77,6 +86,7 @@ bool AllAsciiAlnum(std::string_view sv) {
 }  // namespace
 
 uint32_t ParseMajorVersion(std::string_view full_version) {
+  if (full_version.empty() || full_version.size() > kMaxVersionStringLength) return 0;
   const auto dot_pos = full_version.find('.');
   const std::string_view major_sv = dot_pos == std::string_view::npos ? full_version : full_version.substr(0, dot_pos);
   if (major_sv.empty()) return 0;
@@ -93,8 +103,9 @@ BrandVersion GenerateGreaseBrandVersion(
   if (custom_grease_brand.has_value() && !custom_grease_brand->empty()) {
     brand = *custom_grease_brand;
   } else {
-    brand = "Not" + std::string(kGreaseChars[seed % kGreaseChars.size()]) + "A" +
-            std::string(kGreaseChars[(seed + 1U) % kGreaseChars.size()]) + "Brand";
+    const std::size_t seed_idx = static_cast<std::size_t>(seed);
+    brand = "Not" + std::string(kGreaseChars[seed_idx % kGreaseChars.size()]) + "A" +
+            std::string(kGreaseChars[(seed_idx + 1U) % kGreaseChars.size()]) + "Brand";
   }
   std::string raw_ver = (custom_grease_version.has_value() && !custom_grease_version->empty())
                             ? *custom_grease_version
@@ -159,10 +170,13 @@ UserAgentMetadata BuildUserAgentMetadata(const PrismProfileConfig& config, bool 
 }
 
 std::string SerializeStructuredString(std::string_view value) {
+  const std::string_view bounded =
+      value.size() > kMaxStructuredStringLength ? value.substr(0, kMaxStructuredStringLength) : value;
   std::string out;
-  out.reserve(value.size() + 2);
+  out.reserve(bounded.size() + 2);
   out.push_back('"');
-  for (const unsigned char ch : value) {
+  for (const char raw_ch : bounded) {
+    const auto ch = static_cast<unsigned char>(raw_ch);
     if (ch == '\\' || ch == '"') out.push_back('\\');
     if (ch >= 0x20 && ch <= 0x7E) out.push_back(static_cast<char>(ch));
   }
@@ -174,7 +188,8 @@ std::string SerializeStructuredBoolean(bool value) { return value ? "?1" : "?0";
 
 std::string SerializeBrandVersionList(const BrandVersionList& list) {
   std::string out;
-  for (std::size_t i = 0; i < list.size(); ++i) {
+  const std::size_t count = list.size() > kMaxListEntries ? kMaxListEntries : list.size();
+  for (std::size_t i = 0; i < count; ++i) {
     if (i > 0) out.append(", ");
     out.append(SerializeStructuredString(list[i].brand));
     out.append(";v=");
@@ -185,7 +200,8 @@ std::string SerializeBrandVersionList(const BrandVersionList& list) {
 
 std::string SerializeStringList(const std::vector<std::string>& values) {
   std::string out;
-  for (std::size_t i = 0; i < values.size(); ++i) {
+  const std::size_t count = values.size() > kMaxListEntries ? kMaxListEntries : values.size();
+  for (std::size_t i = 0; i < count; ++i) {
     if (i > 0) out.append(", ");
     out.append(SerializeStructuredString(values[i]));
   }
@@ -231,6 +247,9 @@ bool VerifyHttpJsParity(const UserAgentMetadata& m, const HttpClientHintHeaders&
 std::string BuildCoherentAcceptLanguageHeader(const std::string& primary_locale) {
   static constexpr std::string_view kFallbackHeader = "en-US,en;q=0.9";
 
+  if (primary_locale.empty() || primary_locale.size() > kMaxLocaleInputLength) {
+    return std::string(kFallbackHeader);
+  }
   const std::string_view trimmed = TrimAsciiWhitespace(primary_locale);
   if (trimmed.empty()) return std::string(kFallbackHeader);
 
@@ -278,9 +297,15 @@ std::string BuildCoherentAcceptLanguageHeader(const std::string& primary_locale)
 }
 
 bool VerifyClientHintsOsCoherence(const std::string& os_family, const std::string& sec_ch_ua_platform) {
+  if (os_family.empty() || os_family.size() > kMaxOsFieldLength ||
+      sec_ch_ua_platform.empty() || sec_ch_ua_platform.size() > kMaxOsFieldLength) {
+    return false;
+  }
+  const std::string_view trimmed_family = TrimAsciiWhitespace(os_family);
+  if (trimmed_family.empty() || trimmed_family.size() > 16) return false;
   std::string normalized_family;
-  normalized_family.reserve(os_family.size());
-  for (const char ch : TrimAsciiWhitespace(os_family)) {
+  normalized_family.reserve(trimmed_family.size());
+  for (const char ch : trimmed_family) {
     normalized_family.push_back(ToAsciiLower(ch));
   }
 

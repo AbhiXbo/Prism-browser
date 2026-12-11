@@ -1,3 +1,4 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #ifndef PRISM_SPEECH_PRISM_SPEECH_VOICES_SYNTH_H_
 #define PRISM_SPEECH_PRISM_SPEECH_VOICES_SYNTH_H_
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // app/test/widget_test.dart
-// Prism Browser v0.1.0-alpha.88 — Baseline PrismStudioApp smoke test.
+// Prism Browser v0.1.0-alpha.90 — Baseline PrismStudioApp smoke test.
 //
 // This file is tracked deliberately: `flutter create --platforms=... .` writes
 // a default `test/widget_test.dart` that references the template `MyApp` class

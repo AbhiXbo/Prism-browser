@@ -1,8 +1,8 @@
+// Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
 #include "prism_webgpu_adapter.h"
 
 #include <algorithm>
 #include <bit>
-#include <cctype>
 #include <string>
 #include <utility>
 
@@ -34,7 +34,8 @@ constexpr std::string_view kFeatSubgroups = "subgroups";
   std::string out;
   out.reserve(input.size());
   for (unsigned char ch : input) {
-    out.push_back(static_cast<char>(std::tolower(ch)));
+    out.push_back(
+        (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : static_cast<char>(ch));
   }
   return out;
 }
@@ -129,8 +130,17 @@ void ValidateLimitsInvariants(const GPUSupportedLimits& limits,
   if (limits.max_storage_buffer_binding_size > limits.max_buffer_size) {
     mismatches.emplace_back("maxStorageBufferBindingSize exceeds maxBufferSize");
   }
+  if (limits.max_uniform_buffer_binding_size > limits.max_buffer_size) {
+    mismatches.emplace_back("maxUniformBufferBindingSize exceeds maxBufferSize");
+  }
+  if (!IsPowerOfTwo(limits.min_uniform_buffer_offset_alignment) ||
+      !IsPowerOfTwo(limits.min_storage_buffer_offset_alignment)) {
+    mismatches.emplace_back("Buffer offset alignments must be powers of two");
+  }
   if (!IsPowerOfTwo(info.subgroup_min_size) ||
       !IsPowerOfTwo(info.subgroup_max_size) ||
+      info.subgroup_min_size < 4U ||
+      info.subgroup_max_size > 128U ||
       info.subgroup_min_size > info.subgroup_max_size) {
     mismatches.emplace_back("Invalid subgroup size bounds");
   }
@@ -164,6 +174,9 @@ void ValidateFeatureCoherence(const WebGpuProfile& profile,
       if (!has_etc2 || !has_astc) {
         mismatches.emplace_back("Android Adreno must expose ETC2 and ASTC");
       }
+      break;
+    default:
+      mismatches.emplace_back("Unsupported operating system");
       break;
   }
 }
