@@ -21,3 +21,12 @@ daemon/prism_engine.dll
 build/
 dist/
 
+# Compiled C++20 test binaries
+daemon/tests/test_*
+!daemon/tests/test_*.cc
+!daemon/tests/test_*.h
+!daemon/tests/test_*.py
+engine/tests/test_*
+!engine/tests/test_*.cc
+!engine/tests/test_*.h
+!engine/tests/test_*.py
