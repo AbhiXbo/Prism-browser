@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser v0.1.0-alpha.11 — Material 3 Theme & Design Tokens
+// Prism Browser v0.1.0-alpha.88 — Material 3 Theme & Design Tokens
 // Zero third-party Dart packages (Flutter SDK Material library only).
 
 import 'package:flutter/material.dart';
 
-/// Canonical Material 3 design tokens for Prism Browser v0.1.0-alpha.11.
+/// Canonical Material 3 design tokens for Prism Browser v0.1.0-alpha.88.
 abstract final class PrismThemeTokens {
-  static const String releaseLabel = 'v0.1.0-alpha.11';
+  static const String releaseLabel = 'v0.1.0-alpha.88';
   static const Color seedColor = Color(0xFF2F5BFF);
   static const double cardBorderRadius = 14.0;
   static const double controlBorderRadius = 10.0;
