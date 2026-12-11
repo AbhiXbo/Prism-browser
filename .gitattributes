@@ -1,6 +1,9 @@
 # Normalize line endings across platforms
 * text=auto
 *.sh text eol=lf
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
 Makefile text eol=lf
 *.cc text eol=lf
 *.h text eol=lf
