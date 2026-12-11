@@ -68,7 +68,7 @@ void TestClampLatency() {
   for (int i = 0; i < 2000; ++i) {
     uint32_t out = 0;
     prism_tls_clamp_record_size_limit(static_cast<uint32_t>(i), &out);
-    warm += out;
+    warm = warm + out;
   }
 
   uint64_t sink = warm;
