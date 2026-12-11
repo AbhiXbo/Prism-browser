@@ -95,7 +95,10 @@ bool HasNoRawControlChars(const std::string& json) {
   return true;
 }
 
-const prismd::ComplianceCheckItem& FindCheck(
+// Returns by value: GCC 13/14's -Wdangling-reference heuristic flags a
+// reference return here as possibly bound to the temporary `id` argument.
+// The item is tiny (id + bool + detail), so copying is free in practice.
+prismd::ComplianceCheckItem FindCheck(
     const prismd::FleetComplianceReport& report, const std::string& id) {
   for (const auto& check : report.checks) {
     if (check.id == id) {
@@ -511,7 +514,7 @@ void TestComplianceRatioBoundsAndAllSixteenStates() {
     Require(!report.compliant && report.passed_checks == 3 &&
                 report.failed_checks == 1,
             "multi-duplicate names should fail only ZERO_DUPLICATE_NAMES");
-    const auto& dup_check = FindCheck(report, "ZERO_DUPLICATE_NAMES");
+    const auto dup_check = FindCheck(report, "ZERO_DUPLICATE_NAMES");
     Require(!dup_check.passed &&
                 dup_check.detail ==
                     "2 duplicate profile name(s) detected across active profiles.",
