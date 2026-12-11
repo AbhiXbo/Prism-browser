@@ -1,5 +1,5 @@
 # Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
-# Prism Browser v0.1.0-alpha.89 — Chromium M159 Linux x64 GN args (Zero JS Injection)
+# Prism Browser v0.1.0-alpha.90 — Chromium M159 (159.0.8131.1) Linux x64 GN args (Zero JS Injection)
 
 import("//prism/build/args/common.gni")
 target_os = "linux"
@@ -7,3 +7,5 @@ target_cpu = "x64"
 is_clang = true
 use_lld = true
 use_sysroot = true
+use_custom_libcxx = true
+strip_absolute_paths_from_debug_symbols = true

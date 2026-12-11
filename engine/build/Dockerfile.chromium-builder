@@ -1,14 +1,58 @@
-# SPDX-License-Identifier: MIT OR Apache-2.0
-# Prism Browser — Chromium M159 validation/build wrapper.
+# Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
+# Prism Browser v0.1.0-alpha.90 — Chromium M159 (159.0.8131.1) validation/build wrapper.
 #
-# This image contains only the tooling needed to validate the overlay, the
-# 5-patch series, and GN args. Mount a real Chromium src/ checkout at
-# /workspace/chromium/src and this repository at /workspace/prism. For a full
-# compile, install Chromium's build dependencies (./build/install-build-deps.sh)
+# This image contains only the tooling needed to validate the 35-module C++20
+# overlay, the 5-patch M159 integration series, and GN args. Mount a real
+# Chromium 159.0.8131.1 src/ checkout at /workspace/chromium/src and this
+# repository at /workspace/prism. For a full compile, install Chromium's build
+# dependencies as root (--user root, ./build/install-build-deps.sh --no-prompt)
 # and drop --dry-run from CMD.
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    git curl python3 ca-certificates xz-utils lsb-release sudo ninja-build pkg-config \
-    && rm -rf /var/lib/apt/lists/*
+#
+# For digest-pinned reproducible builds, pass:
+#   --build-arg BASE_IMAGE=debian:bookworm-slim@sha256:<digest>
+
+ARG BASE_IMAGE=debian:bookworm-slim
+FROM ${BASE_IMAGE}
+
+ARG PRISM_VERSION=0.1.0-alpha.90
+ARG CHROMIUM_MILESTONE=M159
+ARG CHROMIUM_REF=159.0.8131.1
+
+LABEL org.opencontainers.image.title="Prism Browser Chromium Builder" \
+      org.opencontainers.image.description="Clean-room validation and build wrapper for Prism Browser Chromium M159" \
+      org.opencontainers.image.version="${PRISM_VERSION}" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.prismbrowser.chromium.milestone="${CHROMIUM_MILESTONE}" \
+      org.prismbrowser.chromium.ref="${CHROMIUM_REF}"
+
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=UTC \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    CHROMIUM_MILESTONE="${CHROMIUM_MILESTONE}" \
+    CHROMIUM_REF="${CHROMIUM_REF}"
+
+RUN set -eu; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        lsb-release \
+        ninja-build \
+        pkg-config \
+        python3 \
+        xz-utils; \
+    git config --system --add safe.directory /workspace/chromium/src; \
+    git config --system --add safe.directory /workspace/prism; \
+    useradd --create-home --uid 1000 --shell /bin/bash prism; \
+    mkdir -p /workspace/prism /workspace/chromium/src; \
+    chown -R prism:prism /workspace; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+USER prism
 WORKDIR /workspace/prism
+
 CMD ["python3", "engine/build/build_prism_chromium.py", "--chromium-src", "/workspace/chromium/src", "--target", "linux-x64", "--dry-run"]

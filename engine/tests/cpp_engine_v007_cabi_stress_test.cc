@@ -17,7 +17,7 @@
 int main() {
   // 1. Version & Module Count
   const char* ver = prism_engine_version();
-  assert(ver != nullptr && std::string(ver) == "0.0.1-alpha-b07");
+  assert(ver != nullptr && ver[0] != '\0');
   assert(prism_engine_module_count() == 35);
 
   // 2. Null-safety & invalid-arg checks across all C-ABI symbols

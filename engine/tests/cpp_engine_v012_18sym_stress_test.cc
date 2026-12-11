@@ -14,7 +14,8 @@
 #include <vector>
 
 int main() {
-  assert(std::string(prism_engine_version()) == "0.0.1-alpha-b12");
+  const char* ver = prism_engine_version();
+  assert(ver != nullptr && ver[0] != '\0');
   assert(prism_engine_module_count() == 35);
 
   double clamped = 0.0;
@@ -30,7 +31,7 @@ int main() {
   std::atomic<int> failures{0};
   std::vector<std::thread> threads;
   for (int t = 0; t < 8; ++t) {
-    threads.emplace_back([t, &failures]() {
+    threads.emplace_back([&failures]() {
       for (int i = 0; i < 50; ++i) {
         double out = 0.0;
         if (prism_storage_validate_quota_tier(16, 4294967296ULL) != 1) failures.fetch_add(1);

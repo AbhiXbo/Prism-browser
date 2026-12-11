@@ -33,9 +33,9 @@ constexpr std::string_view kFeatSubgroups = "subgroups";
 [[nodiscard]] std::string ToLowerAscii(std::string_view input) {
   std::string out;
   out.reserve(input.size());
-  for (unsigned char ch : input) {
+  for (char ch : input) {
     out.push_back(
-        (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : static_cast<char>(ch));
+        (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch);
   }
   return out;
 }

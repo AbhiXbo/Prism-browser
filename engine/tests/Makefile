@@ -19,6 +19,14 @@ ADVERSARIAL_BIN := test_prism_cpp20_adversarial_stress
 MEMORY_LATENCY_BIN := test_prism_cpp20_memory_and_latency
 TEST_BINS := $(OVERLAY_BIN) $(ADVERSARIAL_BIN) $(MEMORY_LATENCY_BIN)
 
+EXTENDED_TESTS := \
+	cpp_engine_v007_cabi_stress_test \
+	cpp_engine_v008_10sym_stress_test \
+	cpp_engine_v009_12sym_stress_test \
+	cpp_engine_v010_14sym_stress_test \
+	cpp_engine_v011_16sym_stress_test \
+	cpp_engine_v012_18sym_stress_test
+
 all: test
 
 test:
@@ -32,7 +40,16 @@ test:
 	$(CXX) $(CXXFLAGS) $(INCLUDES) test_prism_cpp20_memory_and_latency.cc -o $(MEMORY_LATENCY_BIN) $(LDFLAGS); \
 	$(RUN_PREFIX) ./$(MEMORY_LATENCY_BIN)
 
-clean:
-	rm -f $(TEST_BINS)
+test-extended:
+	$(MAKE) -C ../ffi all
+	@set -e; \
+	trap 'rm -f $(EXTENDED_TESTS)' EXIT; \
+	for t in $(EXTENDED_TESTS); do \
+		$(CXX) $(CXXFLAGS) $(INCLUDES) $$t.cc -o $$t $(LDFLAGS); \
+		$(RUN_PREFIX) ./$$t; \
+	done
 
-.PHONY: all test clean
+clean:
+	rm -f $(TEST_BINS) $(EXTENDED_TESTS)
+
+.PHONY: all test test-extended clean

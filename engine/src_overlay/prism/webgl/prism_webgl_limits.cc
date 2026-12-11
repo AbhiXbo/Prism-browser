@@ -141,9 +141,9 @@ std::vector<std::string> MakeAdrenoWebGl2Extensions() {
 std::string ToLowerAscii(std::string_view input) {
   std::string out;
   out.reserve(input.size());
-  for (unsigned char c : input) {
+  for (char c : input) {
     out.push_back(
-        (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c));
+        (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c);
   }
   return out;
 }
