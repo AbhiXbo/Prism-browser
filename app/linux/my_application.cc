@@ -60,7 +60,7 @@ static void my_application_activate(GApplication* application) {
     gtk_window_set_title(window, "Prism Browser Studio");
   }
 
-  gtk_window_set_default_size(window, 1360, 860);
+  gtk_window_set_default_size(window, 1440, 900);
   gtk_widget_set_size_request(GTK_WIDGET(window), 960, 640);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
