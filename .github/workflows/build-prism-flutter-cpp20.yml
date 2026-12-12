@@ -144,12 +144,35 @@ jobs:
             fi
           done
           exit "$missing"
+      - name: Cache Gradle packages (Android)
+        if: matrix.platform == 'android'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('app/android/**/*.gradle*', 'app/android/**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
       - name: Analyze & Build (${{ matrix.platform }})
         working-directory: app
+        shell: bash
         run: |
           flutter pub get
           flutter analyze --no-fatal-infos
-          ${{ matrix.cmd }}
+          if [ "${{ matrix.platform }}" = "android" ]; then
+            for attempt in 1 2 3; do
+              echo "Android Gradle build attempt ${attempt}/3..."
+              if ${{ matrix.cmd }}; then
+                exit 0
+              fi
+              echo "Attempt ${attempt} failed (e.g. Maven Central 429); retrying in 20s..."
+              sleep 20
+            done
+            exit 1
+          else
+            ${{ matrix.cmd }}
+          fi
       - name: Run Flutter widget tests & capture Milestone M1 UI screenshots (Linux)
         if: matrix.platform == 'linux'
         working-directory: app

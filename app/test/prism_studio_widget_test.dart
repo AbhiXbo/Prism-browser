@@ -63,7 +63,7 @@ void main() {
     'Migrator & Pool',
     'Policy & Mesh',
     'Recorder & SSO',
-    'SIEM & CDP Shield',
+    'SIEM Audit & CDP Shield',
   ];
 
   group('PrismStudioTheme — Obsidian Dark/Light Tokens', () {
@@ -352,7 +352,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
 
         expect(find.byType(CommandPaletteDialog), findsOneWidget);
-        expect(find.text('Prism Browser Command Palette'), findsOneWidget);
+        expect(find.text('Prism Studio Command Palette'), findsOneWidget);
         expect(find.text('Profiles — Browser Profiles'), findsOneWidget);
         expect(find.text('Health — Diagnostics'), findsOneWidget);
 
@@ -393,7 +393,7 @@ void main() {
           findsOneWidget,
         );
 
-        await tester.tap(find.byIcon(Icons.search));
+        await tester.tap(find.byIcon(Icons.search).first);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
 
