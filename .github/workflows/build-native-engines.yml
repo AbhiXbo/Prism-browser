@@ -590,6 +590,12 @@ jobs:
               --gecko-src "${GECKO_SRC}" \
               --target "${{ matrix.target }}" \
               | tee "${OUT_ARTIFACT_DIR}/build-summary.json"
+            echo "Packaging complete runnable Gecko 159 distribution via ./mach package..."
+            (
+              cd "${GECKO_SRC}"
+              MOZCONFIG="${GECKO_SRC}/mozconfig.prism.${{ matrix.target }}" ./mach package || \
+                echo "::warning::./mach package exited non-zero; falling back to full dist/bin or .app bundle archive"
+            )
           fi
 
       - name: Package EngineRegistry-compatible Gecko 159 archive & SHA256SUMS.txt
@@ -654,16 +660,52 @@ jobs:
               manifest_path = out_dir / "prism_engine_manifest.json"
               manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-              archive_name = f"prism-gecko-{milestone}-{target}.{archive_ext}"
-              archive_path = out_dir / archive_name
-              if archive_ext == "zip":
-                  with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                      zf.write(binary_path, arcname=binary_name)
-                      zf.write(manifest_path, arcname="prism_engine_manifest.json")
+              import shutil
+
+              dist_dir = obj_dir / "dist"
+              packaged_candidates = sorted(
+                  [
+                      p for p in dist_dir.glob("firefox-*")
+                      if p.is_file() and (
+                          p.name.endswith(".tar.xz")
+                          or p.name.endswith(".tar.bz2")
+                          or p.name.endswith(".zip")
+                          or p.name.endswith(".dmg")
+                      ) and ".tests." not in p.name and ".sdk." not in p.name
+                  ],
+                  key=lambda p: p.stat().st_size,
+                  reverse=True,
+              )
+
+              if packaged_candidates:
+                  src_pkg = packaged_candidates[0]
+                  ext = ".tar.xz" if src_pkg.name.endswith(".tar.xz") else (
+                      ".tar.bz2" if src_pkg.name.endswith(".tar.bz2") else src_pkg.suffix
+                  )
+                  archive_name = f"prism-gecko-{milestone}-{target}-full{ext}"
+                  archive_path = out_dir / archive_name
+                  shutil.copy2(src_pkg, archive_path)
+                  print(f"Copied full mach package ({archive_path.stat().st_size} bytes): {archive_name}")
               else:
-                  with tarfile.open(archive_path, "w:xz", dereference=True) as tf:
-                      tf.add(binary_path, arcname=binary_name)
-                      tf.add(manifest_path, arcname="prism_engine_manifest.json")
+                  archive_name = f"prism-gecko-{milestone}-{target}-full.{archive_ext}"
+                  archive_path = out_dir / archive_name
+                  bundle_dir = dist_dir / "bin"
+                  if target == "macos-arm64":
+                      for app_name in ("Firefox.app", "Prism.app"):
+                          if (dist_dir / app_name).is_dir():
+                              bundle_dir = dist_dir / app_name
+                              break
+                  if archive_ext == "zip":
+                      with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                          for item in sorted(bundle_dir.rglob("*")):
+                              if item.is_file():
+                                  zf.write(item, arcname=f"prism-firefox/{item.relative_to(bundle_dir).as_posix()}")
+                          zf.write(manifest_path, arcname="prism-firefox/prism_engine_manifest.json")
+                  else:
+                      with tarfile.open(archive_path, "w:xz", dereference=True) as tf:
+                          tf.add(bundle_dir, arcname=bundle_dir.name if bundle_dir.name.endswith(".app") else "prism-firefox")
+                          tf.add(manifest_path, arcname="prism_engine_manifest.json")
+                  print(f"Archived full runnable bundle ({archive_path.stat().st_size} bytes): {archive_name}")
 
               checksum_entries.append((sha256_file(archive_path), archive_name))
               checksum_entries.append((binary_sha, f"bin/{binary_name}"))

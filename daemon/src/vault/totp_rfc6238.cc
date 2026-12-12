@@ -32,7 +32,8 @@ bool DecodeBase32Rfc4648(const std::string& input,
   uint32_t buffer = 0;
   int bits_left = 0;
 
-  for (unsigned char ch : input) {
+  for (char raw_ch : input) {
+    const unsigned char ch = static_cast<unsigned char>(raw_ch);
     if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '-' ||
         ch == '=') {
       continue;

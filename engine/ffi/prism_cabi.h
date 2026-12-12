@@ -1,5 +1,5 @@
 /*
- * Prism Browser v0.1.0-alpha.89 — C-ABI Foreign Function Interface Header
+ * Prism Browser v0.1.0-alpha.90 — C-ABI Foreign Function Interface Header
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 

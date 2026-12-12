@@ -1164,7 +1164,9 @@ ELEMENT_RENDER_HTTP3_PRIORITY_BIN := test_prismd_element_render_timing_and_http3
 ELEMENT_RENDER_HTTP3_PRIORITY_SRCS := test_prismd_element_render_timing_and_http3_priority.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/privacy/element_render_timing_guard.cc ../src/network/http3_priority_fpi_audit.cc
 COOKIE_SEARCH_PROBE_TAGS_V2_BIN := test_prismd_cookie_search_probe_tags_v2_hardening
 COOKIE_SEARCH_PROBE_TAGS_V2_SRCS := test_prismd_cookie_search_probe_tags_v2_hardening.cc ../src/vault/crypto_vault.cc ../src/profiles/profile_store.cc ../src/profiles/cookie_parser.cc ../src/profiles/profile_search.cc ../src/network/proxy_probe.cc ../src/profiles/profile_tags.cc
-TEST_BINS += $(SCROLL_TIMELINE_QUIC_UDP_BIN) $(CORE_RELAY_LAUNCHER_LEDGER_LIMITER_BIN) $(VAULT_FONT_CIRCUIT_HARDENING_BIN) $(WEBGPU_ICE_QUIC_STREAM_BIN) $(RELAY_LAUNCHER_LEDGER_LIMITER_V2_BIN) $(WEBGPU_SAMPLER_TLS_KEY_UPDATE_BIN) $(VAULT_SYNC_RELAY_LAUNCHER_V2_BIN) $(CANVAS_SHADOW_QUIC_IDLE_BIN) $(SNAPSHOT_POLICY_COLLISION_TOTP_V2_BIN) $(ELEMENT_RENDER_HTTP3_PRIORITY_BIN) $(COOKIE_SEARCH_PROBE_TAGS_V2_BIN)
+M3_CORE_ERROR_PATHS_BIN := test_m3_core_error_paths
+M3_CORE_ERROR_PATHS_SRCS := test_m3_core_error_paths.cc ../src/vault/crypto_vault.cc ../src/audit/audit_ledger.cc ../src/core/rate_limiter.cc
+TEST_BINS += $(SCROLL_TIMELINE_QUIC_UDP_BIN) $(CORE_RELAY_LAUNCHER_LEDGER_LIMITER_BIN) $(VAULT_FONT_CIRCUIT_HARDENING_BIN) $(WEBGPU_ICE_QUIC_STREAM_BIN) $(RELAY_LAUNCHER_LEDGER_LIMITER_V2_BIN) $(WEBGPU_SAMPLER_TLS_KEY_UPDATE_BIN) $(VAULT_SYNC_RELAY_LAUNCHER_V2_BIN) $(CANVAS_SHADOW_QUIC_IDLE_BIN) $(SNAPSHOT_POLICY_COLLISION_TOTP_V2_BIN) $(ELEMENT_RENDER_HTTP3_PRIORITY_BIN) $(COOKIE_SEARCH_PROBE_TAGS_V2_BIN) $(M3_CORE_ERROR_PATHS_BIN)
 
 all: test
 
@@ -1440,7 +1442,9 @@ test:
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(ELEMENT_RENDER_HTTP3_PRIORITY_SRCS) -o $(ELEMENT_RENDER_HTTP3_PRIORITY_BIN) $(LDFLAGS); \
 	./$(ELEMENT_RENDER_HTTP3_PRIORITY_BIN); \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(COOKIE_SEARCH_PROBE_TAGS_V2_SRCS) -o $(COOKIE_SEARCH_PROBE_TAGS_V2_BIN) $(LDFLAGS); \
-	./$(COOKIE_SEARCH_PROBE_TAGS_V2_BIN)
+	./$(COOKIE_SEARCH_PROBE_TAGS_V2_BIN); \
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(M3_CORE_ERROR_PATHS_SRCS) -o $(M3_CORE_ERROR_PATHS_BIN) $(LDFLAGS); \
+	./$(M3_CORE_ERROR_PATHS_BIN)
 
 clean:
 	rm -f $(TEST_BINS)

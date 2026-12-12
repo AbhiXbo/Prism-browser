@@ -21,7 +21,8 @@ namespace {
 std::string JsonEscape(std::string_view s) {
   std::string out;
   out.reserve(s.size() + 8);
-  for (unsigned char c : s) {
+  for (char raw_c : s) {
+    const unsigned char c = static_cast<unsigned char>(raw_c);
     switch (c) {
       case '"':
         out += "\\\"";
