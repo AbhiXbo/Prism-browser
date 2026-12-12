@@ -8,10 +8,6 @@
 
 FINAL_LIBRARY = "xul"
 
-LOCAL_INCLUDES += [
-    "..",
-]
-
 # All 35 overlay modules require ISO C++20 (e.g. std::span, std::string_view).
 if CONFIG["CC_TYPE"] in ("clang-cl", "msvc"):
     CXXFLAGS += ["/std:c++20"]

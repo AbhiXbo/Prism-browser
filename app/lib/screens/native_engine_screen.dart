@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser v0.1.0-alpha.84 — Clean-Room Native C++20 Engine & SHA-256 Integrity Screen (Flutter)
+// Prism Browser v0.1.0-alpha.90 — Clean-Room Native C++20 Engine & SHA-256 Integrity Screen (Flutter)
 
 import 'dart:convert';
 
@@ -20,7 +20,7 @@ class NativeEngineScreen extends StatefulWidget {
 }
 
 class _NativeEngineScreenState extends State<NativeEngineScreen> {
-  static const String _engineRelease = 'v0.1.0-alpha.84';
+  static const String _engineRelease = 'v0.1.0-alpha.90';
   static const int _exportedCAbiSymbolCount = 56;
   static const String _dualEnginePatchSummary =
       '1,425 Dual-Engine Patches (715 Chromium M159 + 710 Gecko 159)';

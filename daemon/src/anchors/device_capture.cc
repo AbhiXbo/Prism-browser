@@ -23,7 +23,8 @@ constexpr std::size_t kMaxCaptureJsonNestingDepth = 64;
 
 bool IsSafeId(const std::string& id) {
   if (id.empty() || id.size() > kMaxCaptureIdBytes || id == ".") return false;
-  for (unsigned char c : id) {
+  for (char raw_c : id) {
+    const unsigned char c = static_cast<unsigned char>(raw_c);
     if (!std::isalnum(c) && c != '-' && c != '_' && c != '.') return false;
   }
   return id.find("..") == std::string::npos;

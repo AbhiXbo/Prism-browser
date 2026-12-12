@@ -1,6 +1,6 @@
 # Copyright 2026 Prism Browser Authors. All rights reserved.
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Prism Browser v0.1.0-alpha.89 — Standalone 35-Module C++20 Engine Overlay (Chromium M159)
+# Prism Browser v0.1.0-alpha.90 — Standalone 35-Module C++20 Engine Overlay (Chromium M159)
 
 # Declared here so `gn gen` accepts the Prism args inlined from
 # engine/build/args/common.gni into out/<dir>/args.gn.

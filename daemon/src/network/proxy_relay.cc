@@ -242,7 +242,8 @@ std::string Base64Encode(const std::string& in) {
   out.reserve(((in.size() + 2) / 3) * 4);
   int val = 0;
   int valb = -6;
-  for (unsigned char c : in) {
+  for (char raw_c : in) {
+    const unsigned char c = static_cast<unsigned char>(raw_c);
     val = (val << 8) + c;
     valb += 8;
     while (valb >= 0) {
@@ -634,7 +635,8 @@ bool ProxyRelayManager::IsSafeUpstreamHost(const std::string& host) {
     return false;
   }
   bool has_colon = false;
-  for (unsigned char c : host) {
+  for (char raw_c : host) {
+    const unsigned char c = static_cast<unsigned char>(raw_c);
     if (c == '\0' || c < 0x20 || c >= 0x7F || std::isspace(c) || std::iscntrl(c)) {
       return false;
     }
@@ -1038,7 +1040,11 @@ int ProxyRelayManager::ConnectTcp(const std::string& host, uint16_t port) {
     if (!candidate.valid()) continue;
     SetSocketCloexec(candidate.get());
     SetSocketTimeouts(candidate.get(), kSocketIoTimeoutSec);
+#ifdef _WIN32
     int crc = ::connect(candidate.get(), p->ai_addr, static_cast<int>(p->ai_addrlen));
+#else
+    int crc = ::connect(candidate.get(), p->ai_addr, p->ai_addrlen);
+#endif
     if (crc == 0) {
       connected_fd = std::move(candidate);
       break;

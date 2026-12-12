@@ -20,7 +20,8 @@ std::string EscapeJsonString(std::string_view input) {
   std::string out;
   out.reserve(input.size() + 2);
   out.push_back('"');
-  for (unsigned char ch : input) {
+  for (char raw_ch : input) {
+    const unsigned char ch = static_cast<unsigned char>(raw_ch);
     switch (ch) {
       case '"':
         out += "\\\"";

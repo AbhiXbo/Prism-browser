@@ -41,7 +41,8 @@ bool AppendBounded(std::string& out, std::string_view text, std::size_t max_byte
 }
 
 bool AppendJsonEscaped(std::string& out, std::string_view input, std::size_t max_bytes) {
-  for (unsigned char c : input) {
+  for (char raw_c : input) {
+    const unsigned char c = static_cast<unsigned char>(raw_c);
     switch (c) {
       case '"':
         if (!AppendBounded(out, "\\\"", max_bytes)) return false;

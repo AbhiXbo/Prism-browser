@@ -1,5 +1,5 @@
 /*
- * Prism Browser v0.1.0-alpha.89 — C-ABI Foreign Function Interface Implementation
+ * Prism Browser v0.1.0-alpha.90 — C-ABI Foreign Function Interface Implementation
  * SPDX-License-Identifier: MIT OR Apache-2.0
  * Links directly against the real C++20 engine overlay modules.
  */
@@ -119,7 +119,7 @@ bool ContainsToken(const std::string& haystack_lower, std::string_view needle_lo
 extern "C" {
 
 const char* prism_engine_version(void) {
-  return "0.1.0-alpha.89";
+  return "0.1.0-alpha.90";
 }
 
 int32_t prism_engine_module_count(void) {

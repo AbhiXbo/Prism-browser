@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Prism Browser Contributors.
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Prism Browser v0.1.0-alpha.89 — C++20 Overlay Module Functional Test Suite
+// Prism Browser v0.1.0-alpha.90 — C++20 Overlay Module Functional Test Suite
 //
 // Exercises the full 64-symbol C-ABI surface of libprism_engine: deterministic
 // farbling/detection kernels, OS-coherence validators, wire-order validators,

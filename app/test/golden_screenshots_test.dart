@@ -120,7 +120,7 @@ void main() {
       );
       await _pumpFrame(tester);
 
-      await tester.tap(find.byIcon(Icons.search));
+      await tester.tap(find.byIcon(Icons.search).first);
       await _pumpFrame(tester);
       expect(find.byType(CommandPaletteDialog), findsOneWidget);
 

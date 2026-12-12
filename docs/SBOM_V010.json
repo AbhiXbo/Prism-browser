@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:cdae3f50-9344-5518-bfaa-55c624fe63d6",
+  "serialNumber": "urn:uuid:ae8c2e80-c833-50d1-bd97-f4d0b5d5417b",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-11T16:03:31Z",
+    "timestamp": "2026-12-12T17:38:10Z",
     "tools": {
       "components": [
         {
@@ -60,11 +60,11 @@
         },
         {
           "name": "prism:total_scanned_files",
-          "value": "1343"
+          "value": "1348"
         },
         {
           "name": "prism:total_scanned_bytes",
-          "value": "19189745"
+          "value": "20176613"
         },
         {
           "name": "prism:key_binaries_present",
@@ -107,7 +107,7 @@
         },
         {
           "name": "prism:total_bytes",
-          "value": "2499644"
+          "value": "2499811"
         },
         {
           "name": "prism:extensions",
@@ -117,7 +117,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "a116a7483757c5b914387335d814ede95e845114196d263d336f771c891ddd9b"
+          "content": "2bdf4c979aad68ecb84bbebe0fccc188791793469842aae3a7032553f4057819"
         }
       ]
     },
@@ -145,21 +145,21 @@
         },
         {
           "name": "prism:file_count",
-          "value": "493"
+          "value": "497"
         },
         {
           "name": "prism:total_bytes",
-          "value": "8080578"
+          "value": "9056705"
         },
         {
           "name": "prism:extensions",
-          "value": "{\".cc\":313,\".h\":176,\".txt\":1,\"<no_ext>\":3}"
+          "value": "{\".cc\":313,\".h\":176,\".txt\":1,\"<no_ext>\":7}"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "db821e0445472fc811a46768748289b0eb2a535b431fee44005522d06af26eaf"
+          "content": "cb943c39263d6f0b1f7a4b3818de04b6694894afc352138c9953798a3c2c1fb2"
         }
       ]
     },
@@ -191,7 +191,7 @@
         },
         {
           "name": "prism:total_bytes",
-          "value": "2173513"
+          "value": "2173800"
         },
         {
           "name": "prism:extensions",
@@ -201,7 +201,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "912f4b471059ea461b4f8dd238887776069cdbec8f88d1bf0698b6f57ccf79a2"
+          "content": "f0d4289d5918ad9faf26e7dbded52d886495872a42f8ea813a33e243de0c39cf"
         }
       ]
     },
@@ -229,21 +229,21 @@
         },
         {
           "name": "prism:file_count",
-          "value": "510"
+          "value": "511"
         },
         {
           "name": "prism:total_bytes",
-          "value": "4588328"
+          "value": "4597438"
         },
         {
           "name": "prism:extensions",
-          "value": "{\".json\":411,\".ps1\":1,\".py\":98}"
+          "value": "{\".json\":411,\".ps1\":1,\".py\":99}"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "87431aa26164d184df800b5887bc5fdeeaee096c37f3591ddd34af842e02409f"
+          "content": "d813cdf189b6a318db72fd30a9ff7f0c1a130e5a7e97e9c9d0d45065cfc56359"
         }
       ]
     },
@@ -275,7 +275,7 @@
         },
         {
           "name": "prism:total_bytes",
-          "value": "1847682"
+          "value": "1848859"
         },
         {
           "name": "prism:extensions",
@@ -285,7 +285,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "a341b68dc17d114cbef10fb8b4670343d550eb097f5d73f6aca777267a734d5d"
+          "content": "a65be4c7f24210e37f7f4de707ffbbaedb22e3a010829b7cc365b6adaba894da"
         }
       ]
     },
@@ -322,7 +322,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "54757e1a901f80b32cc448d798770358a76e487f091d41461e1d6201663de6b8"
+          "content": "59cef58d35ff400e18772d7c997573eb21465b21aadc6065efe7606548a6d8ee"
         }
       ]
     },
@@ -359,7 +359,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "fbcd022938ae2c0998bcc16421e60e58e19c8d87a2c2dd746d69af820c5055f3"
+          "content": "2b0b26633ca53acdb102d76dcec44981f14cd19af2b0615ddab3a9f9b72639f1"
         }
       ]
     },

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright 2026 Prism Browser Contributors. SPDX-License-Identifier: MIT OR Apache-2.0
-"""Prism Browser v0.1.0-alpha.89 — Native Gecko 159 Builder & Overlay Installer.
+"""Prism Browser v0.1.0-alpha.90 — Native Gecko 159 Builder & Overlay Installer.
 
 Copies the 35-module C++20 `src_overlay/prism/` tree (including its moz.build),
 applies the applyable Gecko 159 (`FIREFOX_159_0_RELEASE`) integration series
@@ -8,8 +8,7 @@ applies the applyable Gecko 159 (`FIREFOX_159_0_RELEASE`) integration series
 selects the matching `mozconfig.<target>`, and builds the verified Prism Gecko
 binary.
 
-The historical 830 design-spec patches are preserved in `gecko_patches/design/`
-and are intentionally NOT applied: they never matched upstream.
+Only verified upstream-matching patches in `gecko_patches/series` are applied.
 """
 
 from __future__ import annotations

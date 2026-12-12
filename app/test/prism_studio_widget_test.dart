@@ -207,7 +207,15 @@ void main() {
         );
 
         for (final String workspaceTitle in expectedEnterpriseWorkspaces) {
-          expect(find.text(workspaceTitle), findsOneWidget);
+          final Finder itemFinder = find.text(workspaceTitle);
+          if (itemFinder.evaluate().isEmpty) {
+            await tester.scrollUntilVisible(
+              itemFinder,
+              120.0,
+              scrollable: find.byType(Scrollable).last,
+            );
+          }
+          expect(itemFinder, findsOneWidget);
         }
       },
     );

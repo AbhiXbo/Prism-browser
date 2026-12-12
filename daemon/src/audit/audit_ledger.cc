@@ -420,8 +420,8 @@ bool ConstantTimeEquals(std::string_view lhs, std::string_view rhs) noexcept {
   }
   unsigned char diff = 0;
   for (std::size_t i = 0; i < lhs.size(); ++i) {
-    diff |= static_cast<unsigned char>(lhs[i]) ^
-            static_cast<unsigned char>(rhs[i]);
+    diff = static_cast<unsigned char>(diff |
+        (static_cast<unsigned char>(lhs[i]) ^ static_cast<unsigned char>(rhs[i])));
   }
   return diff == 0;
 }

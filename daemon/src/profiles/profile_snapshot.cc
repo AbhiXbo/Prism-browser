@@ -26,7 +26,8 @@ bool IsSafeSnapshotId(const std::string& id) {
   if (id.empty() || id == "." || id.find("..") != std::string::npos) {
     return false;
   }
-  for (unsigned char c : id) {
+  for (char raw_c : id) {
+    const unsigned char c = static_cast<unsigned char>(raw_c);
     if (c == '/' || c == '\\' || c < 0x20 || c == 0x7F) {
       return false;
     }
@@ -139,7 +140,8 @@ bool IsLowerHex64(std::string_view value) {
   if (value.size() != 64) {
     return false;
   }
-  for (unsigned char c : value) {
+  for (char raw_c : value) {
+    const unsigned char c = static_cast<unsigned char>(raw_c);
     const bool is_hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
     if (!is_hex) {
       return false;
@@ -151,7 +153,8 @@ bool IsLowerHex64(std::string_view value) {
 std::string JsonEscape(std::string_view input) {
   std::string out;
   out.reserve(input.size() + 8);
-  for (unsigned char c : input) {
+  for (char raw_c : input) {
+    const unsigned char c = static_cast<unsigned char>(raw_c);
     switch (c) {
       case '"':
         out.append("\\\"");
